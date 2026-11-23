@@ -55,7 +55,9 @@ management. This file keeps only the map and the gotchas.
   first, so never rely on a stale untracked file in `configs/`.
 - **Machine-local state is gitignored**: `themes/current`, `configs/alacritty/…/theme.toml`, pi
   `models.json` (seeded from `models.seed.json` **before** stow — without the seed pi comes up
-  with no llamacpp providers at all, which sync cannot repair), pi `auth.json`, herdr-agent-state
+  with no llamacpp providers at all, which sync cannot repair; the termux setup re-points its
+  `llamacpp-remote` provider at the LAN box `10.0.0.215:7070` and opens pi on `qwen3.8`), pi
+  `auth.json`, herdr-agent-state
   files. pi's `settings.json` is tracked *except* `defaultProvider`/`defaultModel` (the startup
   `/model` pick, per box): each variant's setup calls `pi_set_default_model` (utils.sh) and
   `filter.pi-settings` strips the pair in git — osx defaults to `llamacpp-remote` (oli-llms),
