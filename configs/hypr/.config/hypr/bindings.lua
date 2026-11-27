@@ -61,6 +61,32 @@ hl.unbind("SUPER + code:21")
 o.bind("SUPER + code:20", "Shrink window width (column on scrolling)", resize_width(-100, "-0.05"))
 o.bind("SUPER + code:21", "Expand window width (column on scrolling)", resize_width(100, "+0.05"))
 
+-- SUPER + ALT + UP / DOWN move the focused window to the next/previous
+-- monitor, wrapping. These were Omarchy's group bindings (move into the group
+-- above/below); group left/right and SUPER + ALT + TAB still work. The
+-- existing SUPER + SHIFT + CTRL + UP/DOWN "move window to up/down monitor"
+-- bindings stay a no-op here: both monitors sit side by side.
+local function move_window_to_monitor(step)
+  return function()
+    local monitors = hl.get_monitors()
+    if #monitors < 2 then
+      return
+    end
+    local current = hl.get_active_monitor()
+    local index = 1
+    for i, monitor in ipairs(monitors) do
+      if current and monitor.name == current.name then
+        index = i
+      end
+    end
+    local target = monitors[((index - 1 + step) % #monitors) + 1]
+    hl.dispatch(hl.dsp.window.move({ monitor = target.name }))
+  end
+end
+
+o.rebind("SUPER + ALT + UP", "Move window to next monitor", move_window_to_monitor(1))
+o.rebind("SUPER + ALT + DOWN", "Move window to previous monitor", move_window_to_monitor(-1))
+
 -- SUPER + E toggles OBS between the "Scene" and "Screen sharing" scenes
 -- (via obs-websocket + obs-cmd; see ~/.local/bin/obs-toggle-scene).
 o.bind("SUPER + E", "OBS: toggle scene", os.getenv("HOME") .. "/.local/bin/obs-toggle-scene")
