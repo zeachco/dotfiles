@@ -23,6 +23,18 @@ Rules of thumb:
 Workflows: `/implement <task>` (scout → planner → worker), `/build <task>` (worker only), `/review [what]`, `/game-dev [project description]` (new browser game per ~/DEV_STYLE.md; asks for a project description and waits if none is given). Manual switch: `/preset think` (alias `/preset plan`), `/preset build`, `/preset completion`, `/preset code`.
 - On the mac, `llamacpp-remote/*` is the Strix Halo box (`oli-llms.local:7070`) over the LAN; `/model` loads there the same way, `los` targets it with `LOS_URL=http://oli-llms.local:7070`.
 
+# Local model capacity (subagent slots)
+
+One llama.cpp answers for the whole box, and it has a fixed number of request slots (now 4, `--parallel` in `llamacpp/archlinux/models.ini`). That number is the capacity for **every** pi pane, every opencode session and every nightly job at the same time. llama.cpp does not refuse the fifth agent: it queues, so every agent gets slower and one slow child just times out. Over-spawning never errors, which is why it needs a gate.
+
+- Ask before starting local subagents: `~/dotfiles/bin/subslots`, or the `slot_status` tool inside pi. Start no more local children than the number it reports free.
+- One slot is held back as headroom, for the session driving the work and for a human who opens a pane. Do not raise `AUTOROUTER_SLOT_HEADROOM` to 0.
+- pi does this by itself (`~/.pi/agent/extensions/llamacpp-slot-gate.ts`): one lease for the turn, one per local child, taken before the child starts. A child on a cloud model (`openai-codex/...`) uses no local slot and is never gated.
+- If no slot is free, a `subagent` call waits quietly. After 5 minutes it comes back blocked, and nothing started. Then do one of three things — `slot_wait(seconds=600)` and retry, do the work in this session, or send the child to a cloud model. Do not repeat the blocked call unchanged.
+- Do not count on a `pi-subagents` `globalConcurrencyLimit` instead: that cap is per process, and the box shares one llama.cpp. The lease arbiter in the auto router is the only thing that sees all the sessions.
+- Anything else that runs local agents (opencode, work-agent, a script) must claim a lease, or it gets no protection and gives none: `curl -X POST localhost:7080/v1/slots/claim -d '{"client":"work-agent","kind":"worker"}'`, renew `POST /v1/slots/renew` every 30 s, release `POST /v1/slots/release` when done. `GET /v1/slots` answers free, leased, headroom and who holds what. A dead process is forgiven by TTL (90 s).
+- Knobs: `AUTOROUTER_SLOT_HEADROOM`, `AUTOROUTER_SLOT_TTL_MS`, `AUTOROUTER_SLOT_ACCOUNT` on the router (`llamacpp/shared/autorouter.mjs`); `SLOT_GATE_ESCALATE_MS`, `SLOT_GATE_PROVIDERS`, `SLOT_GATE_OFF=1` on the pi side.
+
 # Writing style
 
 The user is not a native English speaker. Write every reply, document, comment, commit
