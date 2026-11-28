@@ -11,6 +11,10 @@
 #   LLAMACPP_BUILD_FORCE=1 bash .../update.sh             # build even if current
 #   LLAMACPP_REF=some-branch bash .../update.sh           # track something else
 #   LLAMACPP_SKIP_UPDATE=1 bash .../update.sh             # skip entirely
+#   LLAMACPP_RESTART=1     bash .../update.sh             # restart the router even if it holds a model
+#
+# Nothing here waits for input. After a build the router is restarted only when it holds
+# no model; see the restart block at the end.
 #
 # WHY A SOURCE BUILD ON A MAC THAT ALREADY HAS THE BREW FORMULA. The formula lags
 # master by weeks, and the failure mode is the one documented in the Arch updater:
@@ -253,42 +257,66 @@ echo "$HEAD_SHA" >"$STAMP"
 good "built $(git rev-parse --short "$HEAD_SHA")"
 
 # ---- restart? ------------------------------------------------------------------------
-# Same contract as llamacpp/archlinux/update.sh: never silently (a restart drops
-# in-flight generation, and a long prompt ingest is minutes of work), but never quiet
-# either, because an un-restarted router is the exact state that hid the stale-build
-# problem on Arch. The router forks a child per model, so once the dylibs are replaced a
-# NEWLY autoloaded child runs the new code under a parent still mapped to the old.
+# Same contract as llamacpp/archlinux/update.sh: decide without asking, because a prompt
+# here hangs an unattended `dotfiles_update`, and an un-restarted router is the exact
+# state that hid the stale-build problem on Arch. The router forks a child per model, so
+# once the dylibs are replaced a NEWLY autoloaded child runs the new code under a parent
+# still mapped to the old.
 #
-# Ask, default No, only with a terminal attached, and give up after two minutes so an
-# unattended `dotfiles_update` does not hang behind a build. The kickstart below is what
-# `los-restart` (variants/osx/profile.sh) does; that function is not in scope here.
-#   LLAMACPP_RESTART=1   restart without asking        LLAMACPP_RESTART=0   never ask
+# Rule: restart when the router holds no model, leave it alone when it holds one -- a
+# resident model is minutes of ingest to reload. A router this script cannot read counts
+# as loaded, never as idle. The kickstart below is what `los-restart`
+# (variants/osx/profile.sh) does; that function is not in scope here.
+#   LLAMACPP_RESTART=1   restart regardless            LLAMACPP_RESTART=0   never restart
 # bash 3.2: no arrays needed, no `read -i`, no ${var,,}.
+
+# The router's resident models, one id per line; no output means an empty router.
+# Returns non-zero when the router (or python3) cannot be read, so an unreachable router
+# is never mistaken for an idle one. Counts "sleeping" as resident: that child is up and
+# would have to reload its weights.
+_resident_models() {
+  command -v python3 >/dev/null 2>&1 || return 1
+  curl -sf -m 3 "http://127.0.0.1:7070/v1/models" 2>/dev/null | python3 -c '
+import sys, json
+for m in json.load(sys.stdin).get("data", []):
+    if ((m.get("status") or {}).get("value")) in ("loaded", "loading", "sleeping"):
+        print(m["id"])' 2>/dev/null
+}
+
 LOS_TARGET="gui/$(id -u)/com.zeachco.llama-router"
 launchctl print "$LOS_TARGET" >/dev/null 2>&1 || exit 0
 
 echo
 warn "the router is still running the PREVIOUS binary"
 
-answer=
+restart=
+why=
 case "${LLAMACPP_RESTART:-}" in
-  1|y|yes) answer=y ;;
-  0|n|no)  answer=n ;;
+  1|y|yes) restart=y ;;
+  0|n|no)
+    warn "not restarted (LLAMACPP_RESTART=0) -- when idle: los-restart" ;;
   *)
-    if [[ -t 0 && -t 1 ]]; then
-      # read returns >128 on timeout and 1 on EOF; both mean No.
-      read -r -t 120 -p "$(echo -e "${INFO}llama.cpp:${NORM} restart it now? [y/N] ")" answer || { echo; answer=n; }
+    resident=$(_resident_models) || restart=n
+    if [[ -z "$restart" ]]; then
+      if [[ -z "$resident" ]]; then
+        restart=y
+        why=" -- it holds no model"
+      else
+        warn "not restarted -- $(printf '%s\n' "$resident" | wc -l) model(s) resident:"
+        printf '%s\n' "$resident" | sed 's/^/    /'
+        warn "  when idle: los-restart"
+      fi
+    else
+      warn "not restarted -- cannot read the model list on :7070"
     fi ;;
 esac
 
-case "$answer" in
-  y|Y|yes|YES)
-    if launchctl kickstart -k "$LOS_TARGET"; then
-      good "restarted $LOS_TARGET -- models reload on their next request"
-    else
-      bad "restart failed -- launchctl print $LOS_TARGET"
-      exit 1
-    fi ;;
-  *)
-    warn "not restarted -- when idle: los-restart" ;;
-esac
+if [[ "$restart" == y ]]; then
+  say "restarting the router$why"
+  if launchctl kickstart -k "$LOS_TARGET"; then
+    good "restarted $LOS_TARGET -- models reload on their next request"
+  else
+    bad "restart failed -- launchctl print $LOS_TARGET"
+    exit 1
+  fi
+fi

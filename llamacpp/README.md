@@ -161,12 +161,13 @@ daemon's blob store).
 
 `update.sh` (per-OS) runs from the variant setup on every `dotfiles_update`: fast-forwards
 `~/dev/llama.cpp` and rebuilds when the build is stale, tracked by a **stamp file written only
-after a successful build** (never mtime comparison). It never restarts the routers on its own:
-after a successful build it asks `[y/N]` when a terminal is attached (showing how many slots are
-mid-generation first, and giving up after two minutes), and only prints the reminder otherwise. It
+after a successful build** (never mtime comparison). After a successful build it restarts the
+router by itself, without asking: it restarts when the router holds no model, and leaves it on the
+old binary (with a reminder listing what is resident) when it holds one. A router it cannot reach
+counts as loaded, never as idle. Nothing here waits for input, so no `dotfiles_update` hangs. It
 never rewrites history; on the Arch box it is additionally gated to Strix Halo hardware. Knobs:
 `LLAMACPP_SKIP_UPDATE`, `LLAMACPP_BUILD_FORCE`, `LLAMACPP_REF`, `LLAMACPP_BUILD_JOBS`,
-`LLAMACPP_RESTART` (`1` restart without asking, `0` never ask).
+`LLAMACPP_RESTART` (`1` restart whatever is loaded, `0` never restart).
 Why the stamp file exists: a half-finished rebuild once served a build six days older than the
 checkout, and only new-architecture models failed.
 

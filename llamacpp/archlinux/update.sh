@@ -9,6 +9,10 @@
 #   LLAMACPP_BUILD_FORCE=1 bash .../update.sh             # build even if current
 #   LLAMACPP_REF=some-branch bash .../update.sh           # track something else
 #   LLAMACPP_SKIP_UPDATE=1 bash .../update.sh             # skip entirely
+#   LLAMACPP_RESTART=1     bash .../update.sh             # restart the router even if it holds a model
+#
+# Nothing here waits for input. After a build the router is restarted only when it holds
+# no model; see the restart block at the end.
 #
 # WHY THIS EXISTS -- 2026-09-08. Qwen3.8-Flash-Next could not load:
 #   E llama_model_load: error loading model: unknown model architecture: 'qwen4exp'
@@ -216,37 +220,31 @@ echo "$HEAD_SHA" > "$STAMP"
 good "built $(git rev-parse --short "$HEAD_SHA")"
 
 # ---- restart? ------------------------------------------------------------------------
-# Never silently: a restart drops in-flight generation, and a long prompt ingest can be
-# minutes of work. But an un-restarted router is the exact state that hid the qwen4exp
-# problem, and the router forks a child per model, so once libllama.so is replaced a
-# child loaded afterwards (los) runs the new code under a parent still mapped to the old.
+# Decide without asking. A prompt here hangs `dotfiles_update` in a herdr pane or a cron
+# run, and an un-restarted router is the exact state that hid the qwen4exp problem: the
+# router forks a child per model, so once libllama.so is replaced a child loaded
+# afterwards (los) runs the new code under a parent still mapped to the old.
 #
-# So: ask, default No, and only when a human is on the terminal. A non-interactive run
-# (a herdr pane, cron, a pipe) gets the reminder and nothing else; so does a prompt
-# nobody answers within two minutes, because a build is long enough to walk away from
-# and dotfiles_update must not hang behind it.
-#   LLAMACPP_RESTART=1   restart without asking        LLAMACPP_RESTART=0   never ask
+# Rule: restart when the router holds no model, leave it alone when it holds one. A
+# resident model is minutes of ingest and los-snapshot would replay the whole resident
+# set right after a restart, so a loaded router keeps the old binary and gets a reminder.
+# A router this script cannot read counts as loaded, never as idle.
+#   LLAMACPP_RESTART=1   restart regardless            LLAMACPP_RESTART=0   never restart
 #
 # The unit name is explicit, not a glob: it has to match install.sh, and a glob would
 # also catch a foreground los-server run that is not a unit at all.
 
-# Busy slots on the router, for the prompt. Best effort: any failure reads as "?",
-# never as idle. Probes only models that report "loaded" -- a "sleeping" child
-# (sleep-idle-seconds in models.ini) would be RELOADED by /slots.
-_busy_slots() {
-  local n
-  command -v python3 >/dev/null 2>&1 || { echo "?"; return; }
-  n=$(curl -sf -m 3 "http://127.0.0.1:7070/v1/models" 2>/dev/null | python3 -c '
-import sys, json, urllib.request, urllib.parse
-busy = 0
+# The router's resident models, one id per line; no output means an empty router.
+# Returns non-zero when the router (or python3) cannot be read, so an unreachable router
+# is never mistaken for an idle one. Counts "sleeping" as resident: that child is up and
+# would have to reload its weights, and a /slots call on it would WAKE it anyway.
+_resident_models() {
+  command -v python3 >/dev/null 2>&1 || return 1
+  curl -sf -m 3 "http://127.0.0.1:7070/v1/models" 2>/dev/null | python3 -c '
+import sys, json
 for m in json.load(sys.stdin).get("data", []):
-    if ((m.get("status") or {}).get("value")) != "loaded":
-        continue
-    url = "http://127.0.0.1:7070/slots?model=%s&autoload=false" % urllib.parse.quote(m["id"])
-    with urllib.request.urlopen(url, timeout=3) as r:
-        busy += sum(1 for s in json.load(r) if s.get("is_processing"))
-print(busy)' 2>/dev/null)
-  [[ "$n" =~ ^[0-9]+$ ]] && echo "$n" || echo "?"
+    if ((m.get("status") or {}).get("value")) in ("loaded", "loading", "sleeping"):
+        print(m["id"])' 2>/dev/null
 }
 
 UNIT=llama-router.service
@@ -255,32 +253,35 @@ systemctl --user is-active --quiet "$UNIT" 2>/dev/null || exit 0
 echo
 warn "$UNIT is still running the PREVIOUS binary"
 
-answer=
+restart=
+why=
 case "${LLAMACPP_RESTART:-}" in
-  1|y|yes) answer=y ;;
-  0|n|no)  answer=n ;;
+  1|y|yes) restart=y ;;
+  0|n|no)
+    warn "not restarted (LLAMACPP_RESTART=0) -- when idle:"
+    warn "  systemctl --user restart $UNIT" ;;
   *)
-    if [[ -t 0 && -t 1 ]]; then
-      busy="$(_busy_slots)"
-      case "$busy" in
-        0) say "no slot is generating right now" ;;
-        *) warn "$busy slot(s) generating -- a restart kills those requests" ;;
-      esac
-      # read returns >128 on timeout and 1 on EOF; both mean No.
-      read -r -t 120 -p "$(echo -e "${INFO}llama.cpp:${NORM} restart it now? [y/N] ")" answer || { echo; answer=n; }
+    resident=$(_resident_models) || restart=n
+    if [[ -z "$restart" ]]; then
+      if [[ -z "$resident" ]]; then
+        restart=y
+        why=" -- the router holds no model"
+      else
+        warn "not restarted -- $(printf '%s\n' "$resident" | wc -l) model(s) resident:"
+        printf '%s\n' "$resident" | sed 's/^/    /'
+        warn "  when idle: systemctl --user restart $UNIT"
+      fi
+    else
+      warn "not restarted -- cannot read the model list on :7070"
     fi ;;
 esac
 
-case "$answer" in
-  y|Y|yes|YES)
-    say "restarting $UNIT..."
-    if systemctl --user restart "$UNIT"; then
-      good "restarted -- nothing is loaded now; bring models back with los"
-    else
-      bad "restart failed -- systemctl --user status $UNIT"
-      exit 1
-    fi ;;
-  *)
-    warn "not restarted -- when idle:"
-    warn "  systemctl --user restart $UNIT" ;;
-esac
+if [[ "$restart" == y ]]; then
+  say "restarting $UNIT$why"
+  if systemctl --user restart "$UNIT"; then
+    good "restarted -- bring models back with los"
+  else
+    bad "restart failed -- systemctl --user status $UNIT"
+    exit 1
+  fi
+fi

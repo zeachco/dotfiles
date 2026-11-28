@@ -154,14 +154,17 @@ Design consequences, each one paid for by that:
 - **Staleness is a stamp file** (`build/.dotfiles-build-commit`), written only after a
   build exits 0 — never an mtime comparison. An interrupted build leaves the stamp
   stale and the next run retries, which is exactly what mtime got wrong.
-- **It never restarts the routers on its own.** A restart drops in-flight generation, and
-  a long prompt ingest is minutes of work. After a successful build it lists the units
-  still on the old binary and, when a terminal is attached, asks `[y/N]` (default No,
-  after showing how many slots are generating; a prompt nobody answers in two minutes is
-  a No, so an unattended `dotfiles_update` cannot hang). `LLAMACPP_RESTART=1` answers yes
-  without asking, `0` never asks. Worth saying yes at the next break rather than sitting
-  on it: the router forks a child per model, so after a relink a newly autoloaded child
-  runs new code under a parent still mapped to the old.
+- **It restarts the router only when that router is empty.** The decision is automatic, and
+  nothing on this path waits for input: a prompt inside a `dotfiles_update` workspace or a
+  cron run is simply never answered. After a successful build it reads
+  `GET /v1/models` on `:7070`: no resident model → restart; any resident model (loaded,
+  loading, or sleeping) → leave the old binary running and print the ids plus the restart
+  command. A router it cannot reach counts as loaded, never as idle. A resident model is
+  minutes of ingest, and los-snapshot would replay the whole resident set right after a
+  restart, so an empty router is the only restart that costs nothing. Worth doing at the next
+  break when it declines: the router forks a child per model, so after a relink a newly
+  loaded child runs new code under a parent still mapped to the old. `LLAMACPP_RESTART=1`
+  restarts whatever is loaded, `0` never restarts.
 - **It never rewrites history.** Dirty tree, diverged branch, or a checkout parked on
   some other ref: it reports and declines. A deliberate PR-branch checkout still gets
   its *binary* rebuilt, so a pinned branch is never served by a stale build.
