@@ -87,6 +87,11 @@ end
 o.rebind("SUPER + ALT + UP", "Move window to next monitor", move_window_to_monitor(1))
 o.rebind("SUPER + ALT + DOWN", "Move window to previous monitor", move_window_to_monitor(-1))
 
+-- CTRL + SUPER + ALT (ctrl+cmd+alt) UP / DOWN: the same monitor move on a
+-- different chord.
+o.bind("CTRL + SUPER + ALT + UP", "Move window to next monitor", move_window_to_monitor(1))
+o.bind("CTRL + SUPER + ALT + DOWN", "Move window to previous monitor", move_window_to_monitor(-1))
+
 -- SUPER + E toggles OBS between the "Scene" and "Screen sharing" scenes
 -- (via obs-websocket + obs-cmd; see ~/.local/bin/obs-toggle-scene).
 o.bind("SUPER + E", "OBS: toggle scene", os.getenv("HOME") .. "/.local/bin/obs-toggle-scene")
