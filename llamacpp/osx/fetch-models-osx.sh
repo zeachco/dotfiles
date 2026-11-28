@@ -49,17 +49,17 @@ fetch unsloth/gemma-4-E4B-it-GGUF mmproj-BF16.gguf           "$MODELS/gemma-4-E4
 # unchanged. Retired files live in ~/models-retired/Qwen3.8-27B.
 fetch unsloth/Qwen3.8-27B-GGUF Qwen3.8-27B-UD-IQ4_XS.gguf "$MODELS/Qwen3.8-27B"
 
-# --- id: GLM-4.7-Flash-UD-Q4_K_XL -- 17.52 GB (16.32 GiB). Cindy's local default. -----
-# This is the model the Cindy app's `llamacpp` provider points at by default
+# --- id: GLM-4.7-Flash-UD-Q4_K_XL -- 17.52 GB (16.32 GiB). Local default on the Mac. -----
+# A client config names this model as its local default on this box
 # (~/.pi/agent/models.json "defaultModel", served off this router at :7070). Until
 # 2026-11-04 it was fetched only by shared/fetch-initial-models.sh, so a fresh box that
-# skipped the initial download had Cindy pointing at an id the router never listed.
+# skipped the initial download had a client pointing at an id the router never listed.
 # Single file at the TOP LEVEL of --models-dir, so the id is the filename stem; no
 # mmproj (text-only, same reasoning as Qwen above). osx.ini has no section for it: it
-# runs on the [*] defaults (c = 32768, np = 1), which match Cindy's contextWindow.
+# runs on the [*] defaults (c = 32768, np = 1), which match the window the configs declare.
 #
-# MLX vs GGUF: Cindy's other local models (qwen3.8:27b-mlx, gemma4:12b-mlx) are MLX
-# builds that only exist on Apple silicon. GLM is the GGUF build here, and the GGUF is
+# MLX vs GGUF: the other local models on this box (qwen3.8:27b-mlx, gemma4:12b-mlx) are
+# MLX builds, which only exist on Apple silicon. GLM is the GGUF build here, and the GGUF is
 # also the only option for the Ryzen box (no MLX on Linux) -- but it is deliberately
 # NOT fetched there: retired 2026-10-12 because ~27 GiB resident does not fit beside
 # qwen3.8 under the 62.5 GiB GTT cap. See llamacpp/archlinux/fetch-models.sh ("light
