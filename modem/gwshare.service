@@ -1,0 +1,14 @@
+[Unit]
+Description=Share wifi internet to the Helix gateway LAN
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStartPre=/usr/local/sbin/gwshare/setup.sh
+ExecStart=/usr/local/sbin/gwshare/run.sh
+ExecStopPost=/usr/local/sbin/gwshare/teardown.sh
+Restart=no
+
+[Install]
+WantedBy=multi-user.target
