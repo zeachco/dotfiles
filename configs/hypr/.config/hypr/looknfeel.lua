@@ -25,3 +25,12 @@ hl.animation({ leaf = "workspaces", enabled = true, speed = 4, bezier = "default
 -- Every window: fully opaque when focused, 0.9 when inactive. Loaded after
 -- Omarchy's defaults so it out-ranks the per-app transparent_window rules.
 o.window({ class = ".*" }, { opacity = "1.0 0.9" })
+
+-- Netflix never goes translucent, focused or not. The video is the content, so
+-- blurring the desktop through it only hurts. Hyprland applies opacity rules
+-- top to bottom, last match wins, and "override" sets an absolute value
+-- instead of multiplying the one above. Class comes from the launcher:
+-- plasma-bigscreen-webapp --name Netflix -> bigscreen-webapp-netflix.
+o.window("bigscreen-webapp-netflix", {
+  opacity = "1.0 override 1.0 override 1.0 override",
+})
