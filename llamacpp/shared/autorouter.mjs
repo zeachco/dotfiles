@@ -38,11 +38,30 @@
  * Endpoints:
  *   GET  /v1/models      the single `auto` card (router-shaped) + its routing block
  *   GET  /v1/routing     the live decision: candidates, free GTT, loadavg, reason
+ *   GET  /v1/slots       who holds a slot lease right now, and how many are free
+ *   POST /v1/slots/claim {client,kind,ttl?,token?,pane?} -> one lease, or 409 no_free_slot
+ *   POST /v1/slots/renew   {token:[...],ttl?} -> heartbeat a batch of leases
+ *   POST /v1/slots/release {token|[token,...]} -> give the lease(s) back now
+ *   POST /v1/slots/wait  {client,kind,deadline_ms?} -> claim, waiting for capacity (the queue)
  *   GET  /health         liveness, plus whether the upstream router answers
  *   POST /models/load    {model: "auto"} -> ensure a candidate (loads the default
  *                        when none); any other id forwards to the router
  *   POST /v1/chat/completions, /v1/completions -> routed (see policy)
  *   *    anything else  -> raw pass-through
+ *
+ * Slot leases (see the `arbiter` section): one llama.cpp instance serves
+ * --parallel N requests, so N agents is all this box can run at once, no
+ * matter how many pi sessions or panes exist. A slot is busy only while an
+ * HTTP request is in flight, so /slots alone cannot answer "can I start another
+ * agent?" -- between calls every agent runs tools and all slots read idle. The
+ * arbiter therefore hands out LEASES: one per agent, renewed by a heartbeat,
+ * expiring by itself when that agent's process dies.
+ *
+ *   free = total_slots - active_leases - headroom
+ *
+ * `headroom` is capacity no agent may ever lease. It is subtracted here, so
+ * every client honours it without knowing it exists: compaction and a manual
+ * `los` chat still get a slot when every agent is busy.
  *
  * Config (env, all optional -- the unit file sets them):
  *   AUTOROUTER_HOST        127.0.0.1       # loopback only; the router stays LAN-facing
@@ -52,12 +71,18 @@
  *   AUTOROUTER_MAIN        qwen3.8               # preferred while memory is free
  *   AUTOROUTER_FAST        Qwen3.8-Flash-Next    # preferred under memory pressure
  *   AUTOROUTER_SWITCH_GIB  48                    # free GTT at which MAIN wins
+ *   AUTOROUTER_SLOT_HEADROOM 1                   # slots no agent may lease
+ *   AUTOROUTER_SLOT_TTL_MS   90000               # a lease nobody renews for this
+ *                                                # long is dead and its slot is back
+ *   AUTOROUTER_SLOT_ACCOUNT  lease              # `lease` (default) or `lease+busy`,
+ *                                                # which also counts raw busy slots
  *
  * No dependencies: node:http + global fetch only. One log line per request on
  * stderr (the journal picks it up).
  */
 
 import http from "node:http";
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
@@ -127,14 +152,18 @@ function loadAvg() {
  *   --ctx-size, capped by --kv-unified-per-slot, then (without --kv-unified)
  *   split across the --parallel children.
  */
+/** The value of one flag in a router args array, `--flag value` or `--flag=value`. */
+function argValue(args, flag) {
+  if (!Array.isArray(args)) return undefined;
+  const idx = args.findIndex((a) => typeof a === "string" && (a === flag || a.startsWith(flag + "=")));
+  if (idx < 0) return undefined;
+  const a = args[idx];
+  return a.includes("=") ? a.slice(a.indexOf("=") + 1) : idx + 1 < args.length ? args[idx + 1] : undefined;
+}
+
 function perSlotContext(args) {
   if (!Array.isArray(args)) return undefined;
-  const find = (flag) => {
-    const idx = args.findIndex((a) => typeof a === "string" && (a === flag || a.startsWith(flag + "=")));
-    if (idx < 0) return undefined;
-    const a = args[idx];
-    return a.includes("=") ? a.slice(a.indexOf("=") + 1) : idx + 1 < args.length ? args[idx + 1] : undefined;
-  };
+  const find = (flag) => argValue(args, flag);
   const asInt = (v) => (typeof v === "string" && /^\d+$/.test(v) ? Number(v) : undefined);
   let ctx = asInt(find("--ctx-size"));
   if (ctx === undefined) return undefined;
@@ -271,6 +300,247 @@ function autoCard(decision) {
 }
 
 // ---------------------------------------------------------------------------
+// arbiter: slot leases on the model `auto` serves right now
+//
+// A lease is NOT a llama.cpp slot reservation -- llama.cpp keeps its own queue
+// and never rejects. A lease is the arbiter's promise that at most
+// (total - headroom) AGENTS are alive against this instance at once, so no
+// client has to guess how many panes, sessions or nightly jobs are running.
+// The client renews it on a heartbeat; a dead process stops renewing, and its
+// slot is back within one TTL.
+
+const SLOT_HEADROOM = Math.max(0, Number(process.env.AUTOROUTER_SLOT_HEADROOM ?? 1));
+const LEASE_TTL_MS = Math.max(15_000, Number(process.env.AUTOROUTER_SLOT_TTL_MS ?? 90_000));
+const LEASE_MAX_TTL_MS = 600_000;
+const SLOTS_ACCOUNT = process.env.AUTOROUTER_SLOT_ACCOUNT === "lease+busy" ? "lease+busy" : "lease";
+const SLOTS_STATE_CACHE_MS = 1_000;
+const SLOTS_POLL_MS = 500;
+const MAX_LEASES = 32;
+
+/** token -> {token, client, pane, kind, model, at, expires} */
+const leases = new Map();
+let waiters = 0;
+
+/** The llama.cpp child's own port, read out of the router's args for `card`. */
+function childPort(args) {
+  const v = argValue(args, "--port") ?? argValue(args, "-p");
+  return /^\d+$/.test(String(v ?? "")) ? Number(v) : undefined;
+}
+
+/** How many requests one instance serves side by side (`--parallel`). */
+function totalSlots(args) {
+  const v = Number(argValue(args, "--parallel") ?? argValue(args, "-np"));
+  return Number.isInteger(v) && v > 0 ? v : 1;
+}
+
+let slotsStateCache = { at: 0, key: "", busy: undefined };
+
+/**
+ * How many of the instance's slots are mid-request right now.
+ *
+ * Ask the ROUTER (`GET /slots?model=`), never the child port: since llama.cpp
+ * e182fdad4 a router child answers 403 to any request carrying Origin /
+ * Sec-Fetch-*, and Node's fetch always sends `sec-fetch-mode: cors`. Only a
+ * `loaded` card is worth asking -- reading a sleeping model's slots would wake
+ * it and take GPU memory for nothing.
+ */
+async function busySlots(modelId, loaded) {
+  if (!modelId || !loaded) return undefined;
+  const now = Date.now();
+  if (slotsStateCache.key === modelId && now - slotsStateCache.at < SLOTS_STATE_CACHE_MS) return slotsStateCache.busy;
+  let busy;
+  try {
+    const res = await fetch(`${UPSTREAM}/slots?model=${encodeURIComponent(modelId)}`, { signal: AbortSignal.timeout(2000) });
+    if (res.ok) {
+      const arr = await res.json();
+      if (Array.isArray(arr)) {
+        // llama.cpp renamed the field: older builds say state:"idle", this one
+        // says is_processing:false. Accept either.
+        busy = arr.filter((s) => (typeof s?.state === "string" ? s.state !== "idle" : Boolean(s?.is_processing))).length;
+      }
+    }
+  } catch {
+    // router busy or the instance is going away; a null busy is display-only
+  }
+  slotsStateCache = { at: Date.now(), key: modelId, busy };
+  return busy;
+}
+
+/** Drop leases that expired, and leases taken against a model that no longer serves. */
+function liveLeases(model) {
+  const now = Date.now();
+  for (const [token, lease] of leases) {
+    if (lease.expires <= now || (model && lease.model !== model)) leases.delete(token);
+  }
+  return [...leases.values()];
+}
+
+function publicLease(lease) {
+  return {
+    token: lease.token,
+    model: lease.model,
+    client: lease.client,
+    kind: lease.kind,
+    pane: lease.pane,
+    acquired_at: new Date(lease.at).toISOString(),
+    expires_at: new Date(lease.expires).toISOString(),
+    ttl_left_s: Math.max(0, Math.round((lease.expires - Date.now()) / 1000)),
+  };
+}
+
+/** The whole picture: capacity, holders, and what is still free. */
+async function slotsView() {
+  const decision = await observe();
+  const card = decision.card;
+  const port = childPort(card?.status?.args);
+  const total = totalSlots(card?.status?.args);
+  const busy = await busySlots(card?.id, card?.status?.value === "loaded");
+  const held = liveLeases(card?.id);
+  const leased = held.length;
+  // `busy` overlaps the leases -- a leased agent's in-flight request IS one of
+  // those busy slots, so counting both bills the parent twice. The default
+  // counts leases only; `lease+busy` takes the larger of the two, which is
+  // conservative (it notices unleased clients) without ever double-counting.
+  const used = SLOTS_ACCOUNT === "lease+busy" ? Math.max(leased, busy ?? 0) : leased;
+  const now = Date.now();
+  return {
+    model: card?.id ?? null,
+    serving: Boolean(card),
+    port: port ?? null,
+    total_slots: total,
+    busy: busy ?? null,
+    leased,
+    headroom: SLOT_HEADROOM,
+    account: SLOTS_ACCOUNT,
+    state: card?.status?.value ?? null,
+    free: card ? Math.max(0, total - used - SLOT_HEADROOM) : 0,
+    waiters,
+    holders: held.map((l) => ({
+      token: l.token.slice(0, 8),
+      client: l.client,
+      pane: l.pane,
+      kind: l.kind,
+      held_s: Math.round((now - l.at) / 1000),
+      ttl_left_s: Math.round((l.expires - now) / 1000),
+    })),
+  };
+}
+
+function noFreeSlot(view) {
+  const err = new HttpError(
+    409,
+    `no free slot: ${view.model} has ${view.total_slots} slots, ${view.leased} leased, ` +
+      `${view.headroom} held back as headroom`,
+  );
+  err.code = "no_free_slot";
+  err.view = view;
+  return err;
+}
+
+/**
+ * Take (or renew) one lease. Node is single-threaded, so nothing can claim the
+ * same slot between the read above and the leases.set() below.
+ */
+async function claimLease(body) {
+  const client = typeof body?.client === "string" && body.client.trim() ? body.client.trim().slice(0, 64) : "unknown";
+  const kind = typeof body?.kind === "string" && body.kind.trim() ? body.kind.trim().slice(0, 32) : "agent";
+  const pane = typeof body?.pane === "string" && body.pane.trim() ? body.pane.trim().slice(0, 32) : null;
+  const asked = Number(body?.ttl);
+  const ttl = Number.isFinite(asked) && asked >= 15_000 && asked <= LEASE_MAX_TTL_MS ? asked : LEASE_TTL_MS;
+  const now = Date.now();
+
+  const token = typeof body?.token === "string" ? body.token : null;
+  if (token && leases.has(token)) {
+    const lease = leases.get(token);
+    lease.expires = now + ttl;
+    lease.client = client;
+    lease.kind = kind;
+    lease.pane = pane;
+    return { granted: true, renewed: true, lease: publicLease(lease), view: await slotsView() };
+  }
+
+  const view = await slotsView();
+  if (!view.serving) {
+    const err = new HttpError(503, `no resident chat model to lease from; the next request loads ${view.model ?? "the default"}`);
+    err.code = "not_serving";
+    err.view = view;
+    throw err;
+  }
+  if (view.free < 1) throw noFreeSlot(view);
+  if (leases.size >= MAX_LEASES) throw new HttpError(503, `too many leases outstanding (${leases.size})`);
+
+  const lease = { token: randomUUID(), client, pane, kind, model: view.model, at: now, expires: now + ttl };
+  leases.set(lease.token, lease);
+  log("lease", "claim", `${client}${pane ? `@${pane}` : ""} ${kind} ${view.model} free=${view.free - 1}`);
+  return { granted: true, renewed: false, lease: publicLease(lease), view: await slotsView() };
+}
+
+/**
+ * Renew a batch of leases in one request, so a client holding four of them does
+ * not send four heartbeats every 30s. An EXPIRED token is not revived: its slot
+ * may have been handed to someone else in the meantime. It comes back in `gone`
+ * and the client has to claim again.
+ */
+async function renewLeases(body) {
+  const tokens = Array.isArray(body?.token) ? body.token : [body?.token];
+  const asked = Number(body?.ttl);
+  const ttl = Number.isFinite(asked) && asked >= 15_000 && asked <= LEASE_MAX_TTL_MS ? asked : LEASE_TTL_MS;
+  const now = Date.now();
+  const renewed = [];
+  const gone = [];
+  for (const raw of tokens) {
+    const token = String(raw ?? "");
+    const lease = leases.get(token);
+    if (!lease) {
+      gone.push(token.slice(0, 8));
+      continue;
+    }
+    if (lease.expires <= now) {
+      leases.delete(token);
+      gone.push(token.slice(0, 8));
+      continue;
+    }
+    lease.expires = now + ttl;
+    renewed.push(publicLease(lease));
+  }
+  return { renewed: renewed.length, gone, view: await slotsView() };
+}
+
+/** The queue: hold the connection open, then hand out the lease that frees up. */
+async function waitForLease(req, body) {
+  const asked = Number(body?.deadline_ms);
+  const deadline = Number.isFinite(asked) ? Math.min(Math.max(asked, 1_000), 15 * 60_000) : 300_000;
+  const started = Date.now();
+  let closed = false;
+  req.on("close", () => { closed = true; });
+  waiters += 1;
+  try {
+    for (;;) {
+      if (closed) return null;
+      try {
+        return await claimLease(body);
+      } catch (err) {
+        if (!(err instanceof HttpError) || err.code !== "no_free_slot") throw err;
+      }
+      if (Date.now() - started >= deadline) {
+        const view = await slotsView();
+        const err = new HttpError(
+          408,
+          `no free slot after ${Math.round((Date.now() - started) / 1000)}s: ${view.model} has ` +
+            `${view.total_slots} slots, ${view.leased} leased, ${view.headroom} headroom`,
+        );
+        err.code = "wait_timeout";
+        err.view = view;
+        throw err;
+      }
+      await sleep(SLOTS_POLL_MS);
+    }
+  } finally {
+    waiters -= 1;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // http plumbing
 
 function readBody(req) {
@@ -299,7 +569,25 @@ function json(res, status, obj) {
 
 function fail(res, err) {
   if (res.headersSent) { res.end(); return; }
-  json(res, err.status || 502, { error: { message: err.message, type: "auto_router_error" } });
+  json(res, err.status || 502, { error: { message: err.message, type: "auto_router_error", ...(err.code ? { code: err.code } : {}) } });
+}
+
+/** The error shape above, plus the live slot view a client needs to explain itself. */
+function jsonSlotsError(res, err) {
+  json(res, err.status || 502, {
+    error: { message: err.message, type: "auto_router_error", code: err.code ?? "error" },
+    slots: err.view ?? null,
+  });
+}
+
+async function parseJsonBody(req) {
+  const raw = (await readBody(req)).toString("utf8");
+  if (!raw.trim()) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new HttpError(400, "request body is not JSON");
+  }
 }
 
 function log(method, path, extra) {
@@ -442,6 +730,78 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && path === "/health") {
       const up = await fetch(`${UPSTREAM}/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok).catch(() => false);
       return json(res, up ? 200 : 503, { status: up ? "ok" : "degraded", upstream: UPSTREAM, upstream_healthy: up });
+    }
+
+    // ---- the slot arbiter --------------------------------------------------------
+    // Read-only first: `GET /v1/slots` is what bin/subslots and the status bar show.
+    if (req.method === "GET" && (path === "/v1/slots" || path === "/slots")) {
+      const view = await slotsView();
+      json(res, 200, view);
+      return done(`model=${view.model} free=${view.free} leased=${view.leased} busy=${view.busy ?? "?"}/${view.total_slots}`);
+    }
+
+    if (req.method === "POST" && (path === "/v1/slots/claim" || path === "/slots/claim")) {
+      const body = await parseJsonBody(req);
+      try {
+        const out = await claimLease(body);
+        json(res, 200, out);
+        return done(`granted client=${out.lease.client} kind=${out.lease.kind} renewed=${out.renewed} free=${out.view.free}`);
+      } catch (err) {
+        if (err instanceof HttpError && err.view) {
+          jsonSlotsError(res, err);
+          return done(`${err.code} client=${body?.client ?? "?"}`);
+        }
+        throw err;
+      }
+    }
+
+    if (req.method === "POST" && (path === "/v1/slots/renew" || path === "/slots/renew")) {
+      const body = await parseJsonBody(req);
+      const out = await renewLeases(body);
+      json(res, 200, out);
+      return done(`renew=${out.renewed} gone=${out.gone.length} free=${out.view.free}`);
+    }
+
+    if (req.method === "POST" && (path === "/v1/slots/release" || path === "/slots/release")) {
+      const body = await parseJsonBody(req);
+      // One token or a batch: a client finishing a fan-out releases all of them
+      // in one request. An unknown token is reported, not fatal to the rest.
+      const tokens = Array.isArray(body?.token) ? body.token.map(String) : [String(body?.token ?? "")];
+      const gone = [];
+      let first = null;
+      for (const token of tokens) {
+        const lease = leases.get(token);
+        if (!lease) {
+          gone.push(token.slice(0, 8));
+          continue;
+        }
+        first ??= lease;
+        leases.delete(token);
+        log("lease", "release", `${lease.client}${lease.pane ? `@${lease.pane}` : ""} ${lease.kind} ${lease.model}`);
+      }
+      if (!first) {
+        json(res, 404, { error: { message: "unknown or already expired lease token", type: "auto_router_error", code: "no_lease" }, gone });
+        return done("release unknown token");
+      }
+      const view = await slotsView();
+      json(res, 200, { released: tokens.length - gone.length, gone, view });
+      return done(`released client=${first.client} gone=${gone.length} free=${view.free}`);
+    }
+
+    if (req.method === "POST" && (path === "/v1/slots/wait" || path === "/slots/wait")) {
+      const body = await parseJsonBody(req);
+      try {
+        const out = await waitForLease(req, body);
+        if (!out) return done(`waiter left client=${body?.client ?? "?"} after ${Date.now() - started}ms`);
+        json(res, 200, out);
+        return done(`granted after ${Date.now() - started}ms client=${out.lease.client} kind=${out.lease.kind}`);
+      } catch (err) {
+        if (err instanceof HttpError && err.view) {
+          jsonSlotsError(res, err);
+          return done(`${err.code} after ${Date.now() - started}ms client=${body?.client ?? "?"}`);
+        }
+        throw err;
+      }
     }
 
     // ---- model load (the harness self-heal calls this) --------------------------

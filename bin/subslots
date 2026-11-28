@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Show how many local llama.cpp slots are left, and who holds the rest.
+#
+#   subslots             one summary line + the holder table
+#   subslots --json      the raw arbiter view
+#   subslots --watch     refresh every 2s (ctrl-c to stop)
+#
+# WHY THIS EXISTS. One llama.cpp instance serves --parallel N requests, so N
+# agents is everything this box can run at once -- no matter how many pi panes,
+# opencode sessions or nightly jobs are open. A slot is busy only while an HTTP
+# request is in flight, so llama.cpp's own /slots cannot answer "can I start
+# another agent?": between calls every agent runs tools and all slots read idle.
+# The auto router therefore hands out LEASES, one per agent, and keeps one slot
+# unleaseable (headroom) so compaction and a manual chat still work. This script
+# reads that answer; it changes nothing.
+#
+# The number on the last line is what to fan out to. Before starting subagents,
+# ask for at most that many; if it says 0, wait or run the child in this session.
+#
+# AUTOROUTER_URL overrides the router (default http://127.0.0.1:7080). Needs jq.
+# The lease policy and its knobs are in the header of
+# llamacpp/shared/autorouter.mjs.
+
+set -uo pipefail
+
+RED=$'\033[31m'; GREEN=$'\033[32m'; YELLOW=$'\033[33m'; DIM=$'\033[2m'; BOLD=$'\033[1m'; OFF=$'\033[0m'
+[[ -t 1 ]] || { RED=; GREEN=; YELLOW=; DIM=; BOLD=; OFF=; }
+
+BASE="${AUTOROUTER_URL:-http://127.0.0.1:7080}"
+MODE="text"
+for arg in "$@"; do
+  case "$arg" in
+    --json)  MODE="json" ;;
+    --watch) MODE="watch" ;;
+    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+    *) printf 'subslots: unknown option %s (try --help)\n' "$arg" >&2; exit 2 ;;
+  esac
+done
+
+command -v jq >/dev/null 2>&1 || { printf 'subslots: needs jq\n' >&2; exit 3; }
+
+view() { curl -s -m 5 "$BASE/v1/slots"; }
+
+show() {
+  local raw="$1"
+  if [[ "$MODE" == "json" ]]; then printf '%s\n' "$raw" | jq .; return; fi
+  if [[ -z "$raw" || "$raw" == "null" ]]; then
+    printf '%ssubslots: no answer from %s -- is llama-autorouter.service running?%s\n' "$RED" "$BASE" "$OFF" >&2
+    return 1
+  fi
+  printf '%s' "$raw" | jq -r '
+    def pad(n): . + (" " * ([n - length, 0] | max));
+    def row: (.pane // null) as $p
+      | "  " + (.client | pad(16)) + (.kind | pad(10)) +
+        ((if $p then "pane \($p)" else "-" end) | pad(10)) +
+        "  held \(.held_s)s  ttl \(.ttl_left_s)s";
+    "model      \(.model // "none")  [\(.state // "?")]  \(.total_slots) slots (child :\(.port // "?"))",
+    "capacity   \(.total_slots) total, \(.leased) leased, \(.headroom) headroom" +
+      (if .busy == null then "" else ", \(.busy) mid-request" end),
+    (if .free > 0
+       then "free       \(.free) for more agents"
+       else "free       0 -- a new subagent would queue; \(.headroom) slot stays for compaction and a manual chat" end),
+    (if .waiters > 0 then "waiting    \(.waiters) client(s) queued for the next free slot" else "" end),
+    (if (.holders | length) > 0
+       then "holders\n" + ([.holders[] | row] | join("\n"))
+       else "holders    (none)" end)
+  ' | sed -e '/^$/d' \
+    -e "s/^free       [1-9][0-9]*/${GREEN}&${OFF}/" \
+    -e "s/^free       0 .*/${RED}&${OFF}/"
+}
+
+raw="$(view)" || true
+case "$MODE" in
+  watch)
+    show "$raw"
+    while sleep 2; do
+      clear
+      raw="$(view)" || true
+      show "$raw" || exit 1
+    done
+    ;;
+  *) show "$raw" ;;
+esac

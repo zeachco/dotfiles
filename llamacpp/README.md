@@ -60,6 +60,40 @@ unchanged (unknown id → 404), and the router stays the LAN-facing endpoint —
 loopback convenience, not a remote surface. The alias's card reports `unloaded` only when the
 router holds nothing, so pi's self-heal (load-before-run) works through it.
 
+### Slot leases: who may start another agent (Arch)
+
+One `llama-server` answers `--parallel N` requests (4 today, set in `models.ini`), so N agents
+is all the box can run at once — across every pi pane, every opencode session and every nightly
+job. llama.cpp never refuses the N+1-th: it queues, so over-spawning makes everything slow and
+looks like a hung model instead of an error. `pi-subagents` defaults to 20 concurrent children
+(a cloud assumption), so the limit cannot live in one client's config.
+
+The arbiter is the alias, because it is the one process every local request already crosses, is
+already under systemd, and already reads the router's live model and slot state. It hands out
+**leases**, not requests: a llama.cpp slot is busy only while a request is in flight, but an
+agent calls the model every 30-60 s and runs tools in between, so `/slots` reads empty while six
+agents are alive. A lease is held for as long as the agent lives, renewed on a heartbeat, and
+forgiven by TTL (90 s) when its process dies.
+
+```text
+GET  /v1/slots                        total, leased, headroom, free, waiters, holders
+POST /v1/slots/claim  {client,kind,pane?,ttl?}
+POST /v1/slots/renew  {token|[token,…],ttl?}
+POST /v1/slots/release {token|[token,…]}
+POST /v1/slots/wait   {…} long poll, 408 when the deadline passes
+```
+
+`free = total − headroom − leases`, where headroom is `AUTOROUTER_SLOT_HEADROOM` (1): the slot
+kept for the session driving the work and for a human who opens a pane. Busy llama.cpp slots are
+reported but not billed by default, because a leased agent's in-flight request *is* one of them
+(`AUTOROUTER_SLOT_ACCOUNT=lease+busy` takes the larger of the two instead, for a box where
+something hits the model without ever claiming). Leases are per model generation: a model swap
+drops them all, since the slots they reserved no longer exist. `GET /v1/slots` is the answer to
+"how many subagents can I start right now?"; `bin/subslots` prints it, and the pi extension
+`configs/pi/.pi/agent/extensions/llamacpp-slot-gate.ts` holds one lease per session turn and per
+local child, waits silently when none is free, and after 5 min returns a message naming the three
+ways out instead of starting a doomed child.
+
 ## Keeping a loaded model loaded (Arch)
 
 `--no-models-autoload` means a model only ever becomes resident because something asked, so
