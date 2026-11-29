@@ -94,4 +94,13 @@ stow_link nvim
 unfold_dir "$HOME/.config/opencode/skills"
 stow_link opencode
 
+# Herdr: make new interactive pane shells login shells so ~/.profile is read
+# (option A; `terminal.shell_mode` = login in herdr's config reference). Patch
+# in place -- herdr-config never retemplates; `herdr update` regenerates the
+# live config.toml wholesale, so re-apply every setup. Seeded copy lives in
+# configs/herdr/config.seed.toml. Validate with `herdr config check`.
+if command -v herdr &>/dev/null; then
+  "$DOT_DIR/bin/herdr-config" set terminal shell_mode '"login"'
+fi
+
 echo -e "${PASS}NixOS setup complete!${NORM}"

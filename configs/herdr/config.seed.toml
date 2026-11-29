@@ -18,3 +18,10 @@ status_indicators = "symbols"
 
 [ui.toast]
 delivery = "herdr"
+
+[terminal]
+# Start new interactive pane shells as login shells, so bash reads
+# /etc/profile then ~/.profile (nothing shadowing it). `herdr update`
+# regenerates config.toml wholesale, so setup re-applies this with
+# bin/herdr-config set terminal shell_mode '"login"'.
+shell_mode = "login"
