@@ -92,6 +92,19 @@ o.rebind("SUPER + ALT + DOWN", "Move window to previous monitor", move_window_to
 o.bind("CTRL + SUPER + ALT + UP", "Move window to next monitor", move_window_to_monitor(1))
 o.bind("CTRL + SUPER + ALT + DOWN", "Move window to previous monitor", move_window_to_monitor(-1))
 
+-- SUPER + L cycles the workspace layout. Omarchy runs dwindle -> scrolling ->
+-- floating; this adds a fourth stop, the 3-column layout that keeps window
+-- edges off the dead lines on the 32:9 panel
+-- (configs/hypr/.config/hypr/custom-3-cols.lua):
+--   dwindle -> scrolling -> floating -> 3 columns -> dwindle
+-- Only the extra stop is ours; every other press goes to Omarchy's script.
+-- SUPER + ALT + L (back) is untouched and stays Omarchy's.
+o.rebind(
+  "SUPER + L",
+  "Cycle workspace layout (adds the 3 columns)",
+  os.getenv("HOME") .. "/dotfiles/bin/hypr-workspace-layout-cycle"
+)
+
 -- SUPER + E toggles OBS between the "Scene" and "Screen sharing" scenes
 -- (via obs-websocket + obs-cmd; see ~/.local/bin/obs-toggle-scene).
 o.bind("SUPER + E", "OBS: toggle scene", os.getenv("HOME") .. "/.local/bin/obs-toggle-scene")
