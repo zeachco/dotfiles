@@ -47,8 +47,9 @@ else
 fi
 
 # Install the Framework Desktop RGB monitor as the privileged
-# framework-rgb@<user> system daemon.
-if [[ "$unameOut" == Linux* ]]; then
+# framework-rgb@<user> system daemon. Not on NixOS: ryzen / Framework utilities
+# are intentionally not installed there.
+if [[ "$unameOut" == Linux* ]] && ! is_nixos; then
   "$SHELL" "$DOT_DIR/framework-ryzen/setup.sh"
 fi
 

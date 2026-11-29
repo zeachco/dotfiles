@@ -20,7 +20,7 @@ setup.sh
 ├─ clean_imports                   (strip old source hooks from the shell rc)
 ├─ install_profile "shared"        (base tools + configs on every OS)
 ├─ install_profile "<variant>"     (osx | nixos | archlinux | termux)
-├─ framework-ryzen/setup.sh        (Linux only: Framework Desktop RGB daemon)
+├─ framework-ryzen/setup.sh        (Linux only, not NixOS: Framework Desktop RGB daemon)
 └─ variants/omarchy/setup.sh       (archlinux only, when `omarchy` is installed)
 ```
 
@@ -46,7 +46,7 @@ setup.sh
 | shared      | agnostic     | alacritty, tmux, pi, claude, codex | Base: git config, rg, fd, gh, fzf, tmux, pi, Claude Code + Codex (shared skills), herdr keymap (`configs/herdr/keys.toml`) |
 | osx         | brew         | aerospace, sketchybar, herdr, …   | Generates herdr os.toml, `option_as_alt`, launches Herdr via `$SHELL -l -i -c` |
 | archlinux   | pacman + yay | wireplumber, opencode              | AUR helpers, `pac*`/`yay*` functions, llama.cpp build sync |
-| nixos       | nix profile  | wireplumber, alacritty-archlinux, opencode | User tools via `nix profile`; root-level state (login shell, fonts, pipewire, Vulkan) is the `dotfiles.nix` module linked into `/etc/nixos`; `nix*` functions |
+| nixos       | nix profile  | wireplumber, alacritty-archlinux, opencode | Package parity with archlinux via `nix profile` (nixpkgs attribute names; `make`→`gnumake`, `nvtop`→`nvtopPackages.full`, `vlc-cli`→`vlc`, `bitwarden-cli`…), minus ryzen / llama.cpp utilities and Arch-only bits (`yay`, split `vlc-plugin-*`); root-level state (login shell, fonts, pipewire, avahi, flatpak) is the `dotfiles.nix` module linked into `/etc/nixos`; `nix*` functions |
 | termux      | pkg          | none                               | Android; redefines `killport`/network helpers     |
 | omarchy     | pacman       | hypr, foot, alacritty-omarchy     | Setup-only overlay on archlinux (Hyprland bindings), no shell profile |
 
@@ -164,7 +164,9 @@ follows the theme without manual steps.
 
 Local model serving for exactly two machines — an Apple Silicon Mac (Metal) and the Strix Halo
 box (Vulkan) — gated by `llamacpp/shared/_hw-gate.sh` so no other host that runs
-`dotfiles_update` brew-installs llama.cpp or burns cores on a rebuild.
+`dotfiles_update` brew-installs llama.cpp or burns cores on a rebuild. Not installed on NixOS:
+the shared `clone.sh`, the per-OS `llamacpp/<variant>/setup.sh`, and the herdr `models` job all
+no-op there (`is_nixos`).
 
 - **`shared/`** — cross-OS: the foreground launcher (`los-server`) and
   verbs (`los-load`, `los-drain`) in `_llama.sh`; the `los` fzf menu over the router; the
@@ -213,7 +215,7 @@ The same "long-running thing" is installed per-platform with the platform's nati
   so units return at login. Router units carry `CPUQuota`/`--threads` caps by default.
 - **Framework Desktop RGB**: the one *system* (root) daemon, `framework-rgb@<user>.service`,
   installed by `framework-ryzen/install-root.sh`; the Rust source lives in
-  `framework-ryzen/framework-rgb/`.
+  `framework-ryzen/framework-rgb/`. Not installed on NixOS.
 
 All installers follow the same contract: render the artifact, compare with what is installed
 (`cmp -s`), and exit before touching the running service when nothing changed — so a no-op

@@ -4,7 +4,7 @@ export EDITOR="nvim"
 export SUDO_EDITOR="$EDITOR"
 export PATH="/usr/local/bin:$PATH"
 
-PATH=$PATH:/home/olivier/.cargo/bin
+PATH=$PATH:$HOME/.cargo/bin
 
 DOT_DIR="$HOME/dotfiles"
 dotfiles_update() {

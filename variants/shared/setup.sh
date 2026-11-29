@@ -81,7 +81,8 @@ install ngrep
 if [[ ${SHELL##*/} == "zsh" ]]; then
   if [[ ! -f "$(brew --prefix 2>/dev/null)/opt/zsh-vi-mode/share/zsh-vi-mode/zsh-vi-mode.plugin.zsh" ]] && \
      [[ ! -f "/usr/share/zsh-vi-mode/zsh-vi-mode.plugin.zsh" ]] && \
-     [[ ! -f ~/.zsh-vi-mode/zsh-vi-mode.plugin.zsh ]]; then
+     [[ ! -f ~/.zsh-vi-mode/zsh-vi-mode.plugin.zsh ]] && \
+     [[ ! -f ~/.nix-profile/share/zsh-vi-mode/zsh-vi-mode.plugin.zsh ]]; then
     install zsh-vi-mode
   else
     print_exists zsh-vi-mode
@@ -137,7 +138,7 @@ if [[ "$(uname -s)" != Darwin ]] && command -v systemctl >/dev/null 2>&1 && [[ -
   if [[ -f "$kokoro_dst" ]] && cmp -s "$kokoro_tpl" "$kokoro_dst" && systemctl --user is-active --quiet "$kokoro_unit"; then
     print_exists "$kokoro_unit"
   else
-    install -m 644 "$kokoro_tpl" "$kokoro_dst"
+    command install -m 644 "$kokoro_tpl" "$kokoro_dst"
     systemctl --user daemon-reload
     echo -e "${WARN}installed ${NORM}$kokoro_unit (unload/reload the model from los)"
   fi
@@ -192,6 +193,7 @@ stow_link codex
 # one source for every platform, configs/herdr/keys.toml, and ensure-keys
 # copies its [keys] table into the live config.
 if [[ ! -f "$DOT_DIR/configs/herdr/.config/herdr/config.toml" ]]; then
+  mkdir -p "$DOT_DIR/configs/herdr/.config/herdr"
   cp "$DOT_DIR/configs/herdr/config.seed.toml" \
      "$DOT_DIR/configs/herdr/.config/herdr/config.toml"
   echo -e "${INFO}seeded ${NORM}herdr config.toml"
@@ -233,13 +235,14 @@ fi
 # not using oh-my-zsh here (variants/osx/setup.sh still installs it)
 
 # backup .zshrc
-if [ "$SHELL" = "/bin/zsh" ] || [ "$SHELL" = "/usr/bin/zsh" ]; then
+# Match the shell name, not a fixed path: NixOS ships zsh outside /bin and /usr/bin.
+if [ "${SHELL##*/}" = "zsh" ]; then
   cp ~/.zshrc ~/.zshrc.backup
   # replace theme; the temp file lives next to ~/.zshrc so the mv is atomic
   # (a CWD-relative temp would land wherever setup was started from)
   tmp_zshrc="$(mktemp ~/.zshrc.XXXXXX)"
   awk '/ZSH_THEME=/ {sub(/=.*/, "=\"amuse\"")} 1' ~/.zshrc >"$tmp_zshrc" && mv -f "$tmp_zshrc" ~/.zshrc
-else
+elif [ -f ~/.bashrc ]; then
   cp ~/.bashrc ~/.bashrc.backup
 fi
 
@@ -250,5 +253,8 @@ fi
   echo -e "${PASS}found ${NORM}~/dev folder"
 }
 
-bash "$DOT_DIR/llamacpp/shared/clone.sh" ||
-  echo -e "${FAIL}llama.cpp clone failed${NORM}"
+# llama.cpp utilities are not installed on NixOS.
+if ! is_nixos; then
+  bash "$DOT_DIR/llamacpp/shared/clone.sh" ||
+    echo -e "${FAIL}llama.cpp clone failed${NORM}"
+fi

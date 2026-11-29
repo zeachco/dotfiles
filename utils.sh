@@ -128,9 +128,16 @@ function nix_cmd() {
 }
 
 # `nix profile list` prints one "Name: <pkg>" line per entry (nix >= 2.20); older
-# versions print the flake attribute, which ends in ".<pkg>".
+# versions print the flake attribute, which ends in ".<pkg>". nix colors the
+# Name value even when piped, so strip ANSI escapes before matching; the
+# "Flake attribute" line carries no color and ends in ".<pkg>" (or
+# ".nvtopPackages.full"-style for attribute-path installs).
 function nix_profile_has() {
-  nix_cmd profile list 2>/dev/null | grep -qE "^Name: +$1\$|nixpkgs#$1\$|\.$1\$"
+  local esc
+  esc=$(printf '\033')
+  nix_cmd profile list 2>/dev/null |
+    sed "s/${esc}\[[0-9;]*m//g" |
+    grep -qE "^Name: +$1\$|nixpkgs#$1\$|\.$1\$"
 }
 
 # nix >= 2.26 renamed `nix profile install` to `add` and warns on the old name.
@@ -221,6 +228,8 @@ function script_install() {
 # pin torch==2.5.1+cpu, whose last wheels are cp312, while Arch only ever ships
 # the current Python -- so the interpreter comes from a version manager instead:
 # mise (already this user's) or uv (which can fetch its own).
+# Providers are tried in order and a failed provider falls through to the next;
+# the venv is cleaned up between attempts.
 # Idempotent: once the venv interpreter exists the caller decides what is missing.
 #   install_python_venv <name> <version>   ->  ~/.local/share/<name>/bin/python
 function install_python_venv() {
@@ -233,17 +242,41 @@ function install_python_venv() {
   fi
 
   echo -e "${WARN}creating ${NORM}$venv (python$version)..."
-  if command -v mise >/dev/null 2>&1; then
-    mise x "python@$version" -- python -m venv "$venv"
-  elif command -v uv >/dev/null 2>&1; then
-    # --seed keeps pip in the venv; uv omits it by default
-    uv venv --python "$version" --seed "$venv"
-  elif command -v "python$version" >/dev/null 2>&1; then
-    "python$version" -m venv "$venv"
-  else
-    echo -e "${FAIL}no way to get python$version: install mise or uv first${NORM}"
-    return 1
+
+  # NixOS: mise can't build CPython (no system libs on PATH) and prebuilt
+  # interpreters can't run (stub-ld, no nix-ld); nixpkgs is always present, so
+  # use its pythonXY. pip-installed wheels inside the venv still work.
+  if is_nixos && command -v nix >/dev/null 2>&1; then
+    local nixpkg
+    nixpkg="python${version//./}" # 3.11 -> python311
+    if nix_cmd run "nixpkgs#$nixpkg" -- -m venv "$venv"; then
+      return 0
+    fi
+    rm -rf "$venv"
   fi
+
+  if command -v mise >/dev/null 2>&1; then
+    if mise x "python@$version" -- python -m venv "$venv"; then
+      return 0
+    fi
+    rm -rf "$venv"
+  fi
+  if command -v uv >/dev/null 2>&1; then
+    # --seed keeps pip in the venv; uv omits it by default
+    if uv venv --python "$version" --seed "$venv"; then
+      return 0
+    fi
+    rm -rf "$venv"
+  fi
+  if command -v "python$version" >/dev/null 2>&1; then
+    if "python$version" -m venv "$venv"; then
+      return 0
+    fi
+    rm -rf "$venv"
+  fi
+
+  echo -e "${FAIL}no way to get python$version: install mise, uv or nix first${NORM}"
+  return 1
 }
 
 function ensure_current_theme() {
@@ -489,6 +522,8 @@ function herdr_fan_out_available {
 # run at all; elsewhere it would open a workspace just to say so. Sourced in a
 # subshell so the gate's helpers do not leak into the profile.
 function herdr_models_job_wanted {
+  # llama.cpp utilities are not installed on NixOS.
+  ! is_nixos || return 1
   (
     . "$DOT_DIR/llamacpp/shared/_hw-gate.sh"
     is_ryzen_ai_max || is_apple_silicon

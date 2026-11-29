@@ -9,7 +9,10 @@ source "$HOME/dotfiles/utils.sh"
 # `nix profile` is a flakes/nix-command feature; enable it per user so the
 # shared profile can install into the profile without touching /etc/nix.
 NIX_CONF="$HOME/.config/nix/nix.conf"
-if ! grep -qs 'experimental-features.*nix-command' "$NIX_CONF"; then
+# Require BOTH features; a bare `experimental-features = nix-command` line would
+# otherwise pass and shadow the system-level flakes setting for raw `nix` calls.
+if ! grep -qs 'experimental-features.*nix-command' "$NIX_CONF" ||
+   ! grep -qs 'experimental-features.*flakes' "$NIX_CONF"; then
   echo -e "${WARN}enabling ${NORM}nix-command + flakes in $NIX_CONF"
   mkdir -p "$(dirname "$NIX_CONF")"
   echo "experimental-features = nix-command flakes" >>"$NIX_CONF"
@@ -31,25 +34,36 @@ if ! grep -qs 'dotfiles.nix' /etc/nixos/configuration.nix; then
   echo -e "${WARN}add ${NORM}./dotfiles.nix to the imports of /etc/nixos/configuration.nix, then: sudo nixos-rebuild switch"
 fi
 
-# User-level tools (same set as archlinux, minus what dotfiles.nix provides).
-install alacritty
+# User-level tools. Package parity with the archlinux variant
+# (variants/archlinux/setup.sh), installed into the user's `nix profile`, minus
+# what has no nixpkgs equivalent and minus the ryzen / llama.cpp utilities,
+# which are intentionally NOT installed on NixOS:
+#   * `yay` (AUR helper) -- NixOS has no AUR
+#   * `vlc-plugin-*` (Arch splits VLC plugins) -- nixpkgs `vlc` bundles them
+#   * llama.cpp Vulkan build deps + router + models + ryzen/Strix-Halo setup
+#   * `pi_set_default_model llamacpp-auto` (no local llama.cpp router here)
+# nixpkgs attribute names differ from pacman names; `install <cmd> <pkg>` passes
+# <pkg> straight to `nixpkgs#<pkg>`, so give the nixpkgs attribute. System-level
+# state (login shell, fonts, pipewire, avahi, flatpak portal) is declarative in
+# variants/nixos/dotfiles.nix; only the CLI tool itself is installed here.
 install unzip
 install curl
 install gcc
 install make gnumake # nixpkgs attribute is gnumake
 install cmake
 install zsh
-install s-tui
-install nvtop
+install s-tui # cli tool for CPU benchmarks
+install nvtop nvtopPackages.full # nixpkgs splits nvtop per GPU; `full` ships every backend
 install btop
 install flatpak
 install fd
 install fzf
 install bat
 install starship
-install bw bitwarden-cli
-install avahi-browse avahi
-install cvlc vlc
+install bw bitwarden-cli # nixpkgs attribute is bitwarden-cli; binary is `bw`
+install avahi-browse avahi # mDNS (Chromecast discovery); service in dotfiles.nix
+install cvlc vlc # nixpkgs `vlc` ships cvlc; no separate vlc-cli
+install alacritty
 
 # Check neovim version and install/update if needed
 neovimVersion=$(nvim --version 2>/dev/null | head -n 1 | awk '{print $2}' || echo "0.0.0")
@@ -58,6 +72,19 @@ if [ "$(echo "${neovimVersion} v0.8" | tr " " "\n" | sort -V | tail -n 1)" = "${
 else
   print_needs "neovim 0.8+"
   install nvim neovim
+fi
+
+# Install VictorMono Nerd Font (same as archlinux; ~/.local/share/fonts needs
+# no nixos-rebuild, unlike fonts.packages in dotfiles.nix).
+FONT=VictorMono
+FONT_FILE="$HOME/.local/share/fonts/$FONT/$FONT Nerd Font Complete.ttf"
+if [ -f "$FONT_FILE" ] || { command -v fc-list &>/dev/null && fc-list | grep -qi victormono; }; then
+  print_exists "VictorMono Font"
+else
+  print_needs "VictorMono Font"
+  mkdir -p ~/.local/share/fonts/$FONT
+  curl -fLo "$FONT_FILE" "https://github.com/ryanoasis/nerd-fonts/raw/HEAD/patched-fonts/$FONT/${FONT}NerdFont-Regular.ttf"
+  if command -v fc-cache &>/dev/null; then fc-cache -f -v; fi
 fi
 
 stow_link wireplumber

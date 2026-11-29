@@ -30,19 +30,13 @@
   users.defaultUserShell = pkgs.zsh;
 
   # Only what the bootstrap and the GUI need; every CLI tool is owned by the
-  # user profile (setup.sh) so it is not installed twice.
+  # user profile (setup.sh) so it is not installed twice. No llama.cpp Vulkan
+  # build deps: ryzen / llama.cpp utilities are not installed on NixOS.
   environment.systemPackages = with pkgs; [
     stow
     git
     curl
     alacritty
-    # llama.cpp Vulkan build deps -- see variants/archlinux/setup.sh for why
-    # they are pinned here rather than left to drift.
-    vulkan-headers
-    vulkan-loader
-    vulkan-tools
-    spirv-headers
-    shaderc
   ];
 
   # Alacritty's look.toml asks for JetBrainsMono Nerd Font.
@@ -58,9 +52,11 @@
   };
 
   # Flatpak is installed by setup.sh into the user profile, but the portal and
-  # the system service are root-level.
+  # the system service are root-level. xdg.portal.enable asserts a backend, so
+  # ship the GTK one; a desktop module can add its own alongside it.
   services.flatpak.enable = true;
   xdg.portal.enable = true;
+  xdg.portal.extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
 
   # PipeWire + WirePlumber, so the stowed wireplumber config applies.
   services.pipewire = {

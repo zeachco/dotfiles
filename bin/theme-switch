@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
 # Theme switcher for dotfiles
 # Copies selected theme to themes/current for configs to reference

@@ -21,7 +21,7 @@ management. This file keeps only the map and the gotchas.
 | `vllm/`             | vLLM serving beside llama.cpp, Apple Silicon Mac only (vllm-metal, launchd agent, one model at a time) — see [vllm/README.md](vllm/README.md) |
 | `bin/`              | Helper scripts, invoked by absolute path — see [bin/README.md](bin/README.md) |
 | `themes/`           | Per-app themes; `themes/current` is machine state (gitignored)       |
-| `framework-ryzen/`  | Rust RGB dashboard for the Framework Desktop, installed as a root systemd daemon |
+| `framework-ryzen/`  | Rust RGB dashboard for the Framework Desktop, installed as a root systemd daemon (Linux, not NixOS) |
 | `docs/`             | [Architecture](docs/ARCHITECTURE.md) · [Strix Halo LLM runbook](docs/ryzen-llm-setup.md) |
 | `todos/`            | Scratch notes, not part of the system                                |
 

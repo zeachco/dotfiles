@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
 # SketchyBar Animations Configuration
 # Animation curves: linear, quadratic, tanh, sin, exp, circ
