@@ -105,6 +105,57 @@ o.rebind(
   os.getenv("HOME") .. "/dotfiles/bin/hypr-workspace-layout-cycle"
 )
 
+-- SUPER + SHIFT + arrows swap the focused window with its neighbour. Omarchy
+-- binds them to Hyprland's swap-window, which only knows the built-in layouts:
+-- on a layout written in Lua it has nothing to work with, so the keys did
+-- nothing. On the 3-column workspace the swap goes to the layout instead, and the
+-- layout picks the neighbour from its own column geometry. Dwindle, scrolling and
+-- floating keep Hyprland's behaviour untouched.
+local function swap_in_direction(dir)
+  local workspace = hl.get_active_workspace()
+  if workspace and workspace.tiled_layout == "lua:custom-3-cols" then
+    hl.dispatch(hl.dsp.layout("swapdir " .. dir))
+  else
+    hl.dispatch(hl.dsp.window.swap({ direction = dir }))
+  end
+end
+
+for _, side in ipairs({
+  { key = "LEFT", dir = "l", label = "left" },
+  { key = "RIGHT", dir = "r", label = "right" },
+  { key = "UP", dir = "u", label = "up" },
+  { key = "DOWN", dir = "d", label = "down" },
+}) do
+  o.rebind(
+    "SUPER + SHIFT + " .. side.key,
+    "Swap window " .. side.label .. " (3-column aware)",
+    function()
+      swap_in_direction(side.dir)
+    end
+  )
+end
+
+-- Taking one window out of the grid, and putting it back.
+--
+-- A tiled window on a layout written in Lua cannot be dragged or resized with
+-- the mouse. Hyprland hands that work to the layout, and a Lua layout only gets
+-- "recalculate" and "layout_msg": no move hook, no resize hook, and no way to
+-- read a window's pseudo flag. Hyprland's own way out is pseudo mode (SUPER + P,
+-- Omarchy's "Pseudo window"): a pseudo window takes whatever size and position
+-- the mouse gives it, so drag and right-click resize work again on it. The 3
+-- column layout notices such a window by itself, because its box stops matching
+-- the box the layout handed it, and stops moving it. The rest of the columns keep
+-- tiling.
+--
+-- SUPER + SHIFT + P reverses that: it forgets the size and position you gave the
+-- window, so the next relayout puts it back in its column.
+o.rebind("SUPER + SHIFT + P", "Put this window back in its column", function()
+  local workspace = hl.get_active_workspace()
+  if workspace and workspace.tiled_layout == "lua:custom-3-cols" then
+    hl.dispatch(hl.dsp.layout("retile"))
+  end
+end)
+
 -- SUPER + E toggles OBS between the "Scene" and "Screen sharing" scenes
 -- (via obs-websocket + obs-cmd; see ~/.local/bin/obs-toggle-scene).
 o.bind("SUPER + E", "OBS: toggle scene", os.getenv("HOME") .. "/.local/bin/obs-toggle-scene")

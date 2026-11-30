@@ -28,6 +28,7 @@
 --
 --   promote                 the focused window takes the first slot
 --   swapnext / swapprev     swap the focused window with its neighbour
+--   swapdir l|r|u|d         swap with the window lying in that direction
 --   full                    a lone window uses the whole width, and back
 --   recalc                  lay this workspace out again
 
@@ -122,9 +123,9 @@ local function window_id(target)
 end
 
 -- Remember the order the windows opened. New windows go to the end.
-local function sync_order(workspace_id, ctx)
+local function sync_order(workspace_id, targets)
   local present = {}
-  for _, target in ipairs(ctx.targets) do
+  for _, target in ipairs(targets) do
     present[window_id(target)] = true
   end
 
@@ -135,7 +136,7 @@ local function sync_order(workspace_id, ctx)
     end
   end
 
-  for _, target in ipairs(ctx.targets) do
+  for _, target in ipairs(targets) do
     local id = window_id(target)
     local known = false
     for _, existing in ipairs(kept) do
@@ -182,6 +183,157 @@ local function column_box(area, i)
   return { x = x, y = area.y, w = right - x, h = area.h }
 end
 
+-- Where every window of the workspace belongs: one box per window id.
+-- Both the relayout and the swap messages ask here, so the two can never
+-- disagree about where a window sits.
+local function slots(workspace, targets, area)
+  local ids = sync_order(workspace.id, targets)
+  local columns = plan(#ids)
+
+  -- Group the windows by column, keeping their order inside the column.
+  local stacked = {}
+  for i, id in ipairs(ids) do
+    local column = columns[i]
+    if column then
+      stacked[column] = stacked[column] or {}
+      table.insert(stacked[column], id)
+    end
+  end
+
+  local boxes = {}
+  for column, ids_in_column in pairs(stacked) do
+    local box = column == 0 and area or column_box(area, column)
+    local height = round(box.h / #ids_in_column)
+    for j, id in ipairs(ids_in_column) do
+      local y = box.y + (j - 1) * height
+      local h = j == #ids_in_column and (box.y + box.h - y) or height
+      boxes[id] = { x = box.x, y = y, w = box.w, h = h }
+    end
+  end
+  return boxes
+end
+
+-- For each direction: which edge of a candidate decides the gap, and which axis
+-- the two windows have to overlap on to count as lying that way.
+local SIDES = {
+  l = { off = "x", size = "w", across = "y", asize = "h", behind = true },
+  r = { off = "x", size = "w", across = "y", asize = "h", behind = false },
+  u = { off = "y", size = "h", across = "x", asize = "w", behind = true },
+  d = { off = "y", size = "h", across = "x", asize = "w", behind = false },
+}
+
+-- The window to swap with in `dir`: the closest one lying that way which
+-- overlaps on the other axis. Windows side by side are not above or below each
+-- other, so Up and Down do nothing until a column is split.
+local function neighbour(boxes, id, dir)
+  local side = SIDES[dir]
+  local me = boxes[id]
+  if not side or not me then
+    return nil
+  end
+
+  local best, best_gap, best_overlap = nil, nil, nil
+
+  for other_id, box in pairs(boxes) do
+    if other_id ~= id then
+      local gap
+      if side.behind then
+        gap = me[side.off] - (box[side.off] + box[side.size])
+      else
+        gap = box[side.off] - (me[side.off] + me[side.size])
+      end
+
+      local from = math.max(me[side.across], box[side.across])
+      local to = math.min(me[side.across] + me[side.asize],
+                          box[side.across] + box[side.asize])
+      local overlap = to - from
+
+      if gap >= 0 and overlap > 0 then
+        if not best or gap < best_gap or (gap == best_gap and overlap > best_overlap) then
+          best, best_gap, best_overlap = other_id, gap, overlap
+        end
+      end
+    end
+  end
+
+  return best
+end
+
+-- The id of the focused window on this workspace, or nil.
+local function focused_id(ctx)
+  for _, target in ipairs(ctx.targets) do
+    if target.window and target.window.active then
+      return window_id(target)
+    end
+  end
+  return nil
+end
+
+-- Swap the focused window's place with its neighbour in `dir`: exchange the two
+-- ids in the order, and the columns hand out the new positions.
+local function swap_direction(ctx, dir)
+  local first = ctx.targets[1]
+  local workspace = first and first.window and first.window.workspace
+  if not workspace then
+    return
+  end
+
+  local me = focused_id(ctx)
+  if not me then
+    return
+  end
+
+  -- slots() rebuilds the order table on its way to the boxes, so read the order
+  -- after it and never before: a table taken beforehand is the one it replaces.
+  local boxes = slots(workspace, ctx.targets, workspace.work_area or ctx.area)
+  local theirs = neighbour(boxes, me, dir)
+  if not theirs then
+    return
+  end
+
+  local ids = order[workspace.id] or {}
+  local mine_at, theirs_at = nil, nil
+
+  for i, id in ipairs(ids) do
+    if id == me then
+      mine_at = i
+    elseif id == theirs then
+      theirs_at = i
+    end
+  end
+
+  if mine_at and theirs_at then
+    ids[mine_at], ids[theirs_at] = ids[theirs_at], ids[mine_at]
+  end
+end
+
+-- The box the layout last handed out, per window id.
+local placed = {}
+
+-- A window whose real box is no longer the box the layout gave it was taken over
+-- by hand. Hyprland tells a layout written in Lua nothing about a mouse drag, a
+-- mouse resize or pseudo mode, so this is the only signal there is, and what it
+-- asks for is to stop placing that window. Gaps and borders move a box by a few
+-- pixels, so allow for them.
+local function taken_over(before, now)
+  if not before or not now then
+    return false
+  end
+
+  local tol = 12
+  return math.abs(before.x - now.x) > tol or math.abs(before.y - now.y) > tol
+      or math.abs(before.w - now.w) > tol or math.abs(before.h - now.h) > tol
+end
+
+-- Forget the boxes of windows that are gone, so the record cannot grow forever.
+local function prune(seen, present)
+  for id in pairs(seen) do
+    if not present[id] then
+      seen[id] = nil
+    end
+  end
+end
+
 hl.layout.register(NAME, {
   recalculate = function(ctx)
     local first = ctx.targets[1]
@@ -190,34 +342,26 @@ hl.layout.register(NAME, {
       return
     end
 
-    local ids = sync_order(workspace.id, ctx)
     local by_id = {}
     for _, target in ipairs(ctx.targets) do
       by_id[window_id(target)] = target
     end
 
-    local columns = plan(#ids)
+    local seen = placed[workspace.id] or {}
+    local present = {}
 
-    -- Group the windows by column, keeping their order inside the column.
-    local stacked = {}
-    for i, id in ipairs(ids) do
+    for id, box in pairs(slots(workspace, ctx.targets, ctx.area)) do
       local target = by_id[id]
-      local column = columns[i]
-      if target then
-        stacked[column] = stacked[column] or {}
-        table.insert(stacked[column], target)
+      present[id] = true
+
+      if target and not taken_over(seen[id], target.box) then
+        target:place({ x = box.x, y = box.y, w = box.w, h = box.h })
+        seen[id] = box
       end
     end
 
-    for column, targets in pairs(stacked) do
-      local box = column == 0 and ctx.area or column_box(ctx.area, column)
-      local height = round(box.h / #targets)
-      for j, target in ipairs(targets) do
-        local y = box.y + (j - 1) * height
-        local h = j == #targets and (box.y + box.h - y) or height
-        target:place({ x = box.x, y = y, w = box.w, h = h })
-      end
-    end
+    prune(seen, present)
+    placed[workspace.id] = seen
   end,
 
   layout_msg = function(ctx, msg)
@@ -228,18 +372,42 @@ hl.layout.register(NAME, {
       return true
     end
 
+    -- Hand a window back to the grid: forget its box, and the relayout that
+    -- follows places it in its column again. Without an argument, the whole
+    -- workspace goes back.
+    if command == "retile" or command == "retileall" then
+      local first = ctx.targets[1]
+      local workspace = first and first.window and first.window.workspace
+      local seen = workspace and placed[workspace.id]
+
+      if seen then
+        if command == "retileall" then
+          for id in pairs(seen) do
+            seen[id] = nil
+          end
+        else
+          local me = focused_id(ctx)
+          if me then
+            seen[me] = nil
+          end
+        end
+      end
+
+      return true
+    end
+
     if command == "recalc" then
       return true
     end
 
-    if command == "promote" or command == "swapnext" or command == "swapprev" then
-      local focused = nil
-      for _, target in ipairs(ctx.targets) do
-        if target.window and target.window.active then
-          focused = window_id(target)
-        end
-      end
+    if command == "swapdir" then
+      local dir = ((msg or ""):match("^%S+%s+(%a)") or ""):lower()
+      swap_direction(ctx, dir)
+      return true
+    end
 
+    if command == "promote" or command == "swapnext" or command == "swapprev" then
+      local focused = focused_id(ctx)
       local workspace = ctx.targets[1] and ctx.targets[1].window and ctx.targets[1].window.workspace
       local ids = workspace and order[workspace.id]
       local at = nil
