@@ -137,24 +137,97 @@ end
 
 -- Taking one window out of the grid, and putting it back.
 --
--- A tiled window on a layout written in Lua cannot be dragged or resized with
--- the mouse. Hyprland hands that work to the layout, and a Lua layout only gets
--- "recalculate" and "layout_msg": no move hook, no resize hook, and no way to
--- read a window's pseudo flag. Hyprland's own way out is pseudo mode (SUPER + P,
--- Omarchy's "Pseudo window"): a pseudo window takes whatever size and position
--- the mouse gives it, so drag and right-click resize work again on it. The 3
--- column layout notices such a window by itself, because its box stops matching
--- the box the layout handed it, and stops moving it. The rest of the columns keep
--- tiling.
+-- A tiled window on a layout written in Lua cannot be dragged or resized with the
+-- mouse. Hyprland hands that work to the layout, and a Lua layout only gets
+-- "recalculate" and "layout_msg": no move hook and no resize hook. The way out is
+-- pseudo mode, because a pseudo window takes whatever size and position the mouse
+-- gives it, so dragging and resizing work again on it. The layout keeps such a
+-- window out of the columns, and the keys here keep pseudo mode and the layout's
+-- list of free windows in step. They have to: the layout cannot read a window's
+-- pseudo flag, so only a message sent to the layout may change either side.
 --
--- SUPER + SHIFT + P reverses that: it forgets the size and position you gave the
--- window, so the next relayout puts it back in its column.
+-- SUPER + P takes the focused window out of its column, so the mouse can place
+-- it. SUPER + SHIFT + P puts it back.
+o.rebind("SUPER + P", "Pseudo window (3-column: out of the grid and back)", function()
+  local workspace = hl.get_active_workspace()
+  if workspace and workspace.tiled_layout == "lua:custom-3-cols" then
+    hl.dispatch(hl.dsp.layout("freetoggle"))
+  else
+    hl.dispatch(hl.dsp.window.pseudo())
+  end
+end)
+
 o.rebind("SUPER + SHIFT + P", "Put this window back in its column", function()
   local workspace = hl.get_active_workspace()
   if workspace and workspace.tiled_layout == "lua:custom-3-cols" then
     hl.dispatch(hl.dsp.layout("retile"))
   end
 end)
+
+-- The window under the pointer. The mouse works on the window you press, and the
+-- keyboard focus can sit on another one, so a grab has to ask where the pointer
+-- is rather than take the focused window.
+local function window_under_pointer()
+  local ok, pos = pcall(hl.get_cursor_pos)
+  if not ok or not pos or not pos.x or not pos.y then
+    return nil
+  end
+
+  local workspace = hl.get_active_workspace()
+
+  for _, window in ipairs(hl.get_windows()) do
+    local at, size = window.at, window.size
+
+    if at and size and window.visible ~= false
+       and (not workspace or not window.workspace or window.workspace.id == workspace.id)
+       and pos.x >= at.x and pos.x < at.x + size.x
+       and pos.y >= at.y and pos.y < at.y + size.y then
+      return window
+    end
+  end
+
+  return nil
+end
+
+-- Drag and resize. On the 3-column workspace the press first frees the window it
+-- pressed, so the drag and the resize land on the window instead of being
+-- dropped. Everywhere else these two do exactly what Omarchy bound them to.
+local function mouse_gesture(what)
+  local workspace = hl.get_active_workspace()
+
+  if workspace and workspace.tiled_layout == "lua:custom-3-cols" then
+    local window = window_under_pointer() or hl.get_active_window()
+    local arg = ""
+    if window and window.address then
+      arg = " " .. tostring(window.address)
+    end
+    hl.dispatch(hl.dsp.layout("grab" .. arg))
+  end
+
+  if what == "drag" then
+    hl.dispatch(hl.dsp.window.drag())
+  else
+    hl.dispatch(hl.dsp.window.resize())
+  end
+end
+
+o.rebind(
+  "SUPER + mouse:272",
+  "Move window (3-column: frees the window)",
+  function()
+    mouse_gesture("drag")
+  end,
+  { mouse = true }
+)
+
+o.rebind(
+  "SUPER + mouse:273",
+  "Resize window (3-column: frees the window)",
+  function()
+    mouse_gesture("resize")
+  end,
+  { mouse = true }
+)
 
 -- SUPER + E toggles OBS between the "Scene" and "Screen sharing" scenes
 -- (via obs-websocket + obs-cmd; see ~/.local/bin/obs-toggle-scene).

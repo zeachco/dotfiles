@@ -260,10 +260,28 @@ local function neighbour(boxes, id, dir)
 end
 
 -- The id of the focused window on this workspace, or nil.
-local function focused_id(ctx)
+local function focused_target(ctx)
   for _, target in ipairs(ctx.targets) do
     if target.window and target.window.active then
-      return window_id(target)
+      return target
+    end
+  end
+  return nil
+end
+
+local function focused_id(ctx)
+  local target = focused_target(ctx)
+  return target and window_id(target) or nil
+end
+
+-- The target whose window has this address, or nil. Addresses come from the
+-- bindings, which read them off hl.get_windows().
+local function target_at(ctx, address)
+  for _, target in ipairs(ctx.targets) do
+    local window = target.window
+    local here = window and tostring(window.address)
+    if here and (here == address or here == "0x" .. address) then
+      return target
     end
   end
   return nil
@@ -307,25 +325,21 @@ local function swap_direction(ctx, dir)
   end
 end
 
--- The box the layout last handed out, per window id.
-local placed = {}
+-- Windows the layout must not place any more, per workspace. Only "grab" puts a
+-- window here and only "retile" takes it back. Nothing here is guessed from a
+-- window's position: Hyprland also moves a window when its neighbours close, and
+-- a box it got wrong would then be kept forever instead of corrected.
+local free = {}
 
--- A window whose real box is no longer the box the layout gave it was taken over
--- by hand. Hyprland tells a layout written in Lua nothing about a mouse drag, a
--- mouse resize or pseudo mode, so this is the only signal there is, and what it
--- asks for is to stop placing that window. Gaps and borders move a box by a few
--- pixels, so allow for them.
-local function taken_over(before, now)
-  if not before or not now then
-    return false
+-- The free-list of a workspace, created when it is first needed.
+local function loose_of(workspace)
+  if not free[workspace.id] then
+    free[workspace.id] = {}
   end
-
-  local tol = 12
-  return math.abs(before.x - now.x) > tol or math.abs(before.y - now.y) > tol
-      or math.abs(before.w - now.w) > tol or math.abs(before.h - now.h) > tol
+  return free[workspace.id]
 end
 
--- Forget the boxes of windows that are gone, so the record cannot grow forever.
+-- Forget windows that are gone, so the record cannot grow forever.
 local function prune(seen, present)
   for id in pairs(seen) do
     if not present[id] then
@@ -347,21 +361,25 @@ hl.layout.register(NAME, {
       by_id[window_id(target)] = target
     end
 
-    local seen = placed[workspace.id] or {}
+    -- The size of a lone window comes from the aspect option, and that option
+    -- hands out a box across both dead lines and then a negative width. Events
+    -- alone do not keep the option in step, so settle it here as well.
+    aspect(true)
+
+    local loose = free[workspace.id] or {}
     local present = {}
 
     for id, box in pairs(slots(workspace, ctx.targets, ctx.area)) do
       local target = by_id[id]
       present[id] = true
 
-      if target and not taken_over(seen[id], target.box) then
+      if target and not loose[id] then
         target:place({ x = box.x, y = box.y, w = box.w, h = box.h })
-        seen[id] = box
       end
     end
 
-    prune(seen, present)
-    placed[workspace.id] = seen
+    prune(loose, present)
+    free[workspace.id] = loose
   end,
 
   layout_msg = function(ctx, msg)
@@ -378,21 +396,88 @@ hl.layout.register(NAME, {
     if command == "retile" or command == "retileall" then
       local first = ctx.targets[1]
       local workspace = first and first.window and first.window.workspace
-      local seen = workspace and placed[workspace.id]
+      local loose = workspace and free[workspace.id]
 
-      if seen then
-        if command == "retileall" then
-          for id in pairs(seen) do
-            seen[id] = nil
-          end
-        else
-          local me = focused_id(ctx)
-          if me then
-            seen[me] = nil
+      local back = {}
+
+      local function forget(id)
+        if not id or not loose or not loose[id] then
+          return
+        end
+
+        -- Freeing a window put it in pseudo mode, so putting it back has to leave
+        -- pseudo mode too. Without that the window keeps its own size, centred in
+        -- the column instead of filling it.
+        for _, target in ipairs(ctx.targets) do
+          if window_id(target) == id and target.window then
+            back[#back + 1] = tostring(target.window.address)
           end
         end
+
+        loose[id] = nil
       end
 
+      if command == "retileall" then
+        -- Copy the ids first: forget() writes to the table being walked.
+        local loose_ids = {}
+        for id in pairs(loose or {}) do
+          loose_ids[#loose_ids + 1] = id
+        end
+        for _, id in ipairs(loose_ids) do
+          forget(id)
+        end
+      else
+        forget(focused_id(ctx))
+      end
+
+      for _, address in ipairs(back) do
+        hl.dispatch(hl.dsp.window.pseudo({ window = "address:" .. address }))
+      end
+
+      return true
+    end
+
+    -- Free a window for the mouse, by the focused window or by an address.
+    -- Pseudo mode is a toggle, so only the place that knows whether a window is
+    -- already free may switch it: switching a free window again would lock it
+    -- back. The bindings ask here instead of toggling it themselves.
+    if command == "grab" or command == "freetoggle" then
+      local first = ctx.targets[1]
+      local workspace = first and first.window and first.window.workspace
+      if not workspace then
+        return false
+      end
+
+      -- The bindings pass the address of the window the pointer is on, because
+      -- pressing on a window does not focus it first. Without an address the
+      -- focused window is the one to free.
+      local loose = loose_of(workspace)
+      local arg = (msg or ""):match("^%S+%s+(%S+)")
+      local target
+      if arg and arg ~= "" then
+        target = target_at(ctx, arg)
+      else
+        target = focused_target(ctx)
+      end
+
+      local id = target and window_id(target)
+      if not id then
+        return false
+      end
+
+      if command == "grab" and loose[id] then
+        -- Already out of the grid. Handled, and nothing left to do: the mouse
+        -- sends this on every press, so a second press must stay quiet.
+        return true
+      end
+
+      if command == "freetoggle" then
+        loose[id] = not loose[id]
+      else
+        loose[id] = true
+      end
+
+      hl.dispatch(hl.dsp.window.pseudo({ window = "address:" .. tostring(target.window.address) }))
       return true
     end
 
@@ -446,6 +531,14 @@ hl.layout.register(NAME, {
 -- window order of workspaces that are gone.
 local function sync()
   local active = hl.get_active_workspace()
+
+  -- No active workspace is a moment between two workspaces, not a workspace that
+  -- runs a different layout. Restoring the aspect option here would put it back
+  -- while this layout is still the one on screen.
+  if not active then
+    return
+  end
+
   local here = runs_here(active)
 
   -- A lone window's size depends on the option, so a change needs a relayout.
