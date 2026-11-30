@@ -271,6 +271,7 @@ friction.
 ```
 GPU 33.1 GiB free of 125.1 GiB GTT  ·  1 loaded (DeepSeek-V4-Flash-chat-v2)
   drain idle        unload what nobody is generating on
+  refresh           read the router again and redraw this menu
   load              pick from the models that are not resident
   unload            pick from the models that are resident
   logs              follow a router's journal
