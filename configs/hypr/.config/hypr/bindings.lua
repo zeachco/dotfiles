@@ -157,6 +157,40 @@ o.rebind("SUPER + P", "Pseudo window (3-column: out of the grid and back)", func
   end
 end)
 
+-- Vertical resize. Omarchy binds the resize keys to window.resize, and a tiled
+-- window ignores that, so on the 3-column workspace the vertical pair goes to the
+-- layout instead and changes the window's share of its column. The horizontal pair
+-- is left to Omarchy: width is what the dead lines fix.
+--
+-- code:20 is the comma, code:21 the period, the keys Omarchy uses for resize, and
+-- code:19 the semicolon, added here to undo a height.
+for _, step in ipairs({
+  { keys = "SUPER + SHIFT + code:20",        px = -100, label = "Shrink window up" },
+  { keys = "SUPER + SHIFT + code:21",        px = 100,  label = "Expand window down" },
+  { keys = "SUPER + SHIFT + ALT + code:20",  px = -25,  label = "Shrink window up a little" },
+  { keys = "SUPER + SHIFT + ALT + code:21",  px = 25,   label = "Expand window down a little" },
+  { keys = "SUPER + CTRL + SHIFT + code:20", px = -300, label = "Shrink window up a lot" },
+  { keys = "SUPER + CTRL + SHIFT + code:21", px = 300,  label = "Expand window down a lot" },
+}) do
+  o.rebind(step.keys, step.label .. " (3-column: share of its column)", function()
+    local workspace = hl.get_active_workspace()
+
+    if workspace and workspace.tiled_layout == "lua:custom-3-cols" then
+      hl.dispatch(hl.dsp.layout("vresize " .. step.px))
+    else
+      hl.dispatch(hl.dsp.window.resize({ x = 0, y = step.px, relative = true }))
+    end
+  end)
+end
+
+o.rebind("SUPER + SHIFT + code:19", "Give this window its column height back", function()
+  local workspace = hl.get_active_workspace()
+
+  if workspace and workspace.tiled_layout == "lua:custom-3-cols" then
+    hl.dispatch(hl.dsp.layout("vreset"))
+  end
+end)
+
 o.rebind("SUPER + SHIFT + P", "Put this window back in its column", function()
   local workspace = hl.get_active_workspace()
   if workspace and workspace.tiled_layout == "lua:custom-3-cols" then

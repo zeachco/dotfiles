@@ -186,6 +186,76 @@ end
 -- Where every window of the workspace belongs: one box per window id.
 -- Both the relayout and the swap messages ask here, so the two can never
 -- disagree about where a window sits.
+-- How tall a window wants to be, in pixels, per window id. "vresize" writes these
+-- and "vreset" clears one. A window with no entry shares its column equally with
+-- the other windows that have no entry. Nothing here is remembered across a
+-- reload, because a reload puts every window back the way the columns want it.
+local wanted = {}
+
+-- The narrowest a window may be. Without a floor a few presses make a window
+-- impossible to see, and impossible to click to resize back.
+local MIN_H = 120
+
+local function wanted_of(workspace)
+  if not wanted[workspace.id] then
+    wanted[workspace.id] = {}
+  end
+  return wanted[workspace.id]
+end
+
+-- Divide a column's height between its windows, top first. `wish` holds the height
+-- each window asked for in pixels, or nil for "no wish". Windows with no wish share
+-- what the ones with a wish leave, equally. One window with a wish and no neighbour
+-- keeps that height and leaves the space under it empty: the height is what the
+-- user asked for, and the width stays the column's.
+local function split_heights(total, wish)
+  local out = {}
+  local n = #wish
+
+  local asked = 0
+  local free = 0
+  for i = 1, n do
+    if wish[i] then
+      asked = asked + math.max(MIN_H, math.min(wish[i], total))
+    else
+      free = free + 1
+    end
+  end
+
+  local share = free > 0 and math.floor((total - asked) / free) or 0
+  if share < MIN_H then
+    share = MIN_H
+  end
+
+  local used = 0
+  local last_free
+  for i = 1, n do
+    if wish[i] then
+      out[i] = math.max(MIN_H, math.min(wish[i], total))
+    else
+      out[i] = share
+      last_free = i
+    end
+    used = used + out[i]
+  end
+
+  -- The last window with no wish of its own takes what rounding left over, so a
+  -- column with no wishes in it still fills the screen exactly.
+  if last_free and used < total then
+    out[last_free] = out[last_free] + (total - used)
+  end
+
+  -- Every window must come back with a height. A missing one would place a window
+  -- with no size, which Hyprland refuses.
+  for i = 1, n do
+    if not out[i] then
+      out[i] = math.floor(total / n)
+    end
+  end
+
+  return out
+end
+
 local function slots(workspace, targets, area)
   local ids = sync_order(workspace.id, targets)
   local columns = plan(#ids)
@@ -200,14 +270,27 @@ local function slots(workspace, targets, area)
     end
   end
 
+  local wish_list = wanted_of(workspace)
   local boxes = {}
+
   for column, ids_in_column in pairs(stacked) do
     local box = column == 0 and area or column_box(area, column)
-    local height = round(box.h / #ids_in_column)
+
+    -- `false` stands for "no wish", so the list stays a dense array. A hole from a
+    -- nil would make its length meaningless.
+    local wish = {}
     for j, id in ipairs(ids_in_column) do
-      local y = box.y + (j - 1) * height
-      local h = j == #ids_in_column and (box.y + box.h - y) or height
-      boxes[id] = { x = box.x, y = y, w = box.w, h = h }
+      wish[j] = wish_list[id] or false
+    end
+
+    local heights = split_heights(box.h, wish)
+
+    for j, id in ipairs(ids_in_column) do
+      local y = box.y
+      for k = 1, j - 1 do
+        y = y + heights[k]
+      end
+      boxes[id] = { x = box.x, y = y, w = box.w, h = heights[j] }
     end
   end
   return boxes
@@ -380,6 +463,10 @@ hl.layout.register(NAME, {
 
     prune(loose, present)
     free[workspace.id] = loose
+
+    local wish_list = wanted_of(workspace)
+    prune(wish_list, present)
+    wanted[workspace.id] = wish_list
   end,
 
   layout_msg = function(ctx, msg)
@@ -417,6 +504,14 @@ hl.layout.register(NAME, {
         loose[id] = nil
       end
 
+      -- A window going back to its column also loses the height it was given, so
+      -- "back in the column" means the whole column.
+      local function forget_height(id)
+        if id and workspace then
+          wanted_of(workspace)[id] = nil
+        end
+      end
+
       if command == "retileall" then
         -- Copy the ids first: forget() writes to the table being walked.
         local loose_ids = {}
@@ -425,15 +520,51 @@ hl.layout.register(NAME, {
         end
         for _, id in ipairs(loose_ids) do
           forget(id)
+          forget_height(id)
         end
       else
-        forget(focused_id(ctx))
+        local me = focused_id(ctx)
+        forget(me)
+        forget_height(me)
       end
 
       for _, address in ipairs(back) do
         hl.dispatch(hl.dsp.window.pseudo({ window = "address:" .. address }))
       end
 
+      return true
+    end
+
+    -- Change the height of the focused window inside its column. The width and the
+    -- x stay what the dead lines need, so the height is the size a window here can
+    -- have. The delta is in pixels, so the same key can be a small or a big step.
+    if command == "vresize" or command == "vreset" then
+      local first = ctx.targets[1]
+      local workspace = first and first.window and first.window.workspace
+      if not workspace then
+        return false
+      end
+
+      local id = focused_id(ctx)
+      if not id then
+        return false
+      end
+
+      local wish_list = wanted_of(workspace)
+
+      if command == "vreset" then
+        wish_list[id] = nil
+        return true
+      end
+
+      local delta = tonumber((msg or ""):match("^%S+%s+(-?%d+)")) or 100
+      local box = slots(workspace, ctx.targets, ctx.area)[id]
+      if not box then
+        return false
+      end
+
+      local height = box.h + delta
+      wish_list[id] = math.max(MIN_H, math.min(height, ctx.area.h))
       return true
     end
 
