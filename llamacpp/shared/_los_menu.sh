@@ -271,6 +271,16 @@ def emit(display, kind, preview, tier="", port="", mid="", state=""):
 
 idle_n = sum(1 for r in loaded if r["slots"] and r["slots"][1] == 0)
 held = sum(r["gtt"] for r in loaded if r["slots"] and r["slots"][1] == 0)
+emit("%srefresh%s           %sread the router again and redraw this menu%s" % (BOLD, OFF, DIM, OFF),
+     "refresh",
+     "refresh\n\n"
+     "  Reads the router again and redraws the menu. Changes nothing.\n\n"
+     "  The rows and the previews are a snapshot from when the menu was drawn. Only the\n"
+     "  header updates on its own, and only in a Herdr los tab. Use this after a model\n"
+     "  was loaded or unloaded from somewhere else (pi, los-load in a shell, sleep-idle),\n"
+     "  or to get current slot counts and GPU memory figures.\n\n"
+     "  Marked rows are cleared.\n")
+
 emit("%sdrain idle%s        %sunload what nobody is generating on%s" % (BOLD, OFF, DIM, OFF),
      "drain-idle",
      "drain idle\n\n"
@@ -287,16 +297,6 @@ emit("%sdrain idle%s        %sunload what nobody is generating on%s" % (BOLD, OF
      "  It does NOT come back on its own either: `say` speaks only against a loaded model\n"
      "  and never loads it, so draining it silences the agent until you 'load' it again.\n"
      % (idle_n, len(loaded), gib(held)))
-
-emit("%srefresh%s           %sread the router again and redraw this menu%s" % (BOLD, OFF, DIM, OFF),
-     "refresh",
-     "refresh\n\n"
-     "  Reads the router again and redraws the menu. Changes nothing.\n\n"
-     "  The rows and the previews are a snapshot from when the menu was drawn. Only the\n"
-     "  header updates on its own, and only in a Herdr los tab. Use this after a model\n"
-     "  was loaded or unloaded from somewhere else (pi, los-load in a shell, sleep-idle),\n"
-     "  or to get current slot counts and GPU memory figures.\n\n"
-     "  Marked rows are cleared.\n")
 
 emit("%sload%s              %spick from the models that are not resident%s" % (BOLD, OFF, DIM, OFF),
      "load",
