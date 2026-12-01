@@ -95,9 +95,9 @@ Item {
   // many `showHistory` can replay.
   readonly property int historyLimit: 10
 
-  readonly property int lowPopupDuration: 60000
-  readonly property int normalPopupDuration: 60000
-  readonly property int maxPopupDuration: 60000
+  readonly property int lowPopupDuration: 5000
+  readonly property int normalPopupDuration: 5000
+  readonly property int maxPopupDuration: 5000
 
   function durationFor(urgency, expireTimeout) {
     switch (urgency) {
