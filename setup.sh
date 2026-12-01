@@ -36,6 +36,12 @@ fi
 
 install_profile "shared"
 
+# Ask which optional stacks this box wants (bin/dotfiles-stack, fzf) when this is
+# the first interactive run -- profile.toml is then written and every install step
+# below checks the answer. Silent when profile.toml exists, when there is no
+# terminal, or when fzf is missing. fzf itself arrived with the shared profile.
+stack_ask_if_missing
+
 # An OS profile only runs when one exists for the detected environment; on any
 # other Linux the shared profile is the whole setup (the old debian/ubuntu
 # variants were dropped -- their tools moved to mise).
@@ -59,6 +65,14 @@ fi
 if [[ "$(basename "$OS_DIR")" == "archlinux" ]] && command -v omarchy &>/dev/null; then
   echo -e "${INFO}applying ${NORM}omarchy configuration..."
   "$SHELL" "$DOT_DIR/variants/omarchy/setup.sh"
+fi
+
+# Local models: fetch the GGUF set this box named in profile.toml, without a prompt.
+# With an empty set, bin/llamacpp-fetch-missing falls back to its own first-install
+# picker or [y/N], and declines quietly (exit 0) when there is no terminal. Inside a
+# fan-out job the `models` job does this instead, so DOTFILES_JOB skips it here.
+if [[ -z "${DOTFILES_JOB:-}" ]] && [[ -z "${DOTFILES_SKIP_MODELS:-}" ]] && models_box && stack_enabled models; then
+  bash "$DOT_DIR/bin/llamacpp-fetch-missing"
 fi
 
 # Prune stale profiles/hooks only now, so aliases stay available during the update.

@@ -53,6 +53,45 @@ setup.sh
 **Inheritance**: the shared profile is sourced **first**, then the OS profile, so OS-specific
 functions can shadow shared ones (e.g. termux redefines `killport`).
 
+## Stacks (`profile.toml`)
+
+Optional features are opt-in per machine, not decided by OS, hardware or memory alone
+(GitHub issue #2). `profile.toml` at the repo root records the answer; it is untracked
+machine-local state, written by `bin/dotfiles-stack` and hand-editable:
+
+```toml
+kokoro = true            # Kokoro TTS behind `say`/`converse` (~200 MB torch)
+listen = false           # local speech-to-text behind `listen` (~200 MB faster-whisper)
+llamacpp = true          # the llama.cpp router + subsystem
+models = ["qwen3.8"]     # the GGUF set bin/llamacpp-fetch-missing keeps fetched
+bigscreen = true         # Plasma Bigscreen (TV boxes)
+phone = true             # phone-as-webcam / second-screen bootstrap
+```
+
+Only that subset of TOML is parsed (grep/sed/tr, bash 3.2 clean): `id = true|false` lines
+and one `models = ["..."]` list. **A missing file or key means legacy behaviour: install
+what the box supports.** Only an explicit `false` turns something off, so boxes that never
+answered the wizard keep working.
+
+- **The question**: `setup.sh` calls `stack_ask_if_missing` right after the shared profile
+  installs (fzf is available then), serial path and Herdr fan-out alike. No file, a
+  terminal and fzf present = the fzf picker opens, with a preview per stack and, when
+  `models` is picked, a chained picker over every model the recipe knows. `esc` writes
+  nothing (defaults stand, the ask comes back); enter with nothing selected writes
+everything off. No terminal or no fzf = silently skipped.
+- **The answers** gate the installs: `stack_enabled <id>` (utils.sh) guards the llama.cpp
+  subsystem in archlinux/osx variants, `vllm` and `tiles` on osx, `bigscreen` and `phone`
+  in the omarchy overlay, and the kokoro/listen runtimes in the shared profile. The
+  `models` list is a fetch directive: `bin/llamacpp-fetch-missing` fetches exactly that
+  set with no prompt (empty list falls back to the old picker/[y/N] flow). `listen` is
+  explicit-only: nothing installed it before the wizard, so only a written
+  `listen = true` creates the venv.
+- **Re-asking**: `dotfiles_setup` (wizard + apply, no pull) or `dotfiles_update --setup`.
+  Surgical CLI edits: `dotfiles-stack enable|disable <id>`, `dotfiles-stack models` to
+  re-pick the GGUF set, `dotfiles-stack status` to read the file back. fzf cannot
+  pre-select existing picks (no such feature), so the re-pick header prints what is on
+  and `enable/disable` exists for one-flag changes.
+
 ## Stow (`configs/` → `$HOME`)
 
 Each entry in `configs/` is a Stow package that mirrors the home-directory structure:
@@ -82,7 +121,8 @@ stay beside the links in `$HOME`. The same helper keeps `~/.claude`, `~/.codex` 
 
 **Machine-local state is gitignored, not stowed as tracked content**: `themes/current`,
 `configs/alacritty/…/theme.toml`, pi's `models.json` (seeded from `models.seed.json`), pi's
-`auth.json`, and the auto-generated herdr-agent-state files. Anything that differs per box
+`auth.json`, the auto-generated herdr-agent-state files, and the repo-root `profile.toml`
+(per-machine stack opt-in, see Stacks above). Anything that differs per box
 belongs there — a tracked copy would flip on every sync. Claude Code's `settings.json` is the
 one that cannot be split: its `theme` and `hooks` keys are machine state inside a tracked file,
 so a clean filter (`.gitattributes`, registered by `variants/shared/setup.sh`) strips them in
@@ -226,5 +266,7 @@ All installers follow the same contract: render the artifact, compare with what 
 ```sh
 bash ~/dotfiles/setup.sh   # full, idempotent
 dotfiles_update            # git pull + setup (warns before destroying local work)
+dotfiles_update --setup    # ... and re-run the stacks wizard before applying
+dotfiles_setup             # stacks wizard + apply, no pull
 source ~/.zshrc            # reload shell state only
 ```

@@ -98,7 +98,15 @@ fi
 # Omarchy ships mise; every other OS gets it from its package manager here.
 install mise
 KOKORO_VENV="$HOME/.local/share/kokoro-tts"
-if install_python_venv kokoro-tts 3.11; then
+# Kokoro is a profile.toml stack (see bin/dotfiles-stack). A box that never answered
+# the wizard and has no venv yet waits for the answer -- the torch wheels are ~200 MB
+# and issue #2 wants a question there, not a default. A box that already has the venv
+# keeps being maintained until it answers.
+kokoro_wanted() {
+  stack_enabled kokoro || return 1
+  [ -d "$KOKORO_VENV" ] || [ -f "$PROFILE_TOML" ]
+}
+if kokoro_wanted && install_python_venv kokoro-tts 3.11; then
   kokoro_fresh=0
   if "$KOKORO_VENV/bin/python" -c 'import kokoro, soundfile' >/dev/null 2>&1; then
     print_exists "kokoro-tts"
@@ -130,7 +138,7 @@ fi
 # load. systemd --user only: macOS keeps the in-process path (`say` falls back on its own
 # when the socket is absent). Same cmp-then-install shape as llamacpp/archlinux/install.sh,
 # so re-running is a no-op; an edited unit is installed but not restarted mid-speech.
-if [[ "$(uname -s)" != Darwin ]] && command -v systemctl >/dev/null 2>&1 && [[ -x "$KOKORO_VENV/bin/python" ]]; then
+if kokoro_wanted && [[ "$(uname -s)" != Darwin ]] && command -v systemctl >/dev/null 2>&1 && [[ -x "$KOKORO_VENV/bin/python" ]]; then
   kokoro_unit="kokoro-tts.service"
   kokoro_tpl="$DOT_DIR/bin/$kokoro_unit"
   kokoro_dst="$HOME/.config/systemd/user/$kokoro_unit"
@@ -144,6 +152,19 @@ if [[ "$(uname -s)" != Darwin ]] && command -v systemctl >/dev/null 2>&1 && [[ -
   fi
   systemctl --user enable --now "$kokoro_unit" >/dev/null 2>&1 ||
     echo -e "${FAIL}$kokoro_unit failed to start: journalctl --user -u $kokoro_unit${NORM}"
+fi
+
+# listen: local speech-to-text behind bin/listen (see that script for the runtime it
+# expects). Nothing installed it before profile.toml existed, so enabling must be
+# explicit: only a box that wrote the answer gets the ~200 MB faster-whisper venv.
+if [ -f "$PROFILE_TOML" ] && stack_enabled listen && install_python_venv listen-stt 3.11; then
+  LISTEN_VENV="$HOME/.local/share/listen-stt"
+  if "$LISTEN_VENV/bin/python" -c 'import faster_whisper' >/dev/null 2>&1; then
+    print_exists "listen-stt"
+  else
+    echo -e "${WARN}installing ${NORM}listen-stt (faster-whisper, numpy)..."
+    "$LISTEN_VENV/bin/pip" install faster-whisper numpy
+  fi
 fi
 
 stow_link alacritty

@@ -13,10 +13,23 @@ stow_link alacritty-omarchy
 stow_link foot
 stow_link nvim
 
-# Plasma Bigscreen's package does not pull in Qt's Wayland platform plugin,
-# which it needs when started from a virtual console.
-install_pkg plasma-bigscreen
-install_pkg qt6-wayland
+# Drop saved workspace selections for the retired Lua layout. Omarchy will use
+# its built-in layout cycle and defaults for those workspaces from now on.
+LAYOUTS_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/workspace-layouts"
+for layout_file in "$LAYOUTS_DIR"/*.lua; do
+  [[ -f $layout_file ]] || continue
+  if grep -qF 'lua:custom-3-cols' "$layout_file"; then
+    rm -f -- "$layout_file"
+  fi
+done
+
+# Plasma Bigscreen (profile.toml stack `bigscreen`, see bin/dotfiles-stack): its
+# package does not pull in Qt's Wayland platform plugin, which it needs when
+# started from a virtual console.
+if stack_enabled bigscreen; then
+  install_pkg plasma-bigscreen
+  install_pkg qt6-wayland
+fi
 
 install s-tui  # cli tool for CPU benchmarks
 
@@ -42,11 +55,11 @@ if grep -qi "ryzen ai max" /proc/cpuinfo 2>/dev/null; then
   omarchy-toggle-idle stay-awake >/dev/null
 fi
 
-# Phone as webcam / second screen (see bin/phone). Bootstrap only when the
-# virtual camera module is missing: `phone setup` opens a pkexec dialog, and
-# there is nothing to do once the packages are in place, so routine setup runs
-# stay silent.
-if command -v hyprctl &>/dev/null && ! pacman -Qq v4l2loopback-dkms &>/dev/null; then
+# Phone as webcam / second screen (see bin/phone; profile.toml stack `phone`).
+# Bootstrap only when the virtual camera module is missing: `phone setup` opens a
+# pkexec dialog, and there is nothing to do once the packages are in place, so
+# routine setup runs stay silent.
+if stack_enabled phone && command -v hyprctl &>/dev/null && ! pacman -Qq v4l2loopback-dkms &>/dev/null; then
   echo -e "${INFO}bootstrapping ${NORM}phone webcam/second-screen support..."
   "$DOT_DIR/bin/phone" setup
 fi

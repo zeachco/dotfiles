@@ -28,7 +28,14 @@
 # and the picker -- have to happen in the pane the operator is watching, and only the
 # download moves to a workspace, launched with LOS_FETCH_YES=1. --select-out <file> copies
 # the picker's rows there so a --ask pick survives into that fetch run (--ask + the picker
-# requires it).
+# requires it). --pick-out <file>: run the model picker and write the picked model ids
+# (one per line) to the file, downloading nothing -- bin/dotfiles-stack uses it to fill
+# the `models` list of profile.toml.
+#
+# PROFILE SET: when profile.toml (machine-local, see bin/dotfiles-stack) names a model
+# set (`models = [...]`), the default mode fetches exactly that set, no prompt, big
+# models included -- the pick was made by hand in the wizard. That branch runs before
+# the first-install picker and the [y/N]; an empty list falls through to them.
 #
 # Exit codes: 0 = fetched (default mode) or "go ahead" (--ask: picked/confirmed, or
 # nothing to download); 10 = declined, unanswered or no terminal (--ask only -- a plain
@@ -41,14 +48,17 @@ set -uo pipefail
 
 ask_only=0
 select_out=""
+pick_out=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --ask) ask_only=1 ;;
     --select-out) select_out="${2:-}"; shift ;;
+    --pick-out) pick_out="${2:-}"; shift ;;
     -h | --help)
-      echo "usage: llamacpp-fetch-missing [--ask] [--select-out <file>]"
+      echo "usage: llamacpp-fetch-missing [--ask] [--select-out <file>] [--pick-out <file>]"
       echo "  --ask           print the plan and ask, download nothing (0 = go ahead, 10 = no)"
       echo "  --select-out F  write the first-install picker's rows to F for the fetch run"
+      echo "  --pick-out F    run the picker, write the picked model ids to F, fetch nothing"
       echo "  env: LOS_FETCH_YES=1 skips the prompt, LOS_FETCH_TIMEOUT=<s> changes its deadline"
       exit 0 ;;
     *) echo "llamacpp-fetch-missing: unknown argument: $1 (--help for usage)"; exit 2 ;;
@@ -58,6 +68,7 @@ done
 
 DOT_DIR="$HOME/dotfiles"
 . "$DOT_DIR/llamacpp/shared/_hw-gate.sh"
+. "$DOT_DIR/utils.sh"   # stack_list: the profile.toml `models` list
 
 case "$(uname -s)" in
 Darwin) recipe="$DOT_DIR/llamacpp/osx/fetch-models-osx.sh"; gate=is_apple_silicon; served="${LOS_MODELS_DIR:-$HOME/models}" ;;
@@ -72,7 +83,12 @@ fi
 
 plan="$(mktemp "${TMPDIR:-/tmp}/llamacpp-plan.XXXXXX")"
 select_file="$(mktemp "${TMPDIR:-/tmp}/llamacpp-select.XXXXXX")"
-trap 'rm -f "$plan" "$select_file"' EXIT
+profile_list="$(mktemp "${TMPDIR:-/tmp}/llamacpp-profile.XXXXXX")"
+trap 'rm -f "$plan" "$select_file" "$profile_list"' EXIT
+
+# The model set profile.toml names, one id per line. Computed before the plan: a named
+# set (or a pick) may include big models, which the plan must have been built with.
+stack_list models >"$profile_list"
 
 # A box with no served model at all is a first install: plan with everything the recipe
 # knows, the opt-in big models included, so the picker can offer them.
@@ -81,9 +97,14 @@ if [ -z "$(find "$served" -name '*.gguf' -print 2>/dev/null | head -1)" ]; then
   first_install=1
 fi
 
+plan_heavy=0
+[ "$first_install" = 1 ] && plan_heavy=1
+[ -n "$pick_out" ] && plan_heavy=1
+[ -s "$profile_list" ] && plan_heavy=1
+
 echo "==> checking ~/models against $recipe"
 plan_rc=0
-if [ "$first_install" = 1 ]; then
+if [ "$plan_heavy" = 1 ]; then
   LOS_FETCH_PLAN="$plan" LOS_FETCH_HEAVY=1 bash "$recipe" >/dev/null 2>&1 || plan_rc=$?
 else
   LOS_FETCH_PLAN="$plan" bash "$recipe" >/dev/null 2>&1 || plan_rc=$?
@@ -121,18 +142,78 @@ plan_groups() {
             printf "%s\t%7.1f GiB\t%d file(s)\t%s\n", k, size[k] / 1073741824, files[k], where[k] } }' "$plan"
 }
 
+if [ -n "$pick_out" ]; then
+  # Picker only: the caller (bin/dotfiles-stack) writes the picks into profile.toml.
+  # The plan was built heavy, so the box's full set is on offer. Nothing picked = an
+  # empty file = the set stays as it is.
+  echo
+  echo "Pick the models this box keeps (tab marks several, enter confirms,"
+  echo "esc picks nothing -- the set stays as it is)."
+  echo
+  # Sentinel first row: a bare enter accepts the highlighted line, not "nothing".
+  picked="$( { echo '(keep)	enter here = the set stays as it is	'; plan_groups; } | fzf --multi --delimiter='\t' --with-nth=1,2,3 \
+      --height=100% --reverse --prompt='models > ' \
+      --header=$'model\tsize\tfiles   (big models are 60-100 GiB each)' \
+      --preview='printf "%s\n\nfiles:\n" {4}; awk -F"\t" -v k={1} '"'"'{ n=split($2,p,"/"); printf "  %s\n", p[n] }'"'"' '"$plan"' | sort -u' \
+      --preview-window='right:45%:wrap' | cut -f1)" || picked=""
+  printf '%s\n' "$picked" | grep -qx '(keep)' && picked=""
+  if [ -n "$picked" ]; then
+    printf '%s\n' "$picked" >"$pick_out"
+    echo
+    echo "Picked: $picked"
+  else
+    : >"$pick_out"
+    echo "Nothing picked (esc or no terminal): the set stays as it is."
+  fi
+  exit 0
+fi
+
+if [ -s "$profile_list" ]; then
+  # profile.toml named the set: fetch exactly it, no prompt. The pick was made by hand
+  # in the wizard, so big models are included. An id the plan does not know (renamed
+  # upstream, or on disk with nothing missing) simply does not appear.
+  awk -F '\t' -v prof="$profile_list" -v served="$served" -v home="$HOME" "$PLAN_KEY_AWK"'
+    BEGIN { while ((getline m < prof) > 0) { if (m != "") want[m] = 1 } close(prof) }
+    key($3, $2) in want { printf "%s\t%s\n", $1, $2 }' "$plan" >"$select_file"
+  if [ ! -s "$select_file" ]; then
+    echo "The profile model set (profile.toml) is on disk; nothing to download."
+    exit 0
+  fi
+  echo
+  echo "Fetching the profile model set (profile.toml):"
+  awk -F '\t' -v sel="$select_file" -v served="$served" -v home="$HOME" "$PLAN_KEY_AWK"'
+    BEGIN { while ((getline l < sel) > 0) { split(l, r, "\t"); want[r[1] "\t" r[2]] = 1 } close(sel) }
+    ($1 "\t" $2) in want { k = key($3, $2); size[k] += $4; files[k]++
+      if (!(k in where)) where[k] = $3 }
+    END { for (k in size) { sub("^" home "/", "~/", where[k]);
+            printf "  %s  %s  (%d file(s))\n", k, where[k], files[k] } }' "$plan" | sort
+  if [ "$ask_only" = 1 ]; then
+    echo "Confirmed. Nothing downloaded yet -- run without --ask (or LOS_FETCH_YES=1) to fetch."
+    exit 0
+  fi
+  echo
+  LOS_FETCH_HEAVY=1 LOS_FETCH_SELECT="$select_file" bash "$recipe"
+  exit $?
+fi
+
+
 if [ "$first_install" = 1 ] && [ -t 0 ] && [ -t 1 ] && command -v fzf >/dev/null 2>&1 && [ "${LOS_FETCH_YES:-0}" != "1" ]; then
   echo
   echo "No models on this box yet. Pick what to download (tab marks several, enter confirms,"
   echo "esc downloads nothing -- the picker comes back on the next dotfiles_update)."
   echo
-  picked="$(plan_groups | fzf --multi --delimiter='\t' --with-nth=1,2,3 \
+  # Sentinel first row: a bare enter accepts the highlighted line, not "nothing".
+  picked="$( { echo '(skip)	enter here = download nothing	'; plan_groups; } | fzf --multi --delimiter='\t' --with-nth=1,2,3 \
       --height=100% --reverse --prompt='download > ' \
       --header=$'model\tsize\tfiles   (gpt-oss-120b needs its eagle3 draft; big models are 60-100 GiB each)' \
       --preview='printf "%s\n\nfiles:\n" {4}; awk -F"\t" -v k={1} '"'"'{ n=split($2,p,"/"); printf "  %s\n", p[n] }'"'"' '"$plan"' | sort -u' \
       --preview-window='right:45%:wrap' | cut -f1)" || picked=""
+  printf '%s\n' "$picked" | grep -qx '(skip)' && picked=""
   if [ -z "$picked" ]; then
     echo "Nothing picked. Nothing fetched. Re-run: bash $DOT_DIR/bin/llamacpp-fetch-missing"
+    # A caller that asked (--ask) must see "declined" (10), not "go" (0): rc 0
+    # with no selection file would make the models job fetch the whole plan.
+    [ "$ask_only" = 1 ] && exit 10
     exit 0
   fi
   # The selection file lists exact plan rows ("<repo>\t<file>") so the fetch lib can

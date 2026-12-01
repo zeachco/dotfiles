@@ -1,0 +1,376 @@
+#!/usr/bin/env bash
+# Which stacks this box wants, in one file: ~/dotfiles/profile.toml (untracked,
+# machine-local, like pi's models.json).
+#
+# A stack is an optional part of the setup that not every box wants: kokoro
+# (TTS), listen (STT), llamacpp (the local router), models (the GGUF set this
+# box keeps on disk), bigscreen (Plasma for a TV), tiles (macOS window tiling),
+# vllm (macOS), phone (adb webcam / second screen). The variant setup scripts
+# install only what profile.toml turns on (utils.sh: stack_enabled, the `needs`
+# twin); a missing file or key means "install what the box supports" (the
+# pre-wizard behavior).
+#
+# Usage:
+#   dotfiles-stack setup          the wizard: fzf multi-select over this box's
+#                                 stacks; --preview shows what each is and what
+#                                 it installs. Writes profile.toml. Runs when
+#                                 the file is missing (setup.sh does that) and
+#                                 re-opens it on purpose (dotfiles_setup,
+#                                 dotfiles_update --setup). Esc = keep the
+#                                 current file (fresh box: keep the defaults,
+#                                 the ask comes back next time); enter on an
+#                                 empty selection = everything off.
+#   dotfiles-stack status         what profile.toml says on this box
+#   dotfiles-stack list           the stacks this box can have (catalog)
+#   dotfiles-stack enable <id>... / disable <id>...   edit without the wizard
+#   dotfiles-stack models         re-run the model picker, rewrite the models list
+#   dotfiles-stack preview <id>   the fzf preview text (used by the wizard)
+#
+# The file format is a restricted TOML subset that bash 3.2 can grep (see
+# stack_enabled in utils.sh): `id = true|false` per line, plus
+# `models = ["a", "b"]` for the model set.
+set -uo pipefail
+
+DOT_DIR="${DOT_DIR:-$HOME/dotfiles}"
+PROFILE_TOML="$DOT_DIR/profile.toml"
+. "$DOT_DIR/llamacpp/shared/_hw-gate.sh"
+. "$DOT_DIR/utils.sh"
+
+# ---- the catalog ---------------------------------------------------------------
+# One row per stack this box can have: id<TAB>name<TAB>blurb. The blurb is the
+# fzf row; stack_preview carries the "what it installs" part for --preview.
+# Availability mirrors the gates in the variant setup scripts: a stack the box's
+# setup would skip anyway is not offered.
+stack_rows() {
+  local v
+  v="$(dotfiles_variant)"
+  printf 'kokoro\tKokoro TTS (say, converse)\tlocal text-to-speech: bin/say speaks, bin/converse is push-to-talk\n'
+  printf 'listen\tlocal speech-to-text (listen)\tbin/listen streams the mic to text (faster-whisper)\n'
+  if ! is_nixos && ( is_ryzen_ai_max || is_apple_silicon ); then
+    printf 'llamacpp\tllama.cpp router (los)\tlocal LLM serving on :7070 plus the los model menu\n'
+    printf 'models\tlocal models (GGUF set)\tthe models this box downloads into ~/models\n'
+  fi
+  if [[ "$v" == osx ]]; then
+    printf 'tiles\tTiles window manager\tmacOS window tiling (Tiles.app)\n'
+    printf 'vllm\tvLLM (vllm-metal)\tvLLM serving beside llama.cpp, one model at a time\n'
+  fi
+  if [[ "$v" == archlinux ]] && command -v omarchy >/dev/null 2>&1; then
+    printf 'bigscreen\tPlasma Bigscreen (TV)\tKDE Plasma for a TV, started from a bare VT\n'
+    printf 'phone\tphone webcam / second screen\tAndroid phone over USB adb as camera or extra monitor\n'
+  fi
+}
+
+stack_preview() {
+  case "$1" in
+  kokoro)
+    cat <<'EOF'
+Kokoro TTS -- local text-to-speech.
+  say "hello"   speak (bin/say, through the kokoro-serve daemon)
+  converse      push-to-talk loop: listen -> opencode -> say
+
+Installs:
+  - python 3.11 venv at ~/.local/share/kokoro-tts (mise/uv/nix)
+  - torch 2.5.1+cpu, kokoro, soundfile          ~200 MB of wheels
+  - Kokoro-82M model + af_heart voice          ~320 MB, cached for offline
+  - kokoro-tts.service (systemd --user, Linux) resident daemon
+EOF
+    ;;
+  listen)
+    cat <<'EOF'
+Local speech-to-text -- streams the mic to stdout, utterance by utterance.
+  listen            print what is said
+  listen | say      repeat what is heard
+  converse          uses it as the input half of the voice loop
+
+Installs:
+  - python 3.11 venv at ~/.local/share/listen-stt (mise/uv/nix)
+  - faster-whisper + numpy
+  - the whisper "small" model downloads on first listen (~460 MB)
+EOF
+    ;;
+  llamacpp)
+    cat <<'EOF'
+llama.cpp -- local LLM serving. The router answers :7070; los is its menu.
+
+Installs:
+  - llama.cpp at ~/dev/llama.cpp, built for this box's GPU
+  - the router service (systemd --user on Linux, launchd agent on macOS)
+  - the los menu + model sync for pi/opencode (bin/llamacpp-sync)
+
+Keep "models" on too if you want models to download.
+EOF
+    ;;
+  models)
+    cat <<'EOF'
+The GGUF model set this box keeps on disk. The model picker that follows
+picks the set (size per model, files on tab); the choice lands in
+profile.toml as
+  models = ["..."]
+and bin/llamacpp-fetch-missing fetches exactly that set on every setup run
+(missing files, resumable, big models included because the pick is explicit).
+
+No pick = models = [] = nothing is fetched (the picker comes back next time).
+EOF
+    ;;
+  bigscreen)
+    cat <<'EOF'
+Plasma Bigscreen -- KDE Plasma built for a TV, on this Omarchy box.
+
+Installs:
+  - plasma-bigscreen (the shell) + qt6-wayland (its Wayland platform plugin,
+    needed when started from a virtual console)
+  - the bigscreen launcher (variants/shared/profile.sh): runs
+    plasma-bigscreen-wayland from a bare VT and back on exit
+EOF
+    ;;
+  tiles)
+    cat <<'EOF'
+Tiles.app -- window tiling for macOS (the mac tile manager).
+
+Installs:
+  - brew install tiles (skipped when /Applications/Tiles.app exists)
+EOF
+    ;;
+  vllm)
+    cat <<'EOF'
+vLLM (vllm-metal) -- a second local-serving stack beside llama.cpp, Apple
+Silicon only. One model at a time; vllm-ctl serves it.
+
+Installs:
+  - brew install vllm-metal + an idle launchd agent (downloads no model;
+    vllm-ctl fetch <id> is the only download path)
+EOF
+    ;;
+  phone)
+    cat <<'EOF'
+Phone as webcam / second screen -- an Android phone over USB adb, on this
+Omarchy box.
+
+Installs:
+  - v4l2loopback-dkms + adb (bin/phone setup, one pkexec dialog)
+  - phone cam     the phone camera as /dev/video0
+  - phone screen  the phone as an extra Hyprland monitor (VNC over adb reverse)
+EOF
+    ;;
+  "(all off)")
+    echo "not a stack -- the picker's sentinel row."
+    echo "A selection containing it means nothing: profile.toml gets every stack off"
+    echo "and an empty model set. esc instead keeps the file (or the defaults) untouched."
+    ;;
+  *) printf 'no preview for stack: %s\n' "$1" ;;
+  esac
+}
+
+# ---- writing profile.toml -------------------------------------------------------
+# Write profile.toml atomically (mktemp + mv). $1 = space-separated ids that are
+# on; MODELS_LIST (global, set by the caller) = the models row content, already
+# quoted and comma-joined, or empty for `models = []`.
+write_profile() {
+  local on="$1" id tmp
+  tmp="$(mktemp "${TMPDIR:-/tmp}/profile-toml.XXXXXX")"
+  {
+    echo "# Stacks this machine wants (machine-local, untracked -- see docs/ARCHITECTURE.md)."
+    echo "# Written by bin/dotfiles-stack (the fzf picker); hand-editable."
+    echo "# A missing file or key means 'install what the box supports' (pre-wizard default)."
+    echo "# models is the GGUF set bin/llamacpp-fetch-missing fetches on every setup run."
+    echo
+    while IFS=$'\t' read -r id _; do
+      [[ -n "$id" ]] || continue
+      if [[ "$id" == models ]]; then
+        if [[ -n "${MODELS_LIST:-}" ]]; then
+          echo "models = [${MODELS_LIST}]"
+        else
+          echo "models = []"
+        fi
+        if [[ " $on " != *" llamacpp "* ]]; then
+          echo "# (the llamacpp stack is off: nothing will serve these)"
+        fi
+      elif [[ " $on " == *" $id "* ]]; then
+        echo "$id = true"
+      else
+        echo "$id = false"
+      fi
+    done < <(stack_rows)
+  } >"$tmp"
+  mv -f "$tmp" "$PROFILE_TOML"
+  echo -e "${INFO}wrote ${NORM}$PROFILE_TOML"
+}
+
+# MODELS_LIST = the picked model ids, quoted and comma-joined ("a", "b").
+pick_model_list() {
+  local pickfile m
+  pickfile="$(mktemp "${TMPDIR:-/tmp}/stack-models.XXXXXX")"
+  echo "Now pick the models this box keeps (size per model, tab for the files, esc = nothing):"
+  echo
+  MODELS_LIST=""
+  if bash "$DOT_DIR/bin/llamacpp-fetch-missing" --pick-out "$pickfile"; then
+    while IFS= read -r m; do
+      [[ -n "$m" ]] || continue
+      MODELS_LIST="${MODELS_LIST}${MODELS_LIST:+, }\"$m\""
+    done < "$pickfile"
+    if [[ -n "$MODELS_LIST" ]]; then
+      echo "Model set: $MODELS_LIST"
+    else
+      echo "No models picked: models = [] (the picker comes back on the next setup run)"
+    fi
+  else
+    echo -e "${WARN}model picker failed; writing models = []${NORM}"
+  fi
+  rm -f "$pickfile"
+}
+
+# ---- the wizard -----------------------------------------------------------------
+run_wizard() {
+  local rows picked rc=0 on="" id row
+  # fzf needs a terminal; without one say so plainly instead of printing fzf's
+  # ioctl error (setup.sh never gets here -- stack_ask_if_missing checks first).
+  [[ -t 0 && -t 1 ]] || { echo "no terminal: run 'dotfiles-stack setup' in a terminal, or use 'dotfiles-stack enable/disable <id>'"; return 0; }
+  rows="$(stack_rows)"
+  [[ -n "$rows" ]] || { echo "no stacks for this box"; return 0; }
+
+  if [[ -f "$PROFILE_TOML" ]]; then
+    local cur
+    cur=""
+    while IFS=$'\t' read -r id _; do
+      [[ -n "$id" ]] && stack_enabled "$id" && cur="$cur $id"
+    done <<< "$rows"
+    echo -e "${INFO}stacks${NORM} re-picking -- currently on:${cur:- (nothing)}"
+    echo -e "  ${INFO}esc keeps the current file; nothing marked + enter on the (all off) row = everything off${NORM}"
+  else
+    echo -e "${INFO}stacks${NORM} esc keeps the defaults (the ask comes back on the next setup run)"
+  fi
+
+  # A bare enter accepts the highlighted row, not "nothing" -- so the list starts with
+  # a sentinel: a selection that contains it means "nothing" (see the filter below).
+  picked="$(printf '%s\n%s\n' '(all off)	--	enter here = nothing selected: everything off' "$rows" | fzf --multi \
+      --height=80% --reverse \
+      --prompt 'stack > ' \
+      --header $'  id\tname\t\twhat it does' \
+      --preview "bash '$DOT_DIR/bin/dotfiles-stack' preview {1}" \
+      --preview-window 'right:50%:wrap')" || rc=$?
+  if [[ $rc -ne 0 ]]; then
+    if [[ -f "$PROFILE_TOML" ]]; then
+      echo -e "${WARN}wizard cancelled; ${NORM}$PROFILE_TOML left untouched"
+    else
+      echo -e "${WARN}wizard cancelled; no profile.toml written (the defaults stand)"
+    fi
+    return 0
+  fi
+
+  if printf '%s\n' "$picked" | grep -qxF '(all off)'; then
+    picked=""
+  fi
+
+  while IFS= read -r row; do
+    [[ -n "$row" ]] || continue
+    id="${row%%	*}"
+    on="$on $id"
+  done <<< "$picked"
+
+  MODELS_LIST=""
+  if [[ " $on " == *" models "* ]] && [[ " $on " == *" llamacpp "* ]] && models_box; then
+    pick_model_list
+  fi
+
+  write_profile "$on"
+}
+
+# ---- status / list ---------------------------------------------------------------
+show_status() {
+  local id list
+  if [[ ! -f "$PROFILE_TOML" ]]; then
+    echo "no profile.toml -- the wizard has not run yet (dotfiles_setup, or: bash $DOT_DIR/bin/dotfiles-stack setup)"
+    echo "behavior: install what the box supports (the pre-wizard default)"
+    return 0
+  fi
+  echo "profile.toml ($PROFILE_TOML):"
+  while IFS=$'\t' read -r id _; do
+    [[ -n "$id" ]] || continue
+    if [[ "$id" == models ]]; then
+      list="$(stack_list models)"
+      if [[ -n "$list" ]]; then
+        echo "  models: on ($(printf '%s ' $list))"
+      elif stack_enabled models; then
+        echo "  models: on (no set picked yet)"
+      else
+        echo "  models: off"
+      fi
+    elif stack_enabled "$id"; then
+      echo "  $id: on"
+    else
+      echo "  $id: off"
+    fi
+  done < <(stack_rows)
+}
+
+show_list() {
+  local id name
+  while IFS=$'\t' read -r id name _; do
+    [[ -n "$id" ]] || continue
+    printf '  %-10s %s\n' "$id" "$name"
+  done < <(stack_rows)
+}
+
+# ---- editing without the wizard ----------------------------------------------------
+# set_stack <on|off> <id>... : rewrite profile.toml with the given ids set, the
+# other stacks keeping their current values (legacy defaults when the file is
+# missing).
+set_stack() {
+  local want_on="$1"; shift
+  local id on="" cur_on=""
+  [[ $# -gt 0 ]] || { echo "usage: dotfiles-stack enable|disable <stack>... (see: dotfiles-stack list)"; return 2; }
+  for id in "$@"; do
+    stack_rows | cut -f1 | grep -qx "$id" || { echo "not a stack on this box: $id (see: dotfiles-stack list)"; return 2; }
+    [[ "$want_on" == on ]] && on="$on $id"
+  done
+  while IFS=$'\t' read -r id _; do
+    [[ -n "$id" ]] || continue
+    [[ " $on " == *" $id "* ]] && continue
+    [[ " $@ " == *" $id "* ]] && [[ "$want_on" == off ]] && continue
+    stack_enabled "$id" && cur_on="$cur_on $id"
+  done < <(stack_rows)
+  MODELS_LIST=""
+  while IFS= read -r id; do
+    [[ -n "$id" ]] && MODELS_LIST="${MODELS_LIST}${MODELS_LIST:+, }\"$id\""
+  done < <(stack_list models)
+  write_profile "$cur_on$on"
+}
+
+repick_models() {
+  [[ -f "$PROFILE_TOML" ]] || { echo "no profile.toml yet -- run the wizard first (dotfiles-stack setup)"; return 1; }
+  stack_enabled models || { echo "the models stack is off (dotfiles-stack enable models)"; return 1; }
+  models_box || { echo "not a local-LLM box"; return 1; }
+  pick_model_list
+  local on="" id
+  while IFS=$'\t' read -r id _; do
+    [[ -n "$id" ]] && [[ "$id" != models ]] && stack_enabled "$id" && on="$on $id"
+  done < <(stack_rows)
+  on="$on models"
+  write_profile "$on"
+}
+
+usage() {
+  cat <<'EOF'
+usage: dotfiles-stack [setup|status|list|enable <id>...|disable <id>...|models|preview <id>]
+  setup    the fzf wizard (writes profile.toml)
+  status   what profile.toml says on this box
+  list     the stacks this box can have
+  enable   turn stacks on (keeps the other values)
+  disable  turn stacks off (keeps the other values)
+  models   re-run the model picker, rewrite the models list
+  preview  the fzf preview text for one stack
+EOF
+}
+
+cmd="${1:-status}"
+case "$cmd" in
+  setup | ask) run_wizard ;;
+  status) show_status ;;
+  list) show_list ;;
+  enable) shift; set_stack on "$@" ;;
+  disable) shift; set_stack off "$@" ;;
+  models) repick_models ;;
+  preview) stack_preview "${2:-}" ;;
+  help | -h | --help) usage ;;
+  *) echo "unknown command: $cmd"; echo; usage; exit 2 ;;
+esac

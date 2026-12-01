@@ -4,11 +4,23 @@ export EDITOR="nvim"
 export SUDO_EDITOR="$EDITOR"
 
 DOT_DIR="$HOME/dotfiles"
+# dotfiles_setup: re-run the stacks wizard (bin/dotfiles-stack) and apply the answer,
+# without pulling. dotfiles_update --setup does the same inside a full update.
+dotfiles_setup() {
+    ( cd "$DOT_DIR" && bin/dotfiles-stack setup ) || return 1
+    $SHELL "$DOT_DIR/setup.sh"
+}
 dotfiles_update() {
+    local dotfiles_stack_setup=""
+    case " $* " in *" --setup "*) dotfiles_stack_setup=1 ;; esac
     cd $DOT_DIR || exit 1
     git fetch
     git reset --hard origin/main
     cd - || exit 1
+
+    if [ -n "$dotfiles_stack_setup" ]; then
+        ( cd "$DOT_DIR" && bin/dotfiles-stack setup ) || return 1
+    fi
 
     $SHELL "$DOT_DIR/setup.sh"
 }

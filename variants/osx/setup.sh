@@ -13,8 +13,10 @@ if needs brew; then
   /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 fi
 
-# Install tiles
-[[ -d /Applications/Tiles.app ]] || brew install tiles
+# Install tiles (profile.toml stack `tiles`, see bin/dotfiles-stack)
+if stack_enabled tiles; then
+  [[ -d /Applications/Tiles.app ]] || brew install tiles
+fi
 
 if needs devbox; then
   curl -fsSL https://get.jetify.com/devbox | bash
@@ -134,14 +136,16 @@ defaults write -g NSWindowShouldDragOnGesture -bool true
 
 # All llama.cpp setup (brew install, router install, optional model fetch via
 # LOS_FETCH_MODELS=1) lives in llamacpp/.
-# Skipped when the `llamacpp` job runs it in a parallel Herdr workspace (bin/dotfiles-job).
-if [[ -z "${DOTFILES_SKIP_LLAMACPP:-}" ]]; then
+# Skipped when the `llamacpp` job runs it in a parallel Herdr workspace (bin/dotfiles-job),
+# and when the profile.toml stack says this box does not want it (bin/dotfiles-stack).
+if [[ -z "${DOTFILES_SKIP_LLAMACPP:-}" ]] && stack_enabled llamacpp; then
   bash "$DOT_DIR/llamacpp/osx/setup.sh"
 fi
 
 # vLLM (vllm-metal) beside llama.cpp: brew install + an idle launchd agent. It
-# downloads no model. Set DOTFILES_SKIP_VLLM=1 to skip it. See vllm/README.md.
-if [[ -z "${DOTFILES_SKIP_VLLM:-}" ]]; then
+# downloads no model. Set DOTFILES_SKIP_VLLM=1 to skip it, or turn off the
+# profile.toml stack `vllm` (bin/dotfiles-stack). See vllm/README.md.
+if [[ -z "${DOTFILES_SKIP_VLLM:-}" ]] && stack_enabled vllm; then
   bash "$DOT_DIR/vllm/osx/setup.sh"
 fi
 

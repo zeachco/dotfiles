@@ -1,5 +1,10 @@
 themes/current
 
+# Machine-local stack choices (which optional features this box installs). Written
+# by bin/dotfiles-stack (the fzf wizard); every box answers for itself. Missing file
+# means "install what the box supports" -- see docs/ARCHITECTURE.md.
+/profile.toml
+
 # Machine-local theme state (created before the matching Stow package is linked)
 configs/alacritty/.config/alacritty/theme.toml
 

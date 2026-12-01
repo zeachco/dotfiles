@@ -91,8 +91,9 @@ stow_link opencode
 pi_set_default_model llamacpp-auto auto
 
 # All llama.cpp setup (router install, model fetch check) lives in llamacpp/.
-# Skipped when the `llamacpp` job runs it in a parallel Herdr workspace.
-if [[ -z "${DOTFILES_SKIP_LLAMACPP:-}" ]]; then
+# Skipped when the `llamacpp` job runs it in a parallel Herdr workspace, and when
+# the profile.toml stack says this box does not want it (bin/dotfiles-stack).
+if [[ -z "${DOTFILES_SKIP_LLAMACPP:-}" ]] && stack_enabled llamacpp; then
   bash "$DOT_DIR/llamacpp/archlinux/setup.sh"
 fi
 
