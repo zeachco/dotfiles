@@ -13,7 +13,11 @@ o.bind(
 -- Keep the Tmux terminal shortcut even though preinstalled app bindings are disabled.
 o.bind("SUPER + ALT + RETURN", "Tmux", { omarchy = "terminal-tmux" })
 
--- Preserve the legacy numpad workspace mechanics.
+-- Preserve the legacy numpad workspace mechanics. Workspaces are per-monitor
+-- blocks of ten (see Omarchy's monitor-workspaces.lua): the numbers row and
+-- these keys must go through o.workspaces.* so they target the focused
+-- monitor's block. A raw workspace id creates a "guest" workspace from some
+-- other monitor's block, which the bar shows as a duplicate number.
 local numpad_workspace_keys = {
   "KP_End",
   "KP_Down",
@@ -31,12 +35,12 @@ for workspace, key in ipairs(numpad_workspace_keys) do
   o.bind(
     "SUPER + " .. key,
     "Switch to workspace " .. workspace,
-    hl.dsp.focus({ workspace = tostring(workspace) })
+    o.workspaces.focus(workspace)
   )
   o.bind(
     "SUPER + SHIFT + " .. key,
     "Move window to workspace " .. workspace,
-    hl.dsp.window.move({ workspace = tostring(workspace) })
+    o.workspaces.move_window(workspace)
   )
 end
 
