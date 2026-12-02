@@ -3,8 +3,8 @@
 # machine-local, like pi's models.json).
 #
 # A stack is an optional part of the setup that not every box wants: kokoro
-# (TTS), listen (STT), llamacpp (the local router), models (the GGUF set this
-# box keeps on disk), bigscreen (Plasma for a TV), tiles (macOS window tiling),
+# (TTS), listen (STT), llamacpp (the local router), bigscreen (Plasma for a TV),
+# tiles (macOS window tiling),
 # vllm (macOS), phone (adb webcam / second screen). The variant setup scripts
 # install only what profile.toml turns on (utils.sh: stack_enabled, the `needs`
 # twin); a missing file or key means "install what the box supports" (the
@@ -23,12 +23,12 @@
 #   dotfiles-stack status         what profile.toml says on this box
 #   dotfiles-stack list           the stacks this box can have (catalog)
 #   dotfiles-stack enable <id>... / disable <id>...   edit without the wizard
-#   dotfiles-stack models         re-run the model picker, rewrite the models list
+#   dotfiles-stack models         offer the model picker now
 #   dotfiles-stack preview <id>   the fzf preview text (used by the wizard)
 #
 # The file format is a restricted TOML subset that bash 3.2 can grep (see
-# stack_enabled in utils.sh): `id = true|false` per line, plus
-# `models = ["a", "b"]` for the model set.
+# stack_enabled in utils.sh): `id = true|false` per line. Model choices are
+# made at download time and are not saved.
 set -uo pipefail
 
 DOT_DIR="${DOT_DIR:-$HOME/dotfiles}"
@@ -48,7 +48,6 @@ stack_rows() {
   printf 'listen\tlocal speech-to-text (listen)\tbin/listen streams the mic to text (faster-whisper)\n'
   if ! is_nixos && ( is_ryzen_ai_max || is_apple_silicon ); then
     printf 'llamacpp\tllama.cpp router (los)\tlocal LLM serving on :7070 plus the los model menu\n'
-    printf 'models\tlocal models (GGUF set)\tthe models this box downloads into ~/models\n'
   fi
   if [[ "$v" == osx ]]; then
     printf 'tiles\tTiles window manager\tmacOS window tiling (Tiles.app)\n'
@@ -97,19 +96,13 @@ Installs:
   - the router service (systemd --user on Linux, launchd agent on macOS)
   - the los menu + model sync for pi/opencode (bin/llamacpp-sync)
 
-Keep "models" on too if you want models to download.
+Missing model downloads are offered after setup on local-LLM hardware.
 EOF
     ;;
   models)
     cat <<'EOF'
-The GGUF model set this box keeps on disk. The model picker that follows
-picks the set (size per model, files on tab); the choice lands in
-profile.toml as
-  models = ["..."]
-and bin/llamacpp-fetch-missing fetches exactly that set on every setup run
-(missing files, resumable, big models included because the pick is explicit).
-
-No pick = models = [] = nothing is fetched (the picker comes back next time).
+The model download step offers every missing model from the platform recipe
+in an fzf picker. It runs on local-LLM hardware and does not use profile.toml.
 EOF
     ;;
   bigscreen)
@@ -154,17 +147,16 @@ EOF
     ;;
   "(all off)")
     echo "not a stack -- the picker's sentinel row."
-    echo "A selection containing it means nothing: profile.toml gets every stack off"
-    echo "and an empty model set. esc instead keeps the file (or the defaults) untouched."
+    echo "A selection containing it means nothing: profile.toml gets every stack off."
+    echo "esc instead keeps the file (or the defaults) untouched."
     ;;
   *) printf 'no preview for stack: %s\n' "$1" ;;
   esac
 }
 
 # ---- writing profile.toml -------------------------------------------------------
-# Write profile.toml atomically (mktemp + mv). $1 = space-separated ids that are
-# on; MODELS_LIST (global, set by the caller) = the models row content, already
-# quoted and comma-joined, or empty for `models = []`.
+# Write profile.toml atomically (mktemp + mv). $1 = space-separated stack ids
+# that are on. Model choices are not stored in this file.
 write_profile() {
   local on="$1" id tmp
   tmp="$(mktemp "${TMPDIR:-/tmp}/profile-toml.XXXXXX")"
@@ -172,20 +164,10 @@ write_profile() {
     echo "# Stacks this machine wants (machine-local, untracked -- see docs/ARCHITECTURE.md)."
     echo "# Written by bin/dotfiles-stack (the fzf picker); hand-editable."
     echo "# A missing file or key means 'install what the box supports' (pre-wizard default)."
-    echo "# models is the GGUF set bin/llamacpp-fetch-missing fetches on every setup run."
     echo
     while IFS=$'\t' read -r id _; do
       [[ -n "$id" ]] || continue
-      if [[ "$id" == models ]]; then
-        if [[ -n "${MODELS_LIST:-}" ]]; then
-          echo "models = [${MODELS_LIST}]"
-        else
-          echo "models = []"
-        fi
-        if [[ " $on " != *" llamacpp "* ]]; then
-          echo "# (the llamacpp stack is off: nothing will serve these)"
-        fi
-      elif [[ " $on " == *" $id "* ]]; then
+      if [[ " $on " == *" $id "* ]]; then
         echo "$id = true"
       else
         echo "$id = false"
@@ -194,29 +176,6 @@ write_profile() {
   } >"$tmp"
   mv -f "$tmp" "$PROFILE_TOML"
   echo -e "${INFO}wrote ${NORM}$PROFILE_TOML"
-}
-
-# MODELS_LIST = the picked model ids, quoted and comma-joined ("a", "b").
-pick_model_list() {
-  local pickfile m
-  pickfile="$(mktemp "${TMPDIR:-/tmp}/stack-models.XXXXXX")"
-  echo "Now pick the models this box keeps (size per model, tab for the files, esc = nothing):"
-  echo
-  MODELS_LIST=""
-  if bash "$DOT_DIR/bin/llamacpp-fetch-missing" --pick-out "$pickfile"; then
-    while IFS= read -r m; do
-      [[ -n "$m" ]] || continue
-      MODELS_LIST="${MODELS_LIST}${MODELS_LIST:+, }\"$m\""
-    done < "$pickfile"
-    if [[ -n "$MODELS_LIST" ]]; then
-      echo "Model set: $MODELS_LIST"
-    else
-      echo "No models picked: models = [] (the picker comes back on the next setup run)"
-    fi
-  else
-    echo -e "${WARN}model picker failed; writing models = []${NORM}"
-  fi
-  rm -f "$pickfile"
 }
 
 # ---- the wizard -----------------------------------------------------------------
@@ -267,11 +226,6 @@ run_wizard() {
     on="$on $id"
   done <<< "$picked"
 
-  MODELS_LIST=""
-  if [[ " $on " == *" models "* ]] && [[ " $on " == *" llamacpp "* ]] && models_box; then
-    pick_model_list
-  fi
-
   write_profile "$on"
 }
 
@@ -286,16 +240,7 @@ show_status() {
   echo "profile.toml ($PROFILE_TOML):"
   while IFS=$'\t' read -r id _; do
     [[ -n "$id" ]] || continue
-    if [[ "$id" == models ]]; then
-      list="$(stack_list models)"
-      if [[ -n "$list" ]]; then
-        echo "  models: on ($(printf '%s ' $list))"
-      elif stack_enabled models; then
-        echo "  models: on (no set picked yet)"
-      else
-        echo "  models: off"
-      fi
-    elif stack_enabled "$id"; then
+    if stack_enabled "$id"; then
       echo "  $id: on"
     else
       echo "  $id: off"
@@ -329,24 +274,12 @@ set_stack() {
     [[ " $@ " == *" $id "* ]] && [[ "$want_on" == off ]] && continue
     stack_enabled "$id" && cur_on="$cur_on $id"
   done < <(stack_rows)
-  MODELS_LIST=""
-  while IFS= read -r id; do
-    [[ -n "$id" ]] && MODELS_LIST="${MODELS_LIST}${MODELS_LIST:+, }\"$id\""
-  done < <(stack_list models)
   write_profile "$cur_on$on"
 }
 
-repick_models() {
-  [[ -f "$PROFILE_TOML" ]] || { echo "no profile.toml yet -- run the wizard first (dotfiles-stack setup)"; return 1; }
-  stack_enabled models || { echo "the models stack is off (dotfiles-stack enable models)"; return 1; }
+fetch_models() {
   models_box || { echo "not a local-LLM box"; return 1; }
-  pick_model_list
-  local on="" id
-  while IFS=$'\t' read -r id _; do
-    [[ -n "$id" ]] && [[ "$id" != models ]] && stack_enabled "$id" && on="$on $id"
-  done < <(stack_rows)
-  on="$on models"
-  write_profile "$on"
+  bash "$DOT_DIR/bin/llamacpp-fetch-missing"
 }
 
 usage() {
@@ -357,7 +290,7 @@ usage: dotfiles-stack [setup|status|list|enable <id>...|disable <id>...|models|p
   list     the stacks this box can have
   enable   turn stacks on (keeps the other values)
   disable  turn stacks off (keeps the other values)
-  models   re-run the model picker, rewrite the models list
+  models   offer the model picker and fetch this run's selection
   preview  the fzf preview text for one stack
 EOF
 }
@@ -369,7 +302,7 @@ case "$cmd" in
   list) show_list ;;
   enable) shift; set_stack on "$@" ;;
   disable) shift; set_stack off "$@" ;;
-  models) repick_models ;;
+  models) fetch_models ;;
   preview) stack_preview "${2:-}" ;;
   help | -h | --help) usage ;;
   *) echo "unknown command: $cmd"; echo; usage; exit 2 ;;

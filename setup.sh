@@ -67,11 +67,9 @@ if [[ "$(basename "$OS_DIR")" == "archlinux" ]] && command -v omarchy &>/dev/nul
   "$SHELL" "$DOT_DIR/variants/omarchy/setup.sh"
 fi
 
-# Local models: fetch the GGUF set this box named in profile.toml, without a prompt.
-# With an empty set, bin/llamacpp-fetch-missing falls back to its own first-install
-# picker or [y/N], and declines quietly (exit 0) when there is no terminal. Inside a
-# fan-out job the `models` job does this instead, so DOTFILES_JOB skips it here.
-if [[ -z "${DOTFILES_JOB:-}" ]] && [[ -z "${DOTFILES_SKIP_MODELS:-}" ]] && models_box && stack_enabled models; then
+# Offer missing GGUF models on every local-LLM box. The fzf choice is per-run and is
+# not stored in profile.toml. Inside Herdr, the main pane makes the choice instead.
+if [[ -z "${DOTFILES_JOB:-}" ]] && [[ -z "${DOTFILES_SKIP_MODELS:-}" ]] && models_box; then
   bash "$DOT_DIR/bin/llamacpp-fetch-missing"
 fi
 

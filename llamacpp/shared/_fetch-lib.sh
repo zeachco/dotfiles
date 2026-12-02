@@ -12,16 +12,15 @@ FETCH_FAILURES=0
 # fetch() still runs its size pre-check and appends every file that is missing or
 # differs from upstream to the plan file as "<repo>\t<file>\t<dest>\t<bytes>", so a
 # fetch script run twice -- once in plan mode, once for real -- yields a "what would be
-# downloaded" list first. bin/llamacpp-fetch-missing builds its confirmation prompt
+# downloaded" list first. bin/llamacpp-fetch-missing builds its fzf choices
 # from that list. fetch_dir_model's directory guard applies in plan mode too, so a
 # legacy quant on disk never shows up as "missing".
 FETCH_PLAN="${LOS_FETCH_PLAN:-}"
 
 # SELECT MODE (LOS_FETCH_SELECT=<file>): only the files listed in it, one "<repo>\t<file>"
 # per line exactly as the plan wrote them, are fetched; every other fetch() call is a
-# silent skip. bin/llamacpp-fetch-missing writes it from an fzf multi-selection over the
-# plan on a box with no models yet, so a first install downloads what was picked and
-# nothing else. Plan mode and select mode are never active together.
+# silent skip. bin/llamacpp-fetch-missing writes it from the per-run fzf selection so
+# only the chosen models are fetched. Plan mode and select mode are never active together.
 FETCH_SELECT="${LOS_FETCH_SELECT:-}"
 fetch_selected() { # repo file
   [ -n "$FETCH_SELECT" ] || return 0

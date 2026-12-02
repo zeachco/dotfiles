@@ -933,12 +933,13 @@ Two standing exceptions:
   directory when it already holds a model. A fresh machine gets the unsloth pair; the id is
   `qwen3.8` either way, because it is the directory name.
 - **DeepSeek V4 Flash is in the heavy fetch recipe.** Its chat-v2 mixed quant is published in
-  `antirez/deepseek-v4-gguf`; the first-install picker includes it, and fetching it is opt-in
-  because it is a 90.9 GiB download.
+  `antirez/deepseek-v4-gguf`; every fetch picker includes it. Selecting it starts a 90.9 GiB
+  download.
 
-The **heavy tier is opt-in** (`LOS_FETCH_HEAVY=1`), because its frontier model files are not
-necessarily on disk and an unguarded `fetch` would make every routine re-run start roughly a
-250 GB download.
+The **heavy tier appears in the fzf choice**, because its frontier model files are not
+necessarily on disk and downloading the full set would add roughly 250 GB. The fetch script
+itself keeps the tier behind `LOS_FETCH_HEAVY=1` so direct recipe runs cannot start it by
+accident.
 
 
 | Tier            | Model                                     | Quant                   | Size     | Expected                       | Role                                                                                                                                   |

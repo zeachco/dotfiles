@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Initial Qwen download (+ GLM on the Mac), also runnable manually to resume after a failure.
-# On the Arch box a first install goes through bin/llamacpp-fetch-missing's fzf picker
-# instead (clone.sh no longer launches this there); this stays the Mac's unattended path.
+# On Arch, the per-run fzf picker in bin/llamacpp-fetch-missing handles all models;
+# clone.sh does not launch this script there. This stays the Mac's initial bootstrap path.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"

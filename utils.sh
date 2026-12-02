@@ -215,14 +215,14 @@ function install_pkg() {
 # ---- stacks: which optional parts of the setup this box wants ---------------
 # profile.toml (repo root; untracked, machine-local like pi's models.json)
 # answers "which stacks does this box want?": kokoro (TTS), listen (STT),
-# llamacpp (router), models (the GGUF set), bigscreen (Plasma TV), tiles
+# llamacpp (router), bigscreen (Plasma TV), tiles
 # (macOS), vllm (macOS), phone (adb webcam/second screen). The wizard that
 # writes it is bin/dotfiles-stack (fzf); setup.sh asks once, after the minimal
 # install, and never again while the file exists. The catalog (names, previews,
 # per-box availability) lives in bin/dotfiles-stack, not here.
 #
 # The file is a restricted TOML subset, readable with bash 3.2 + grep: one
-# `key = true|false` per line, plus `models = ["a", "b"]`.
+# `key = true|false` per line.
 #
 # A missing file OR a missing key means "install what the box supports" (the
 # pre-wizard behavior), so a box that never answered keeps working exactly as
@@ -231,7 +231,7 @@ function install_pkg() {
 PROFILE_TOML="$DOT_DIR/profile.toml"
 
 # The value of `id = ...` in profile.toml: comment, quotes, brackets and
-# whitespace stripped, commas kept (the models list uses them). Prints nothing
+# whitespace and TOML punctuation stripped. Prints nothing
 # when the file or the key is missing. Private to utils.sh.
 function _profile_value() {
   local id="$1" line
@@ -253,20 +253,6 @@ function stack_enabled() {
   false | False | FALSE | 0) return 1 ;;
   *) return 0 ;;
   esac
-}
-
-# The stack's list value, one entry per line: `models = ["a", "b"]` -> a \n b.
-# Prints nothing when the file or key is missing, or when the value is a plain
-# true/false (a bool is not a list).
-function stack_list() {
-  local id="$1" val
-  val="$(_profile_value "$id")"
-  [[ -n "$val" ]] || return 0
-  case "$val" in
-  true | True | TRUE | false | False | FALSE | 0 | 1) return 0 ;;
-  esac
-  val="${val//,/$'\n'}"
-  printf '%s\n' "$val"
 }
 
 # The `needs` twin for stacks: true when the stack is enabled AND its command
@@ -592,15 +578,9 @@ function pacman_wait_lock {
 # Returns non-zero when any job failed, and 1 immediately when a workspace disappears
 # (closed by hand).
 #
-# The model download is the one step that needs a human yes, and a question printed inside
-# an unfocused workspace is a question nobody sees -- it would just time out after
-# LOS_FETCH_TIMEOUT (5 min) and close, leaving "done models" as the only trace. So
-# herdr_fan_out asks about models itself, in the pane the operator is watching
-# (`bin/llamacpp-fetch-missing --ask`), and only launches the workspace when the answer is
-# yes, with LOS_FETCH_YES=1 in the command string (the pane's environment comes from the
-# Herdr server, so nothing exported here reaches it). Declined = no workspace at all.
-# The ask disappears once profile.toml names a model set: the `models` stack with a
-# non-empty list is its own answer, and the workspace fetches exactly that set.
+# Model choice happens in the visible pane because a picker inside an unfocused workspace
+# is a question nobody sees. `--ask` writes the selected recipe rows to a temporary file;
+# the download workspace receives those exact rows and does not show another picker.
 #
 # Opt out with DOTFILES_PARALLEL=0. Never recurses: the profile job runs setup.sh
 # with DOTFILES_JOB set, which herdr_fan_out_available refuses.
@@ -623,10 +603,10 @@ function models_box {
   )
 }
 
-# The models job runs where the box can run models AND the models stack is on in
-# profile.toml. Missing file = legacy behavior (the job is offered as before).
+# The models job runs on hardware that supports local model serving. Its model
+# choice is made per-run and is not stored in profile.toml.
 function herdr_models_job_wanted {
-  models_box && stack_enabled models
+  models_box
 }
 
 # Open a workspace for one job and start bin/dotfiles-job in it. Records the ids in the
@@ -653,8 +633,8 @@ function herdr_start_job {
 function herdr_fan_out {
   local variant jobs=() job rc_dir ask_rc env_prefix
   variant="$(dotfiles_variant)"
-  # The stack question, before any job is built: the llamacpp job and the models
-  # answer both read profile.toml, and the profile job (which re-runs setup.sh
+  # The stack question, before any job is built: the llamacpp and profile jobs read
+  # profile.toml, and the profile job (which re-runs setup.sh
   # with the skips) must not re-ask it in its own workspace.
   stack_ask_if_missing
   [[ "$variant" == archlinux ]] && jobs+=(sysupdate)
@@ -668,30 +648,23 @@ function herdr_fan_out {
     herdr_start_job "$job" "$rc_dir" || return 1
   done
 
-  # The model set. profile.toml naming one (`models = [...]`) is the answer: the
-  # workspace fetches exactly it, no ask. Otherwise the old flow, asked after the
-  # jobs above are running so a slow answer never delays them; the model download
-  # itself is the longest step anyway. Exit codes: 0 fetch, 10 declined or
+  # Offer all missing recipe models after the other jobs start, so the picker never
+  # delays them. The model workspace fetches exactly the rows selected in the main pane.
+  # Exit codes: 0 selected (or nothing missing), 10 declined or
   # unanswered, anything else = the plan pass failed (see the script's header).
   if [[ "${DOTFILES_SKIP_MODELS:-}" != 1 ]] && herdr_models_job_wanted; then
-    if [[ -n "$(stack_list models)" ]]; then
-      jobs+=(models)
-      echo -e "  ${INFO}models${NORM} -> fetches the profile set (profile.toml)"
-    else
-      echo -e "${INFO}models ${NORM}checking ~/models..."
-      bash "$DOT_DIR/bin/llamacpp-fetch-missing" --ask --select-out "$rc_dir/models.select"
-      ask_rc=$?
-      case "$ask_rc" in
-        0) jobs+=(models) ;;
-        10) echo -e "  ${WARN}models${NORM} not downloading (declined or no answer); retry with: bash $DOT_DIR/bin/llamacpp-fetch-missing" ;;
-        *) echo -e "  ${WARN}models${NORM} could not check ~/models (rc $ask_rc); not downloading" ;;
-      esac
-    fi
+    echo -e "${INFO}models ${NORM}checking ~/models..."
+    bash "$DOT_DIR/bin/llamacpp-fetch-missing" --ask --select-out "$rc_dir/models.select"
+    ask_rc=$?
+    case "$ask_rc" in
+      0) jobs+=(models) ;;
+      10) echo -e "  ${WARN}models${NORM} not downloading (no models selected); retry with: bash $DOT_DIR/bin/llamacpp-fetch-missing" ;;
+      *) echo -e "  ${WARN}models${NORM} could not check ~/models (rc $ask_rc); not downloading" ;;
+    esac
   fi
   if [[ " ${jobs[*]} " == *" models "* ]]; then
     env_prefix="LOS_FETCH_YES=1 "
-    # Only when the picker actually wrote rows: a LOS_FETCH_SELECT that points at nothing
-    # selects zero files, which would fetch nothing and call it a success.
+    # The picker writes exact recipe rows; the workspace must not repeat the choice.
     [[ -s "$rc_dir/models.select" ]] && env_prefix="${env_prefix}LOS_FETCH_SELECT='$rc_dir/models.select' "
     herdr_start_job models "$rc_dir" "$env_prefix" || return 1
   fi
