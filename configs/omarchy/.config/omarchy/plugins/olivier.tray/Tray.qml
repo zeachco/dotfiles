@@ -536,7 +536,12 @@ BarWidget {
     padding: Style.space(8)
     borderColor: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.45)
     contentWidth: trayMenuPopup.fittedContentWidth(Style.space(232))
-    contentHeight: trayMenuPopup.fittedContentHeight(menuHeaderHeight + trayMenuColumn.implicitHeight, Style.space(420))
+    // Cap the card, but leave room for a long app menu. Steam's tray menu is
+    // 13 rows plus 3 separators (~441px), so the old 420 cap clipped its last
+    // row ("Quit Steam") out of sight. fittedContentHeight still clamps to the
+    // space under the bar, so a tall menu on a small screen stays on screen and
+    // the Flickable scrolls it.
+    contentHeight: trayMenuPopup.fittedContentHeight(menuHeaderHeight + trayMenuColumn.implicitHeight, Style.space(640))
 
     // Column skips invisible children but keeps reporting their height, so
     // read the header's extent through its own visibility.
