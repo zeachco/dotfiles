@@ -14,14 +14,9 @@
 # re-obtain it. `bin/llamacpp-audit`
 # now checks this invariant; keep it true.
 #
-# THE ONE EXCEPTION, and it cannot be fixed:
-#   ~/models/llama/DeepSeek-V4-Flash-chat-v2/DeepSeek-V4-Flash-Layers37-42Q4KExperts-…
-#   -imatrix-fixed.gguf  (90.89 GiB)
-# is a hand-tuned mixed quant (layers 37-42 experts Q4_K, other expert layers IQ2_XXS
-# gate/up, Q2_K down, attn-proj/shared-experts/output Q8) built against a custom
-# imatrix. It is not a published artifact and there is no recipe that reproduces it.
-# It is the only file on this box a disk failure would lose permanently -- back it up
-# separately if you care about it.
+# DeepSeek-V4-Flash-chat-v2 is a large opt-in model. Its exact mixed-quant artifact is
+# published at antirez/deepseek-v4-gguf; the picker and fetch recipe use that upstream
+# file so a new machine can reproduce the model set.
 #
 # LAYOUT RULES (llama.cpp tools/server/README.md, and scan_subdir() in common/preset.cpp):
 #   * a single-file GGUF at the TOP LEVEL of ~/models/llama gets the FILENAME STEM as its id
@@ -57,6 +52,10 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # Same opt-in idiom as fetch-models-osx.sh's LOS_FETCH_MODELS.
 #   LOS_FETCH_HEAVY=1 bash fetch-models.sh
 if [ "${LOS_FETCH_HEAVY:-0}" = "1" ]; then
+  # 90.9 GiB. Exact chat-v2 mixed quant (layers 37-42 experts Q4_K, other expert
+  # layers IQ2_XXS gate/up, Q2_K down, attention/shared/output Q8).
+  fetch antirez/deepseek-v4-gguf DeepSeek-V4-Flash-Layers37-42Q4KExperts-OtherExpertLayersIQ2XXSGateUp-Q2KDown-AProjQ8-SExpQ8-OutQ8-chat-v2-imatrix-fixed.gguf "$HOME/models/llama/DeepSeek-V4-Flash-chat-v2"
+
   # 63.4 GB. Workhorse: best capability-per-token-rate on this box (~55 t/s).
   fetch ggml-org/gpt-oss-120b-GGUF gpt-oss-120b-MXFP4.gguf "$HOME/models/llama"
   # 0.8 GB EAGLE3 draft for the above -> spec-type = draft-eagle3 in models.ini.

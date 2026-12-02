@@ -108,9 +108,10 @@ priority short of a root helper. See `bin/gpu-cap` for why clocks are the wrong 
   menu" below. (Plain `los` was the light-tier launcher until 2026-09-10; it is now
   `los-server-light`, and the `los-server-*` prefix marks the three that start a server rather
   than inspect one.)
-- `~/models/DeepSeek-V4-Flash-chat-v2/…-chat-v2-imatrix-fixed.gguf` — **90.9 GiB** hand-tuned mixed
-  quant (layers 37–42 experts Q4_K, other expert layers IQ2_XXS gate/up, Q2_K down,
-  attn-proj/shared-experts/output Q8). `general.architecture = deepseek4`.
+- `~/models/llama/DeepSeek-V4-Flash-chat-v2/…-chat-v2-imatrix-fixed.gguf` — **90.9 GiB** published
+  hand-tuned mixed quant (layers 37–42 experts Q4_K, other expert layers IQ2_XXS gate/up,
+  Q2_K down, attn-proj/shared-experts/output Q8). Fetched from
+  `antirez/deepseek-v4-gguf`; `general.architecture = deepseek4`.
 - ~~The old inference daemon (0.32.14, hand-installed under `/usr/local/bin`)~~ — **removed from
   this box 2026-09-12**. It ran the ROCm backend and refused Vulkan (log: `dropping integrated
   GPU`, with its own iGPU-enable env var), and its weights duplicated `~/models`. Nothing served
@@ -931,9 +932,9 @@ Two standing exceptions:
   `scan_subdir()` takes whichever non-`mmproj` GGUF it iterates last. The guard skips the whole
   directory when it already holds a model. A fresh machine gets the unsloth pair; the id is
   `qwen3.8` either way, because it is the directory name.
-- **DeepSeek V4 Flash has no recipe and cannot have one.** It is a hand-tuned mixed quant built
-  against a custom imatrix, not a published artifact. It is the only file here a disk failure
-  would lose permanently — back it up separately.
+- **DeepSeek V4 Flash is in the heavy fetch recipe.** Its chat-v2 mixed quant is published in
+  `antirez/deepseek-v4-gguf`; the first-install picker includes it, and fetching it is opt-in
+  because it is a 90.9 GiB download.
 
 The **heavy tier is opt-in** (`LOS_FETCH_HEAVY=1`), because its frontier model files are not
 necessarily on disk and an unguarded `fetch` would make every routine re-run start roughly a

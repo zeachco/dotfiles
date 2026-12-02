@@ -47,10 +47,6 @@ FETCH_SCRIPTS = [
 OPENCODE = os.path.join(DOT, "configs/opencode/.config/opencode/opencode.json")
 PI_MODELS = os.path.join(DOT, "configs/pi/.pi/agent/models.json")
 
-# A hand-tuned mixed imatrix quant, not a published artifact. No recipe can
-# reproduce it; it is the one file here a disk failure would lose permanently.
-NO_RECIPE_POSSIBLE = ("DeepSeek-V4-Flash",)
-
 findings = []
 notes = []
 
@@ -123,9 +119,6 @@ def check_recipes():
         name = os.path.basename(path)
         if os.path.islink(path):
             note(f"{path.replace(HOME,'~')} is a symlink -> {os.readlink(path)}")
-            continue
-        if any(k in name for k in NO_RECIPE_POSSIBLE):
-            note(f"{name[:48]}…: no recipe possible (hand-tuned quant), back it up separately")
             continue
         if name not in recipe_text:
             # a dir model may be recorded under a different filename than the one
