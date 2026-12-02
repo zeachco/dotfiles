@@ -36,5 +36,22 @@ o.window("Alacritty", { focus_on_activate = false })
 o.window("steam", { tile = true })
 o.window("org\\.omarchy\\.terminal", { tile = true })
 
+-- Steam desktop toasts ("Friend is Online", "Download Complete") map as their own
+-- top level window titled notificationtoasts_<id>_desktop. The tile rule above
+-- would give one a slot in the layout and resize everything beside it, so match
+-- that title after it: the last matching rule wins. Matched by title only, the
+-- class is not reliable across Steam builds. Float it, and keep the keyboard
+-- where it is: a toast must not take focus, clicking it still works.
+o.window({ title = "^notificationtoasts_" }, {
+    float = true,
+    no_initial_focus = true,
+    focus_on_activate = false,
+})
+
 -- Kept from the stubbed-out Omarchy 1Password defaults: stay out of screen shares.
 o.window("^(1[p|P]assword)$", { no_screen_share = true })
+
+-- TEST BLOCK (temporary)
+o.window({ initial_title = "^ncamel_" }, { float = true, pin = true })
+o.window({ title = "nplain", }, { float = true, pin = true })
+o.window({ class = "^foot$", title = "^ntwo_" }, { float = true, pin = true })
