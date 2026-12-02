@@ -1,4 +1,14 @@
 {
+  "permissions": {
+    "ask": [
+      "Bash(gh api *)"
+    ],
+    "defaultMode": "auto"
+  },
+  "worktree": {
+    "baseRef": "fresh"
+  },
+  "clawdFileProgressEnabled": false,
   "modelSettings": {
     "claude-opus-5": {
       "effortLevel": "high"
@@ -7,10 +17,14 @@
       "effortLevel": "low"
     }
   },
-  "permissions": {
-    "defaultMode": "auto",
-    "ask": [
-      "Bash(gh api *)"
-    ]
+  "askUserQuestionTimeout": "never",
+  "editorMode": "vim",
+  "verbose": true,
+  "pluginConfigs": {
+    "cc-plugin-agents-md@builtin": {
+      "options": {
+        "instructionFiles": "claude-md-or-agents-md"
+      }
+    }
   }
 }
