@@ -8,6 +8,9 @@
     }
   },
   "permissions": {
-    "defaultMode": "auto"
+    "defaultMode": "auto",
+    "ask": [
+      "Bash(gh api *)"
+    ]
   }
 }
