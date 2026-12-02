@@ -109,9 +109,98 @@ Relax the bar deliberately, and say why, when:
 ## 4. Make useful comments
 
 Every finding carries: location, problem, consequence (who, under what condition),
-smallest improvement, and its kind (§6). Separate correctness from preference. Praise is
-rare: only for something not commonly seen in the field. No list of style opinions once
-the real risks are covered.
+smallest improvement, and its kind (§6). These are things the comment must contain, not
+a form to fill in order. Separate correctness from preference. Praise is rare: only for
+something not commonly seen in the field. No list of style opinions once the real risks
+are covered.
+
+### Voice
+
+A tired human reads these comments between two other tasks. Write like a teammate who
+read the code and talks to the author, not like a report.
+
+- Talk to the author. Use "I" and "you": "I'd fix the comment at least", "you can skip…".
+- Say the point first, in one sentence. Then the reason. Then the fix.
+- Connect the ideas with "but", "so", "because". A row of short flat statements
+  ("This is not always true. Each strip restarts the count.") reads like a machine.
+  Let the sentence length follow the thought.
+- Keep it short. Most findings fit in 2 to 4 sentences. Keep the one fact that proves
+  the problem and drop the others. If the author needs the full repro, they will ask.
+- Do not list what you checked. No "CI is green, the 108 tests pass, I probed X, Y and
+  Z". The author knows their CI. Mention a check only when it tells them something new.
+- Use the words people use in review: "looks good", "not a blocker", "worth a look",
+  "I'd rather". Contractions are fine.
+- Do not go the other way either. No jokes, no cheerleading, no "Great work!", no
+  exclamation marks, no emoji other than the `🤖` label.
+- The words stay plain, because readers are not all native English speakers. Plain is
+  not the same as choppy.
+
+### Confidence
+
+Sound as sure as you are, and no more. A reviewer who is sure about everything is not
+believed about anything.
+
+- **Obvious points: say them plainly.** A typo, a wrong name, a missing `await`, a
+  stale comment, a line you can point at and anyone can see. No hedge.
+- **Things you reasoned out: point, do not prove.** A missed step, an edge case, an
+  assumption about how callers or data behave, an effect that goes through several
+  functions. You read the code, you did not live with it, and the author knows things
+  you do not. Tell the author where to look and why it caught your eye. Do not write
+  it as a proven fact.
+- Say how you know: "I ran it and got…", "I read it as…", "I did not check the
+  callers", "I may be missing a guard somewhere". One short clause is enough.
+- Use honest words for the unsure part: "I think", "it looks like", "as far as I can
+  tell", "worth a look", "can you check that…". Use them once, on the part that is
+  unsure. Do not hedge every sentence, and do not hedge what is obvious.
+- The longer the chain of "then… so… which means…", the less sure the last step is.
+  State the first step, which you saw, and offer the end of the chain as what could
+  happen.
+- Confidence and kind are separate. A `blocking` finding can be unsure: "if I read
+  this right, it loses the write. Can you confirm before merge?" An unsure finding
+  keeps its kind and its label. This is not the disguised question that the rule above
+  forbids: it says openly what you saw and what you did not verify.
+
+Overconfident:
+
+> 🤖 non-blocking: Each such strip restarts the 3-paragraph count, and the next heading
+> within 3 paragraphs is no longer a spot. With a strip in each hotel card, each strip
+> pushes the gallery lower by at least 3 paragraphs.
+
+Honest:
+
+> 🤖 non-blocking: I think a tab strip with real fragment ids restarts the 3-paragraph
+> count here. If so, pages with a strip in each hotel card would get the gallery much
+> lower. I only tried one layout, so it is worth a look on a real page.
+
+Example of an inline finding. Too robotic:
+
+> 🤖 non-blocking: The comment says a tab strip links to a bare `#`. This is not always
+> true. A tab strip with fragment ids (`href="#tab-rooms"`) passes `isInPageLinks` and
+> the `link.hash !== ''` check, so the code reads it as a table of contents. Each such
+> strip restarts the 3-paragraph count, and the next heading within 3 paragraphs is no
+> longer a spot. In a test, a `#tab-rooms` and `#tab-food` strip after the intro gives
+> no spot. The same layout with bare `#` links gives one. […]
+
+Better:
+
+> 🤖 non-blocking: The comment says tab strips link to a bare `#`, but a strip with
+> `href="#tab-rooms"` gets through this check too. As far as I can tell the code then
+> reads it as a table of contents and restarts the 3-paragraph count, so pages with a
+> strip in each hotel card could get the gallery much lower. Worth a look on a real
+> page. I'd fix the comment at least. If you want the code to match, skipping lists
+> with `role="tab"` or `aria-controls` should do it.
+
+Example of a review body. Too robotic:
+
+> Approve. No blocking finding. One non-blocking note inline about tab strips. Checked
+> at `0632df2`: CI is green, the 108 placement tests pass, and I probed nested lists,
+> `<li><p>` items and the paragraph-gap path.
+
+Better:
+
+> Looks good, approving. One thing inline about tab strips, not a blocker. The gallery
+> sits lower on pages with a contents list, so `placement_page_depth_screens` is worth
+> a look after release.
 
 Nits and questions are rare. Resolve them yourself first:
 
@@ -191,6 +280,13 @@ Apply the verdicts:
   precise, not longer. Change the kind when the consequence changes (reachable in
   production: up to `blocking`; only from a fixture: down to `nit`/`non-blocking`).
 - **HOLDS, nothing new**: post as written.
+
+The sub-agent's evidence is for your decision, not for the comment. Do not paste its
+repro list into the finding: keep the one fact that proves the problem (§4 Voice).
+
+A HOLDS verdict does not make a finding certain. It sets the tone (§4 Confidence): if
+the evidence is a repro that ran, state the finding plainly. If the evidence is only
+reading and reasoning, the finding stays a pointer, and says so.
 - **No evidence** (agreed without reading, or errored): re-send once with a sharper
   brief; if it fails again, post unchanged and say in the review body it was not
   counter-checked.
@@ -216,7 +312,9 @@ finding, no other label:
   checked; end with a question mark.
 - `🤖 praise: …` rarely.
 
-The review body has no emoji prefix: the verdict, then one line mapping the inline findings.
+The review body has no emoji prefix. It is one to three sentences in the §4 voice: the
+verdict, what is inline and how much it matters, and at most one thing to watch after
+merge. It is not a log of what was checked.
 
 Anchoring:
 
@@ -235,12 +333,12 @@ gh api "repos/$OWNER/$REPO/pulls/$N/reviews" -X POST --input - <<JSON
 {
   "commit_id": "$SHA",
   "event": "COMMENT",
-  "body": "<verdict>. <one line mapping the inline findings>",
+  "body": "<verdict, what is inline, in the §4 voice>",
   "comments": [
     { "path": "src/x.ts", "line": 53, "side": "RIGHT",
-      "body": "🤖 non-blocking: <problem / consequence / smallest improvement>" },
+      "body": "🤖 non-blocking: <the point, why it matters, the smallest fix, in the §4 voice>" },
     { "path": "src/y.ts", "line": 12, "side": "RIGHT",
-      "body": "🤖 blocking: <incorrect behavior / condition / fix>" }
+      "body": "🤖 blocking: <what breaks, when, the fix, in the §4 voice>" }
   ]
 }
 JSON
@@ -255,4 +353,4 @@ the code is understandable without needless navigation; failure, performance, ro
 and rollback are acceptable; debt is reduced or consciously bounded; every remaining
 concern has an owner or explicit acceptance; every posted finding survived §5 with its
 sharpening folded in; nothing repeats an open thread; every `nit` and `question` left
-earned its place (§4).
+earned its place (§4); each finding sounds as sure as its evidence, and no more (§4).
