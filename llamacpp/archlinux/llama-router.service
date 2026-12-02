@@ -14,9 +14,13 @@
 # router, one model directory, one preset, one port.
 #
 # %h is systemd's own user-unit specifier for $HOME -- no install-time substitution
-# needed for paths. Only @CPU_QUOTA@ and @THREADS@ are rendered by install.sh.
+# needed for paths. Only these tokens are rendered by install.sh:
 #   @CPU_QUOTA@     percentage for CPUQuota=, default 90 (see LOS_CPU_QUOTA)
 #   @THREADS@       -t/--threads-batch value, default nproc/2 (see LOS_THREADS)
+#   @MEMORY_MARGIN@ --models-memory-margin value in MiB, default 20480
+#                   (see LOS_MEMORY_MARGIN)
+# The resource cap (profile.toml: llamacpp_cap, see llamacpp/shared/_cap.sh) scales
+# the last two: threads = cap% of nproc/2, margin = (100 - cap)% of the GPU memory.
 
 [Unit]
 Description=llama.cpp router on :7070
@@ -40,8 +44,8 @@ Environment=LLAMA_CACHE=%h/.cache/llama.cpp-router
 # server-models.cpp). 8 puts that past anything the memory allows, so the router
 # never unloads something you chose to keep on count alone.
 #
-# --models-memory-margin is the byte budget (MiB of GPU memory kept free). 20 GiB is
-# room for a game beside the models. At a load the router measures the model and
+# --models-memory-margin is the byte budget (MiB of GPU memory kept free). The
+# default of 20 GiB is room for a game beside the models. At a load the router measures the model and
 # reads the device's free memory, so a running game counts as taken; if the load
 # would eat into the margin it evicts the least-recently-used IDLE model (one with no
 # request in flight -- a mid-generation child is never killed), and when every
@@ -56,7 +60,7 @@ ExecStart=%h/dev/llama.cpp/build/bin/llama-server \
   --models-dir %h/models/llama \
   --models-preset %h/dotfiles/llamacpp/archlinux/models.ini \
   --models-max 8 \
-  --models-memory-margin 20480 \
+  --models-memory-margin @MEMORY_MARGIN@ \
   --no-models-autoload \
   --host 0.0.0.0 \
   --port 7070 \

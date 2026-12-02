@@ -65,9 +65,10 @@ listen = false           # local speech-to-text behind `listen` (~200 MB faster-
 llamacpp = true          # the llama.cpp router + subsystem
 bigscreen = true         # Plasma Bigscreen (TV boxes)
 phone = true             # phone-as-webcam / second-screen bootstrap
+llamacpp_cap = 90        # percent of the machine the llama.cpp router can use (10-100)
 ```
 
-Only boolean `id = true|false` lines are parsed (grep/sed/tr, bash 3.2 clean). **A missing
+Only boolean `id = true|false` lines and the number `llamacpp_cap` are parsed (grep/sed/tr, bash 3.2 clean). **A missing
 file or key means legacy behaviour: install what the box supports.** Only an explicit
 `false` turns something off, so boxes that never answered the wizard keep working.
 
@@ -83,6 +84,15 @@ file or key means legacy behaviour: install what the box supports.** Only an exp
   including heavy models. Choices are per-run and are not saved. `listen` is
   explicit-only: nothing installed it before the wizard, so only a written
   `listen = true` creates the venv.
+- **The llama.cpp resource cap**: when `llamacpp` is selected, the wizard then asks for
+  a percent (default 90, clamped to 10-100) and writes `llamacpp_cap`. The two router
+  `install.sh` scripts read it through `llamacpp/shared/_cap.sh` and set llama-server
+  limits: `--models-memory-margin` keeps (100 - cap)% of the GPU memory free, and
+  `--threads`/`--threads-batch` use cap% of the usual thread count. llama-server has no
+  limit for GPU compute: a generation that runs uses the full GPU. A missing key keeps
+  the old values (Linux: 20 GiB margin, half the cores; macOS: no margin, automatic
+  threads). `dotfiles-stack cap [percent]` shows or sets it. `LOS_CAP`,
+  `LOS_MEMORY_MARGIN` and `LOS_THREADS` override it for one install run.
 - **Re-asking**: `dotfiles_setup` (wizard + apply, no pull) or `dotfiles_update --setup`.
   Surgical CLI edits: `dotfiles-stack enable|disable <id>`, `dotfiles-stack models` to
   open the per-run model download picker, `dotfiles-stack status` to read the file back. fzf cannot

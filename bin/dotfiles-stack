@@ -23,18 +23,23 @@
 #   dotfiles-stack status         what profile.toml says on this box
 #   dotfiles-stack list           the stacks this box can have (catalog)
 #   dotfiles-stack enable <id>... / disable <id>...   edit without the wizard
+#   dotfiles-stack cap [percent]  show or set the llama.cpp resource cap
+#                                 (10-100, default 90; the wizard asks for it
+#                                 when llamacpp is selected)
 #   dotfiles-stack models         offer the model picker now
 #   dotfiles-stack preview <id>   the fzf preview text (used by the wizard)
 #
 # The file format is a restricted TOML subset that bash 3.2 can grep (see
-# stack_enabled in utils.sh): `id = true|false` per line. Model choices are
-# made at download time and are not saved.
+# stack_enabled in utils.sh): `id = true|false` per line, plus one number,
+# `llamacpp_cap = N` (llamacpp/shared/_cap.sh). Model choices are made at
+# download time and are not saved.
 set -uo pipefail
 
 DOT_DIR="${DOT_DIR:-$HOME/dotfiles}"
 PROFILE_TOML="$DOT_DIR/profile.toml"
 . "$DOT_DIR/llamacpp/shared/_hw-gate.sh"
 . "$DOT_DIR/utils.sh"
+. "$DOT_DIR/llamacpp/shared/_cap.sh"
 
 # ---- the catalog ---------------------------------------------------------------
 # One row per stack this box can have: id<TAB>name<TAB>blurb. The blurb is the
@@ -96,6 +101,12 @@ Installs:
   - the router service (systemd --user on Linux, launchd agent on macOS)
   - the los menu + model sync for pi/opencode (bin/llamacpp-sync)
 
+After this picker, the wizard asks for the resource cap in percent
+(10-100, default 90). The other processes keep the remaining part:
+  - GPU memory: the router keeps (100 - cap)% free and evicts idle models
+  - CPU: the router uses cap% of its usual thread count
+llama-server cannot limit GPU compute: a generation uses the full GPU.
+
 Missing model downloads are offered after setup on local-LLM hardware.
 EOF
     ;;
@@ -156,9 +167,11 @@ EOF
 
 # ---- writing profile.toml -------------------------------------------------------
 # Write profile.toml atomically (mktemp + mv). $1 = space-separated stack ids
-# that are on. Model choices are not stored in this file.
+# that are on. $2 = the llama.cpp resource cap; when it is empty the cap that
+# is in the file stays. Model choices are not stored in this file.
 write_profile() {
-  local on="$1" id tmp
+  local on="$1" cap="${2:-}" id tmp
+  [[ -n "$cap" ]] || cap="$(LOS_CAP= los_cap_percent)"
   tmp="$(mktemp "${TMPDIR:-/tmp}/profile-toml.XXXXXX")"
   {
     echo "# Stacks this machine wants (machine-local, untracked -- see docs/ARCHITECTURE.md)."
@@ -173,14 +186,61 @@ write_profile() {
         echo "$id = false"
       fi
     done < <(stack_rows)
+    if [[ -n "$cap" ]]; then
+      echo
+      echo "# Percent of this machine that the llama.cpp router can use (10-100)."
+      echo "llamacpp_cap = $cap"
+    fi
   } >"$tmp"
   mv -f "$tmp" "$PROFILE_TOML"
   echo -e "${INFO}wrote ${NORM}$PROFILE_TOML"
 }
 
+# ---- the llama.cpp resource cap ---------------------------------------------------
+# Ask for the cap in percent. Enter keeps the shown value (the cap in the file,
+# or 90). A number out of range is clamped to 10-100. Prints the answer.
+ask_cap() {
+  local cur answer cap
+  cur="$(LOS_CAP= los_cap_percent)"
+  [[ -n "$cur" ]] || cur="$LOS_CAP_DEFAULT"
+  {
+    echo -e "${INFO}llama.cpp${NORM} how much of this machine can llama.cpp use? The other processes keep the remaining part."
+    echo "  It limits GPU memory and CPU threads. llama-server cannot limit GPU compute."
+  } >&2
+  while true; do
+    printf '  resource cap in percent (%s-%s) [%s]: ' "$LOS_CAP_MIN" "$LOS_CAP_MAX" "$cur" >&2
+    IFS= read -r answer || answer=""
+    answer="$(printf '%s' "$answer" | tr -d ' \t')"
+    [[ -n "$answer" ]] || answer="$cur"
+    if cap="$(los_cap_clamp "$answer")"; then
+      [[ "$cap" == "${answer%\%}" ]] || echo "  clamped to $cap%" >&2
+      printf '%s\n' "$cap"
+      return 0
+    fi
+    echo "  not a number: $answer" >&2
+  done
+}
+
+# dotfiles-stack cap [percent]: show the cap, or set it without the wizard.
+set_cap() {
+  local cap cur_on="" id
+  if [[ $# -eq 0 ]]; then
+    cap="$(LOS_CAP= los_cap_percent)"
+    echo "llama.cpp resource cap: ${cap:+$cap%}${cap:-not set (the router keeps its default limits)}"
+    return 0
+  fi
+  cap="$(los_cap_clamp "$1")" || { echo "usage: dotfiles-stack cap <percent>  ($LOS_CAP_MIN-$LOS_CAP_MAX)"; return 2; }
+  [[ "$cap" == "${1%\%}" ]] || echo "clamped to $cap%"
+  while IFS=$'\t' read -r id _; do
+    [[ -n "$id" ]] && stack_enabled "$id" && cur_on="$cur_on $id"
+  done < <(stack_rows)
+  write_profile "$cur_on" "$cap"
+  echo "run 'bash $DOT_DIR/setup.sh' to apply it to the router"
+}
+
 # ---- the wizard -----------------------------------------------------------------
 run_wizard() {
-  local rows picked rc=0 on="" id row
+  local rows picked rc=0 on="" id row cap=""
   # fzf needs a terminal; without one say so plainly instead of printing fzf's
   # ioctl error (setup.sh never gets here -- stack_ask_if_missing checks first).
   [[ -t 0 && -t 1 ]] || { echo "no terminal: run 'dotfiles-stack setup' in a terminal, or use 'dotfiles-stack enable/disable <id>'"; return 0; }
@@ -226,7 +286,11 @@ run_wizard() {
     on="$on $id"
   done <<< "$picked"
 
-  write_profile "$on"
+  if [[ " $on " == *" llamacpp "* ]]; then
+    cap="$(ask_cap)"
+  fi
+
+  write_profile "$on" "$cap"
 }
 
 # ---- status / list ---------------------------------------------------------------
@@ -246,6 +310,8 @@ show_status() {
       echo "  $id: off"
     fi
   done < <(stack_rows)
+  id="$(LOS_CAP= los_cap_percent)"
+  [[ -z "$id" ]] || echo "  llamacpp resource cap: $id%"
 }
 
 show_list() {
@@ -284,12 +350,13 @@ fetch_models() {
 
 usage() {
   cat <<'EOF'
-usage: dotfiles-stack [setup|status|list|enable <id>...|disable <id>...|models|preview <id>]
+usage: dotfiles-stack [setup|status|list|enable <id>...|disable <id>...|cap [percent]|models|preview <id>]
   setup    the fzf wizard (writes profile.toml)
   status   what profile.toml says on this box
   list     the stacks this box can have
   enable   turn stacks on (keeps the other values)
   disable  turn stacks off (keeps the other values)
+  cap      show or set the llama.cpp resource cap in percent (10-100)
   models   offer the model picker and fetch this run's selection
   preview  the fzf preview text for one stack
 EOF
@@ -302,6 +369,7 @@ case "$cmd" in
   list) show_list ;;
   enable) shift; set_stack on "$@" ;;
   disable) shift; set_stack off "$@" ;;
+  cap) shift; set_cap "$@" ;;
   models) fetch_models ;;
   preview) stack_preview "${2:-}" ;;
   help | -h | --help) usage ;;

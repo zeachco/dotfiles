@@ -67,8 +67,26 @@ _require_percent LOS_CPU_QUOTA "$CPU_QUOTA"
 # above -- this caps ggml's own thread pool, CPUQuota caps the cgroup as a whole.
 HALF_CORES=$(($(nproc) / 2))
 ((HALF_CORES < 1)) && HALF_CORES=1
-THREADS="${LOS_THREADS:-$HALF_CORES}"
+# The resource cap from the stacks wizard (profile.toml: llamacpp_cap, or LOS_CAP).
+# It scales the thread count and sets the free GPU memory the router keeps for
+# other processes. No cap chosen = the values this unit always had (half the
+# cores, 20 GiB). LOS_THREADS / LOS_MEMORY_MARGIN still override each value.
+. "$SCRIPT_DIR/../shared/_cap.sh"
+CAP="$(los_cap_percent)"
+DEFAULT_THREADS="$HALF_CORES"
+DEFAULT_MARGIN=20480
+if [[ -n "$CAP" ]]; then
+  DEFAULT_THREADS="$(los_cap_threads "$CAP" "$HALF_CORES")"
+  CAP_MARGIN="$(los_cap_margin_mib "$CAP")"
+  [[ -n "$CAP_MARGIN" ]] && DEFAULT_MARGIN="$CAP_MARGIN"
+fi
+THREADS="${LOS_THREADS:-$DEFAULT_THREADS}"
 _require_positive LOS_THREADS "$THREADS"
+MEMORY_MARGIN="${LOS_MEMORY_MARGIN:-$DEFAULT_MARGIN}"
+if ! [[ "$MEMORY_MARGIN" =~ ^[0-9]+$ ]]; then
+  echo "llama router: LOS_MEMORY_MARGIN must be a number of MiB, got '$MEMORY_MARGIN'" >&2
+  exit 1
+fi
 
 # ---- retire the tier units ---------------------------------------------------------
 # A unit file left behind would come back on the next login (WantedBy=default.target)
@@ -163,7 +181,8 @@ installed="$USER_UNIT_DIR/$UNIT"
 rendered="$WORK_DIR/$UNIT"
 [[ -f "$template" ]] || { echo "llama router: missing template $template" >&2; exit 1; }
 
-sed -e "s|@CPU_QUOTA@|$CPU_QUOTA|g" -e "s|@THREADS@|$THREADS|g" "$template" >"$rendered"
+sed -e "s|@CPU_QUOTA@|$CPU_QUOTA|g" -e "s|@THREADS@|$THREADS|g" \
+  -e "s|@MEMORY_MARGIN@|$MEMORY_MARGIN|g" "$template" >"$rendered"
 
 if grep -q '@[A-Z_]*@' "$rendered"; then
   echo "llama router: unsubstituted token left in $UNIT:" >&2
@@ -240,7 +259,7 @@ systemctl --user enable --now "$UNIT"
 systemctl --user enable --now los-snapshot.timer ||
   echo "llama router: los-snapshot.timer failed to start -- los-restore has nothing to replay" >&2
 
-echo "llama router: http://localhost:7070 (CPUQuota=${CPU_QUOTA}%, threads=${THREADS}, loads on request only: los)"
+echo "llama router: http://localhost:7070 (cap=${CAP:-not set}${CAP:+%}, CPUQuota=${CPU_QUOTA}%, threads=${THREADS}, free GPU memory=${MEMORY_MARGIN} MiB, loads on request only: los)"
 # A changed unit is installed but NOT restarted: enable --now is a no-op for a running
 # unit, and a restart drops in-flight generation. Say so instead of doing it.
 if systemctl --user is-active --quiet "$UNIT"; then

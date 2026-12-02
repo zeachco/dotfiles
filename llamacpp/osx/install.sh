@@ -110,6 +110,27 @@ else
   echo "              sudo bash $WIRED_INSTALLER"
 fi
 
+# ---- the resource cap --------------------------------------------------------------
+# The stacks wizard writes llamacpp_cap to profile.toml (LOS_CAP overrides it). No cap
+# chosen = the values llama-server uses on its own: no memory margin (0) and its own
+# thread count (-1). With a cap, the threads are a part of the performance cores,
+# which is the count llama.cpp picks by itself on Apple Silicon.
+. "$SCRIPT_DIR/../shared/_cap.sh"
+CAP="$(los_cap_percent)"
+MEMORY_MARGIN=0
+THREADS=-1
+if [[ -n "$CAP" ]]; then
+  CAP_MARGIN="$(los_cap_margin_mib "$CAP")"
+  if [[ -n "$CAP_MARGIN" ]]; then MEMORY_MARGIN="$CAP_MARGIN"; fi
+  PERF_CORES="$(/usr/sbin/sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || true)"
+  if [[ "$PERF_CORES" =~ ^[0-9]+$ ]] && ((PERF_CORES > 0)); then
+    THREADS="$(los_cap_threads "$CAP" "$PERF_CORES")"
+  fi
+  echo "llama router: resource cap ${CAP}% (free Metal memory=${MEMORY_MARGIN} MiB, threads=${THREADS})"
+fi
+MEMORY_MARGIN="${LOS_MEMORY_MARGIN:-$MEMORY_MARGIN}"
+THREADS="${LOS_THREADS:-$THREADS}"
+
 # ---- render ----------------------------------------------------------------------
 RENDERED="$(mktemp -t llama-router-plist)"
 trap 'rm -f "$RENDERED"' EXIT
@@ -128,6 +149,8 @@ sed \
   -e "s|@HOME@|$HOME|g" \
   -e "s|@BREW@|$BREW|g" \
   -e "s|@DOT_DIR@|$DOT_DIR|g" \
+  -e "s|@MEMORY_MARGIN@|$MEMORY_MARGIN|g" \
+  -e "s|@THREADS@|$THREADS|g" \
   "$TEMPLATE" >"$RENDERED"
 
 # Catch a malformed template before it becomes a job launchd silently declines.

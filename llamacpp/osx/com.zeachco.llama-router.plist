@@ -13,6 +13,8 @@
     @HOME@          $HOME
     @BREW@          $(brew --prefix)   -- /opt/homebrew or /usr/local
     @DOT_DIR@       $DOT_DIR
+    @MEMORY_MARGIN@ MiB of Metal memory kept free; 0 (off) when no cap is set
+    @THREADS@       CPU thread count; -1 (llama.cpp decides) when no cap is set
 
   The @TOKEN@ form keeps this file valid XML, so `plutil -lint` lints the repo copy.
 -->
@@ -43,6 +45,18 @@
          see the budget comment in osx.ini. -->
     <string>--models-max</string>
     <string>4</string>
+    <!-- The resource cap (profile.toml: llamacpp_cap, see llamacpp/shared/_cap.sh).
+         The margin is the Metal memory that the router keeps free for other
+         processes: a load that needs it evicts the least-recently-used idle model
+         first. The threads are a part of the performance cores. Both are llama-server
+         limits. llama-server has no limit for GPU compute: a generation that runs
+         uses the full GPU. -->
+    <string>--models-memory-margin</string>
+    <string>@MEMORY_MARGIN@</string>
+    <string>--threads</string>
+    <string>@THREADS@</string>
+    <string>--threads-batch</string>
+    <string>@THREADS@</string>
     <!-- Explicit even though it is the default: load a model on first request. -->
     <string>--models-autoload</string>
     <!-- LAN-reachable as olim3.local:7070, per todos/network-exposure.md.
