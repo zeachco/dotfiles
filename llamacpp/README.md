@@ -93,6 +93,9 @@ drops them all, since the slots they reserved no longer exist. `GET /v1/slots` i
 `configs/pi/.pi/agent/extensions/llamacpp-slot-gate.ts` holds one lease per session turn and per
 local child, waits silently when none is free, and after 5 min returns a message naming the three
 ways out instead of starting a doomed child.
+The gate fails closed. Where no arbiter answers (the mac has none), and for the llamacpp providers
+the arbiter does not cover, it reads the router itself (`/v1/models`, `/slots?model=…&autoload=false`)
+and blocks the `subagent` call unless a free slot is proven; its header has the rule.
 
 ## Keeping a loaded model loaded (Arch)
 

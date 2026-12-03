@@ -30,37 +30,62 @@
  *     there is nothing to clean up.
  *   - `slot_status` and `slot_wait` tools, and a footer status with the budget.
  *
+ * FAILS CLOSED (2026-12-02). A subagent starts only when a free slot is PROVEN.
+ * Before that date the gate stayed out of the way when the arbiter did not answer.
+ * The Mac has no arbiter, so a session on a 1-slot model started an async child on
+ * the same model: parent and child shared one slot and the parent's stream went
+ * silent for 10 minutes. Now, when the arbiter does not answer, and for every
+ * llamacpp provider the arbiter does not cover (`llamacpp-remote`, ...), the
+ * gate reads the llama.cpp router of the child's model itself (the DIRECT CHECK):
+ *
+ *   free = slots of the model - slots busy now - 1 if this session runs on the
+ *          same model - children this session started there and that still run
+ *
+ * The sum counts a running child twice while its request is in flight. That is on
+ * purpose: the error is always "one slot too few", never "one agent too many".
+ * The direct check does not queue: with no free slot the call is blocked at once.
+ * If the router cannot be read, the answer is 0 free. A blocked subagent never
+ * stops work: the session does the task itself.
+ * The direct check cannot see an agent of ANOTHER session that is between two
+ * model calls. Only the arbiter sees those.
+ *
+ * WHICH MODEL A CHILD USES. The `model` of the call or of the task, else the
+ * `model` in the frontmatter of the agent file (project, user, then pi-subagents
+ * builtin), else the model of this session. A bare id counts as llamacpp.
+ *
+ * WHEN A CHILD IS DONE. `async` is ON by default in pi-subagents, so the result of
+ * the tool call says nothing: an async call returns at once. The gate listens to
+ * `subagent:async-started` and keeps the slots of that run until
+ * `subagent:async-complete`, or until the runner process is gone. A call with no
+ * async run is done when its result lands.
+ *
  * WHAT IT DOES NOT DO.
  *   - Cloud children are not counted: `model: "openai-codex/gpt-5.6-luna"` uses no
  *     local slot, so it is never gated.
- *   - A scripted workflow (`workflow: true`, a path, or a name) is counted as one
- *     child, because the script picks its own fan-out. `{ workflow: "parallel",
- *     args: { tasks: [...] } }` is counted per task.
- *   - A child started with `async: true` has no result boundary to release on. Its
- *     lease is renewed while this turn is open, then dropped without release at
- *     settle, so it lapses within one TTL. Errors land on the safe side: a slot
- *     may stay reserved a minute too long, never two agents too many.
+ *   - A workflow is counted from the `agent` entries in its `args`. A script
+ *     (`workflowScript`) picks its own fan-out: it counts as one child, plus one
+ *     for each model of a llamacpp provider that its text names.
  *   - The parent holds its lease for the whole turn, including while a foreground
  *     child runs, even though it is not calling the model then. That is the price
  *     of a stable budget: with 4 slots and 1 headroom, a live session fans out to
  *     2 children (3 when its turn is not open).
  *
- * FAILS OPEN. If the router does not answer the lease API, this extension stays
- * out of the way (one notify). A broken helper must never stop work.
- *
  * KNOBS (environment):
  *   SLOT_GATE_URL          arbiter base (default http://127.0.0.1:7080)
- *   SLOT_GATE_PROVIDERS    providers treated as local (default llamacpp,llamacpp-auto)
+ *   SLOT_GATE_PROVIDERS    providers the arbiter covers (default llamacpp,llamacpp-auto)
  *   SLOT_GATE_ESCALATE_MS  silent wait before blocking the call (default 300000 = 5 min)
  *   SLOT_GATE_MAX_WAIT_MS  ceiling for slot_wait's seconds (default 900000)
  *   SLOT_GATE_OFF          1 disables the gate
  *
- * Needs the arbiter side, so restart the router first:
+ * On the Arch box the arbiter must run, or every `llamacpp-auto` child is refused:
  *   systemctl --user restart llama-autorouter.service
  * Reaches a running pi only after a pi restart (extensions load at startup).
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 const BASE = (process.env.SLOT_GATE_URL ?? "http://127.0.0.1:7080").replace(/\/+$/, "");
 const LOCAL = new Set(
@@ -80,20 +105,30 @@ function num(value: string | undefined, dflt: number): number {
 	return Number.isFinite(n) && n > 0 ? n : dflt;
 }
 
+const AGENT_DIR = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
+const GATED_PREFIX = "llamacpp"; // a provider with this prefix is a llama.cpp router with a fixed number of slots
+const THINKING = /:(off|minimal|low|medium|high|xhigh|max)$/;
+const MAX_COUNT = 64; // the spawn budget of pi-subagents; a larger `count` is a typo
+
 /** A lease this session holds. */
 type Lease = { token: string; kind: string; label: string; since: number };
+/** One child of a `subagent` call. `token`: its arbiter lease. `key`: its router and model, from the direct check. */
+type Child = { ref: string; token?: string; key?: string };
+/** One `subagent` call that passed the gate. `runId`/`pid`: its async run, if it started one. */
+type Call = { children: Child[]; runId?: string; pid?: number; done?: boolean };
 
 const held = new Map<string, Lease>(); // everything this session holds, renewed on heartbeat
 const pregrants: Lease[] = []; // granted by slot_wait, not yet spent on a child
-const pendingByCall = new Map<string, string[]>(); // subagent toolCallId -> its child leases
-const asyncLeases: string[] = []; // children with no result boundary
+const calls = new Map<string, Call>(); // subagent toolCallId -> the call, until its result lands
+const runs = new Map<string, Call>(); // async run id -> the call, until the run completes
 
 let renewTimer: ReturnType<typeof setInterval> | null = null;
-let warned = false;
 let agentActive = false;
 let parentToken: string | null = null;
 let ui: any = null;
 let hasUi = false;
+let session: ExtensionContext | undefined; // the newest context, for the footer
+let gate: Promise<unknown> = Promise.resolve(); // one `subagent` call passes the gate at a time
 
 function clientTag(): string {
 	return `pi:${process.pid}`;
@@ -103,15 +138,25 @@ function paneTag(): string | undefined {
 	return process.env.HERDR_PANE_ID || undefined;
 }
 
-/** "llamacpp-auto/auto" -> "llamacpp-auto". A bare id is treated as local, which is the safe side. */
-function providerOf(ref: unknown): string {
-	if (typeof ref !== "string" || !ref) return "";
+/** "llamacpp-auto/auto:high" -> "llamacpp-auto". A bare id is treated as llamacpp, which is the safe side. */
+function providerOf(ref: string): string {
 	return ref.includes("/") ? ref.split("/")[0].toLowerCase() : "llamacpp";
 }
 
-function isLocalRef(ref: unknown): boolean {
+/** "llamacpp/Qwen3.8-27B:high" -> "Qwen3.8-27B". */
+function idOf(ref: string): string {
+	return ref.slice(ref.indexOf("/") + 1).replace(THINKING, "");
+}
+
+/** The child takes a slot of a llama.cpp router. */
+function isGated(ref: string): boolean {
 	const p = providerOf(ref);
-	return p !== "" && LOCAL.has(p);
+	return p.startsWith(GATED_PREFIX) || LOCAL.has(p);
+}
+
+/** The arbiter hands out the slots of this provider. */
+function isLocalRef(ref: string): boolean {
+	return ref !== "" && LOCAL.has(providerOf(ref));
 }
 
 function modelRef(ctx: ExtensionContext | undefined): string {
@@ -120,18 +165,154 @@ function modelRef(ctx: ExtensionContext | undefined): string {
 	return m.provider && m.id ? `${m.provider}/${m.id}` : (m.id ?? "");
 }
 
-/** The models this `subagent` call wants to run, local ones only. */
-function localChildren(input: any, ctx: ExtensionContext): string[] {
-	if (!input || typeof input.action === "string") return []; // management: status, steer, guide, ...
-	const fallback = modelRef(ctx); // no model on the child means it inherits this session
-	const refs: string[] = [];
-	if (input.workflow && input.workflow !== "parallel") refs.push(input.model ?? fallback); // scripted: fan-out unknown, count 1
-	else {
-		const raw = input.args?.tasks ?? input.tasks;
-		if (Array.isArray(raw)) for (const t of raw) refs.push(t?.model ?? input.model ?? fallback);
-		else if (input.agent || input.task) refs.push(input.model ?? fallback);
+/** The `model` in the frontmatter of an agent file. The first file that exists decides, as in pi-subagents. */
+function agentModel(name: unknown, cwd: string): string | undefined {
+	if (typeof name !== "string" || !/^[\w.-]+$/.test(name)) return undefined;
+	const dirs = [
+		join(cwd, ".pi", "agents"),
+		join(cwd, ".agents"),
+		join(AGENT_DIR, "agents"),
+		join(AGENT_DIR, "npm", "node_modules", "pi-subagents", "agents"),
+	];
+	for (const dir of dirs) {
+		let text: string;
+		try {
+			text = readFileSync(join(dir, `${name}.md`), "utf8");
+		} catch {
+			continue;
+		}
+		const front = text.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
+		return front.match(/^model:[ \t]*["']?([^"'\s#]+)/m)?.[1];
 	}
-	return refs.filter(isLocalRef);
+	return undefined;
+}
+
+/** The model of each child this `subagent` call wants to run, llama.cpp ones only. */
+function gatedChildren(input: any, ctx: ExtensionContext): string[] {
+	if (!input || typeof input.action === "string") return []; // management: status, steer, guide, ...
+	const cwd = typeof input.cwd === "string" ? input.cwd : ((ctx as any)?.cwd ?? process.cwd());
+	const fallback = modelRef(ctx); // no model on the child and on its agent means it inherits this session
+	const refs: string[] = [];
+	const add = (node: any) => {
+		if (node.machine) return; // runs on another computer
+		const ref = node.model ?? input.model ?? agentModel(node.agent, cwd) ?? fallback;
+		const count = Number.isInteger(node.count) && node.count > 0 ? Math.min(node.count, MAX_COUNT) : 1;
+		for (let i = 0; i < count; i++) refs.push(String(ref));
+	};
+	// Every object with an `agent` is one child: parallel tasks, chain steps, nested groups.
+	const walk = (node: any, depth: number) => {
+		if (!node || typeof node !== "object" || depth > 8) return;
+		if (!Array.isArray(node) && typeof node.agent === "string") add(node);
+		for (const value of Object.values(node)) walk(value, depth + 1);
+	};
+	walk([input.args, input.tasks, input.chain], 0);
+	const scripted = input.workflow || input.workflowScript || input.workflowScriptPath;
+	if (typeof input.agent === "string") add(input);
+	else if (scripted && !refs.length) add({}); // fan-out unknown: count 1
+	if (typeof input.workflowScript === "string") {
+		refs.push(...(input.workflowScript.match(/\bllamacpp[\w-]*\/[\w.:-]+/g) ?? []));
+	}
+	return refs.filter(isGated);
+}
+
+/** GET a JSON document. null: no answer, an error status, or not JSON. */
+async function getJson(url: string, timeoutMs = 4_000): Promise<any | null> {
+	try {
+		const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+		return res.ok ? await res.json() : null;
+	} catch {
+		return null;
+	}
+}
+
+/** What the llama.cpp router says about one model. `key` names the router and the model. */
+type RouterView = { key: string; model: string; total: number; busy: number };
+
+/** Read the slots of a model from its router. A string is the reason why the slots are unknown. */
+async function routerView(ref: string, ctx: ExtensionContext | undefined): Promise<RouterView | string> {
+	const provider = providerOf(ref);
+	const id = idOf(ref);
+	const registry: any = (ctx as any)?.modelRegistry;
+	let known: any;
+	try {
+		known = registry?.find(provider, id) ?? registry?.getAll().find((m: any) => String(m.provider).toLowerCase() === provider);
+	} catch {
+		known = undefined;
+	}
+	if (!known?.baseUrl) return `pi has no provider "${provider}", so its router is unknown`;
+	const root = String(known.baseUrl).replace(/\/+$/, "").replace(/\/v1$/, "");
+	const list = await getJson(`${root}/v1/models`);
+	if (!Array.isArray(list?.data)) return `no answer from the llama.cpp router ${root}`;
+	const card = list.data.find((m: any) => m?.id === id || (Array.isArray(m?.aliases) && m.aliases.includes(id)));
+	if (!card) return `the llama.cpp router ${root} has no model ${id}`;
+	const key = `${root}|${card.id}`;
+	const state = card.status?.value; // a llama-server that is not a router has no status
+	if (state === "unloaded") {
+		const args: unknown[] = Array.isArray(card.status?.args) ? card.status.args : [];
+		const at = args.indexOf("--parallel");
+		const total = at >= 0 ? Number(args[at + 1]) : 1;
+		return { key, model: card.id, total: Number.isInteger(total) && total > 0 ? total : 1, busy: 0 };
+	}
+	if (state !== undefined && state !== "loaded") return `the model ${card.id} is not ready: ${state}`;
+	// `autoload=false`: without it the router can load a model only to answer this question.
+	const slots = await getJson(`${root}/slots?model=${encodeURIComponent(card.id)}&autoload=false`);
+	if (!Array.isArray(slots) || !slots.length) return `cannot read the slots of ${card.id} at ${root}`;
+	return { key, model: card.id, total: slots.length, busy: slots.filter((slot: any) => slot?.is_processing).length };
+}
+
+/** Children this session started on this router and model, and that still run. */
+function running(key: string): number {
+	let n = 0;
+	for (const call of [...calls.values(), ...runs.values()]) n += call.children.filter((c) => c.key === key).length;
+	return n;
+}
+
+/** The direct count for one model: see FAILS CLOSED in the header. */
+async function directView(ref: string, ctx: ExtensionContext | undefined) {
+	const view = await routerView(ref, ctx);
+	if (typeof view === "string") return view;
+	const sessionRef = modelRef(ctx);
+	const own = sessionRef && providerOf(sessionRef) === providerOf(ref) && idOf(sessionRef) === idOf(ref) ? 1 : 0;
+	const children = running(view.key);
+	return { ...view, own, children, free: Math.max(0, view.total - view.busy - own - children) };
+}
+
+function describeDirect(view: Exclude<Awaited<ReturnType<typeof directView>>, string>): string {
+	return (
+		`${view.model}: ${view.total} slots, ${view.busy} busy now, ${view.own} kept for this session, ` +
+		`${view.children} used by subagents of this session, ${view.free} free`
+	);
+}
+
+/**
+ * The direct check. Returns null when every child has a proven free slot, and
+ * then each child carries the key of its router and model. Otherwise returns the
+ * text the model reads: it has to name a next action.
+ */
+async function directRefusal(children: Child[], ctx: ExtensionContext): Promise<string | null> {
+	const keys = new Map<Child, string>();
+	for (const ref of new Set(children.map((c) => c.ref))) {
+		const mine = children.filter((c) => c.ref === ref);
+		const view = await directView(ref, ctx);
+		if (typeof view !== "string" && mine.length <= view.free) {
+			for (const child of mine) keys.set(child, view.key);
+			continue;
+		}
+		const never = typeof view !== "string" && view.total - view.own < mine.length;
+		return [
+			`No free llama.cpp slot for ${mine.length} subagent(s) on ${ref}. Nothing started.`,
+			typeof view === "string" ? `A free slot cannot be confirmed: ${view}.` : `Status: ${describeDirect(view)}.`,
+			never
+				? "This model does not have that many slots, so the same call can never start."
+				: "The slots can become free later: slot_status shows the count.",
+			"Pick one of these. Do not repeat the same subagent call unchanged:",
+			"1. Do the work in this session instead. This model is already loaded and answering you.",
+			'2. Pass model "openai-codex/gpt-5.6-luna" (or any provider that is not llamacpp) to subagent: a cloud child uses no local slot.',
+			"3. Ask for fewer subagents at a time.",
+		].join("\n");
+	}
+	for (const [child, key] of keys) child.key = key;
+	return null;
 }
 
 async function api(
@@ -181,9 +362,6 @@ function forget(tokens: string[]): void {
 	for (let i = pregrants.length - 1; i >= 0; i--) {
 		if (tokens.includes(pregrants[i].token)) pregrants.splice(i, 1);
 	}
-	for (let i = asyncLeases.length - 1; i >= 0; i--) {
-		if (tokens.includes(asyncLeases[i])) asyncLeases.splice(i, 1);
-	}
 }
 
 async function release(tokens: string[]): Promise<void> {
@@ -192,9 +370,12 @@ async function release(tokens: string[]): Promise<void> {
 	await api("/v1/slots/release", { token: tokens }, 5_000);
 }
 
-/** Give up leases without handing the slots back: the arbiter expires them by TTL. */
-function abandon(tokens: string[]): void {
-	forget(tokens);
+/** The children of this call are done: give their slots back. */
+async function finish(call: Call): Promise<void> {
+	const tokens = call.children.flatMap((c) => (c.token ? [c.token] : []));
+	call.children = [];
+	await release(tokens);
+	refreshStatus();
 }
 
 async function readView(): Promise<any | null> {
@@ -249,29 +430,97 @@ function setStatus(text: string): void {
 	}
 }
 
-function notify(text: string): void {
-	try {
-		ui?.notify?.(text, "warning");
-	} catch {
-		/* no UI */
+/**
+ * One arbiter lease per child. Waits while slots are taken, up to ESCALATE_MS.
+ * `tokens`: every child has a lease. `refusal`: the wait ran out, nothing is held.
+ * "absent": the arbiter gave no usable answer, nothing is held, the direct check decides.
+ */
+async function leaseAll(
+	count: number,
+	kind: string,
+	ctx: ExtensionContext,
+): Promise<{ tokens: string[] } | { refusal: string } | "absent"> {
+	const signal: AbortSignal | undefined = (ctx as any)?.signal;
+	const started = Date.now();
+	const taken: string[] = [];
+	for (let i = 0; i < count; i++) {
+		const spare = pregrants.shift(); // a slot_wait grant pays for this child
+		if (spare) {
+			taken.push(spare.token);
+			continue;
+		}
+		const left = started + ESCALATE_MS - Date.now();
+		if (left <= 2_000) break;
+		const label = `subagent ${i + 1}/${count}`;
+		const res = await api("/v1/slots/wait", { ...ask(kind, label), deadline_ms: left }, left + 15_000, signal);
+		if (res?.status === 200 && res.json?.lease?.token) {
+			taken.push(remember({ token: res.json.lease.token, kind, label, since: Date.now() }).token);
+			continue;
+		}
+		if (res?.status === 408) break; // out of patience for the rest of this call
+		// Router down, Esc, no lease API (400/403/404), or no model loaded (503).
+		await release(taken);
+		return signal?.aborted ? { refusal: "Slot wait cancelled. No subagent started." } : "absent";
 	}
+	if (taken.length === count) return { tokens: taken };
+	// Not every child fit. Read the picture BEFORE giving our own leases back.
+	const json = await readView();
+	await release(taken);
+	if (signal?.aborted) return { refusal: "Slot wait cancelled. No subagent started." };
+	return { refusal: escalate(count - taken.length, Date.now() - started, json) };
 }
 
-function warnOnce(): void {
-	if (warned) return;
-	warned = true;
-	notify(
-		`llamacpp-slot-gate: no lease API at ${BASE}, so subagents are not capped. Fix: systemctl --user restart llama-autorouter.service`,
-	);
+/** Decide one `subagent` call: undefined lets it start, a block starts nothing. */
+async function decide(event: any, ctx: ExtensionContext) {
+	const input = event.input ?? {};
+	const children: Child[] = gatedChildren(input, ctx).map((ref) => ({ ref }));
+	if (!children.length) return undefined; // management call, or every child runs in the cloud
+	const block = (reason: string) => {
+		refreshStatus();
+		return { block: true, reason };
+	};
+
+	let direct = children.filter((c) => !isLocalRef(c.ref));
+	const leased = children.filter((c) => isLocalRef(c.ref));
+	if (leased.length) {
+		const answer = await leaseAll(leased.length, input.async === false ? "worker" : "worker-async", ctx);
+		if (answer === "absent") direct = children;
+		else if ("refusal" in answer) return block(answer.refusal);
+		else leased.forEach((child, i) => (child.token = answer.tokens[i]));
+	}
+	const refusal = direct.length ? await directRefusal(direct, ctx) : null;
+	if (refusal) {
+		await release(children.flatMap((c) => (c.token ? [c.token] : [])));
+		return block(refusal);
+	}
+	calls.set(event.toolCallId, { children });
+	refreshStatus();
+	return undefined;
+}
+
+function alive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error: any) {
+		return error?.code === "EPERM";
+	}
 }
 
 function refreshStatus(): void {
 	void (async () => {
 		const j = await readView();
-		if (!j || j.model === undefined) return;
-		const note = j.free > 0 ? "" : j.waiters > 0 ? ` (queue: ${j.waiters})` : " (full)";
-		const mine = held.size ? ` | this session ${held.size}` : "";
-		setStatus(`${j.free}/${j.total_slots} slots free${note}${mine}`);
+		if (j && j.model !== undefined) {
+			const note = j.free > 0 ? "" : j.waiters > 0 ? ` (queue: ${j.waiters})` : " (full)";
+			const mine = held.size ? ` | this session ${held.size}` : "";
+			setStatus(`${j.free}/${j.total_slots} slots free${note}${mine}`);
+			return;
+		}
+		// No arbiter: show the direct count for the model of this session.
+		const ref = modelRef(session);
+		if (!ref || !isGated(ref)) return;
+		const view = await directView(ref, session);
+		setStatus(typeof view === "string" ? "slots unknown: no subagent" : `${view.free}/${view.total} slots free for subagents`);
 	})().catch(() => {});
 }
 
@@ -281,10 +530,11 @@ export default function llamacppSlotGate(pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		ui = (ctx as any)?.ui ?? null;
 		hasUi = (ctx as any)?.hasUI !== false;
+		session = ctx;
 		forget([...held.keys()]);
 		pregrants.length = 0;
-		pendingByCall.clear();
-		asyncLeases.length = 0;
+		calls.clear();
+		runs.clear();
 		parentToken = null;
 		agentActive = false;
 		if (renewTimer) clearInterval(renewTimer);
@@ -301,15 +551,14 @@ export default function llamacppSlotGate(pi: ExtensionAPI) {
 	// This session's turn needs a slot too: every model call it makes takes one.
 	pi.on("agent_start", async (_event, ctx) => {
 		agentActive = true;
+		session = ctx;
 		if (!isLocalRef(modelRef(ctx)) || parentToken) return;
 		const res = await api("/v1/slots/claim", ask("session", "chat turn"), 8_000);
 		if (!res) return; // never block a human on a helper
 		if (res.status === 200 && res.json?.lease?.token) {
 			parentToken = remember({ token: res.json.lease.token, kind: "session", label: "chat turn", since: Date.now() }).token;
-		} else if (res.status !== 409 && res.status !== 503) {
-			// 409 = pool full, 503 = nothing loaded: run anyway, llama.cpp queues us.
-			warnOnce();
 		}
+		// 409 = pool full, 503 = nothing loaded, other = no lease API: run anyway, llama.cpp queues us.
 		refreshStatus();
 	});
 
@@ -319,11 +568,13 @@ export default function llamacppSlotGate(pi: ExtensionAPI) {
 		agentActive = false;
 		const mine = parentToken ? [parentToken] : [];
 		parentToken = null;
-		// Async children have no result boundary: stop renewing them and let the TTL
-		// expire them, instead of freeing a slot a child may still be using.
-		const orphaned = [...asyncLeases];
-		asyncLeases.length = 0;
-		abandon(orphaned);
+		// The leases of async children stay: their run outlives the turn. See `runs`.
+		// A call whose result never landed (the tool threw, Esc) is over now too.
+		for (const [id, call] of calls) {
+			calls.delete(id);
+			if (call.runId && !call.done) runs.set(call.runId, call);
+			else await finish(call);
+		}
 		if (mine.length) await release(mine);
 		refreshStatus();
 	});
@@ -337,73 +588,42 @@ export default function llamacppSlotGate(pi: ExtensionAPI) {
 		refreshStatus();
 	});
 
-	pi.on("tool_call", async (event: any, ctx: ExtensionContext) => {
+	// One call at a time: two `subagent` calls of one message must not both read the same free slot.
+	pi.on("tool_call", (event: any, ctx: ExtensionContext) => {
 		if (event.toolName !== "subagent") return undefined;
-		const input = event.input ?? {};
-		const children = localChildren(input, ctx);
-		if (!children.length) return undefined; // management call, or every child runs in the cloud
-
-		const isAsync = input.async === true;
-		const started = Date.now();
-		const taken: string[] = [];
-
-		for (let i = 0; i < children.length; i++) {
-			const spare = pregrants.shift(); // a slot_wait grant pays for this child
-			if (spare) {
-				taken.push(spare.token);
-				continue;
-			}
-			const left = started + ESCALATE_MS - Date.now();
-			if (left <= 2_000) break;
-			const res = await api(
-				"/v1/slots/wait",
-				{ ...ask(isAsync ? "worker-async" : "worker", `subagent ${i + 1}/${children.length}`), deadline_ms: left },
-				left + 15_000,
-				(ctx as any)?.signal,
-			);
-			if (!res) {
-				// Router down, or the user pressed Esc. Fail open: never lose work here.
-				await release(taken);
-				if (!(ctx as any)?.signal?.aborted) warnOnce();
-				return undefined;
-			}
-			if (res.status === 200 && res.json?.lease?.token) {
-				const lease = remember({ token: res.json.lease.token, kind: isAsync ? "worker-async" : "worker", label: `subagent ${i + 1}/${children.length}`, since: Date.now() });
-				taken.push(lease.token);
-				if (isAsync) asyncLeases.push(lease.token);
-				continue;
-			}
-			if (res.status === 408) break; // out of patience for the rest of this call
-			// No lease API (400/403/404) or router trouble: fail open.
-			await release(taken);
-			warnOnce();
-			return undefined;
-		}
-
-		if (taken.length === children.length) {
-			if (!isAsync) pendingByCall.set(event.toolCallId, taken);
-			refreshStatus();
-			return undefined;
-		}
-
-		// Not every child fit. Read the picture BEFORE giving our own leases back.
-		const json = await readView();
-		await release(taken);
-		refreshStatus();
-		if ((ctx as any)?.signal?.aborted) {
-			return { block: true, reason: "Slot wait cancelled. No subagent started." };
-		}
-		return { block: true, reason: escalate(children.length - taken.length, Date.now() - started, json) };
+		session = ctx;
+		const answer = gate.then(() => decide(event, ctx));
+		gate = answer.catch(() => {});
+		// A bug in the gate must not start a child: the rule is "no proof, no subagent".
+		return answer.catch((error) => ({ block: true, reason: `The slot gate failed (${error}). No subagent started. Do the work in this session.` }));
 	});
 
-	// A foreground child is done when its result lands.
+	// An async run started inside a call that is still open: the run owns the slots of that call.
+	pi.events.on("subagent:async-started", (data: any) => {
+		const call = [...calls.values()].find((c) => !c.runId);
+		if (!call || typeof data?.id !== "string") return;
+		call.runId = data.id;
+		call.pid = Number.isInteger(data.pid) ? data.pid : undefined;
+	});
+
+	pi.events.on("subagent:async-complete", (data: any) => {
+		const id = typeof data?.runId === "string" ? data.runId : data?.id;
+		const open = [...calls.values()].find((c) => c.runId === id);
+		if (open) open.done = true; // faster than its own launch result
+		const run = runs.get(id);
+		if (!run) return;
+		runs.delete(id);
+		void finish(run).catch(() => {});
+	});
+
+	// A call with no async run is done when its result lands. An async run goes on.
 	pi.on("tool_result", async (event: any) => {
 		if (event.toolName !== "subagent") return;
-		const tokens = pendingByCall.get(event.toolCallId);
-		if (!tokens) return;
-		pendingByCall.delete(event.toolCallId);
-		await release(tokens);
-		refreshStatus();
+		const call = calls.get(event.toolCallId);
+		if (!call) return;
+		calls.delete(event.toolCallId);
+		if (call.runId && !call.done) runs.set(call.runId, call);
+		else await finish(call);
 	});
 
 	pi.registerTool({
@@ -419,11 +639,17 @@ export default function llamacppSlotGate(pi: ExtensionAPI) {
 			"If slot_status reports 0 free, do not retry in a loop: call slot_wait to queue, do the work in this session, or send the child to a cloud model.",
 		],
 		parameters: Type.Object({}),
-		async execute(_toolCallId, _params, signal, _onUpdate, _ctx) {
+		async execute(_toolCallId, _params, signal, _onUpdate, ctx) {
 			const res = await api("/v1/slots", undefined, 5_000, signal);
 			if (!res?.json) {
-				warnOnce();
-				return { content: [{ type: "text", text: `No answer from the arbiter at ${BASE}.` }] };
+				const ref = modelRef(ctx);
+				const view = isGated(ref) ? await directView(ref, ctx) : "this session does not run on a llama.cpp model";
+				const text =
+					typeof view === "string"
+						? `A free slot cannot be confirmed: ${view}. Start no local subagent.`
+						: `${describeDirect(view)}.\nRead from the llama.cpp router (no arbiter at ${BASE}). A subagent on another llamacpp model is counted when it is called.`;
+				refreshStatus();
+				return { content: [{ type: "text", text }] };
 			}
 			const j = res.json;
 			const lines = [
@@ -460,8 +686,8 @@ export default function llamacppSlotGate(pi: ExtensionAPI) {
 			const started = Date.now();
 			const res = await api("/v1/slots/wait", { ...ask("worker-wait", "reserved for the next subagent"), deadline_ms: ms }, ms + 15_000, signal);
 			if (!res) {
-				warnOnce();
-				return { content: [{ type: "text", text: `No answer from the arbiter at ${BASE}; nothing to wait for.` }] };
+				const text = `No arbiter at ${BASE}, so there is no queue to wait in. slot_status shows the free slots. With 0 free, do the work in this session.`;
+				return { content: [{ type: "text", text }], isError: true };
 			}
 			if (res.status === 200 && res.json?.lease?.token) {
 				const lease = remember({ token: res.json.lease.token, kind: "worker-wait", label: "reserved for the next subagent", since: Date.now() });
@@ -500,6 +726,7 @@ export default function llamacppSlotGate(pi: ExtensionAPI) {
 
 /** Keep this session's leases alive; drop what nobody spent or no longer needs. */
 async function heartbeat(ctx: ExtensionContext): Promise<void> {
+	session = ctx;
 	for (let i = pregrants.length - 1; i >= 0; i--) {
 		if (Date.now() - pregrants[i].since > PREGRANT_STALE_MS) {
 			const [stale] = pregrants.splice(i, 1);
@@ -512,6 +739,12 @@ async function heartbeat(ctx: ExtensionContext): Promise<void> {
 		const t = parentToken;
 		parentToken = null;
 		await release([t]);
+	}
+	// The backstop for a lost `subagent:async-complete`: no runner process, no child.
+	for (const [id, run] of runs) {
+		if (run.pid === undefined || alive(run.pid)) continue;
+		runs.delete(id);
+		await finish(run);
 	}
 	const tokens = [...held.keys()];
 	if (!tokens.length) {
