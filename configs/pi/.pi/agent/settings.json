@@ -7,6 +7,9 @@
       },
       "llamacpp-auto/auto": {
         "reserveTokens": 32768
+      },
+      "llamacpp/DeepSeek-V4-Flash-chat-v2": {
+        "reserveTokens": 32768
       }
     }
   },
