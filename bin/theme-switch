@@ -21,7 +21,10 @@ get_theme_mode() {
     local red=$((16#${background:0:2}))
     local green=$((16#${background:2:2}))
     local blue=$((16#${background:4:2}))
-    [ $((299 * red + 587 * green + 114 * blue)) -ge 128000 ] && echo "light" || echo "dark"
+    # Perceived brightness: ITU BT.601 weights, scaled by 1000. The maximum is
+    # 255000. A background at 128000 or more (the upper half) is a light theme.
+    local brightness=$((299 * red + 587 * green + 114 * blue))
+    [ "$brightness" -ge 128000 ] && echo "light" || echo "dark"
   else
     echo "dark"
   fi
@@ -58,6 +61,37 @@ update_nvim_theme() {
   fi
 }
 
+update_nvim_colors() {
+  [ -f "$CURRENT_THEME_PATH/colors.lua" ] || return 0
+  mkdir -p "$HOME/.config/nvim/colors"
+  cp -f "$CURRENT_THEME_PATH/colors.lua" "$HOME/.config/nvim/colors/${THEME}.lua"
+}
+
+update_btop_theme() {
+  command -v btop &>/dev/null && [ -f "$CURRENT_THEME_PATH/btop.theme" ] || return 0
+  mkdir -p "$HOME/.config/btop/themes"
+  cp -f "$CURRENT_THEME_PATH/btop.theme" "$HOME/.config/btop/themes/current.theme" 2>/dev/null || true
+}
+
+# settings.json is Stow-linked into the dotfiles (configs/claude), so write over
+# it rather than replacing it: mv or sed -i would swap the link for a plain file
+# and silently un-stow it.
+update_claude_theme() {
+  local mode="$1"
+  local settings="$HOME/.claude/settings.json"
+  [ -f "$settings" ] || return 0
+
+  if command -v jq &>/dev/null; then
+    jq --arg theme "$mode" '. + {theme: $theme}' "$settings" >"$settings.tmp"
+  elif grep -q '"theme"' "$settings"; then
+    sed "s/\"theme\": \".*\"/\"theme\": \"$mode\"/g" "$settings" >"$settings.tmp"
+  else
+    sed "s/}$/,\n  \"theme\": \"$mode\"\n}/g" "$settings" >"$settings.tmp"
+  fi
+  cat "$settings.tmp" >"$settings"
+  rm -f "$settings.tmp"
+}
+
 # Select theme
 if [ -n "$1" ]; then
   THEME="$1"
@@ -91,39 +125,12 @@ THEME_MODE=$(get_theme_mode)
 # Update Neovim (unless skipped)
 if [ "$SKIP_NVIM" != "true" ]; then
   update_nvim_theme
-
-  # Copy custom neovim colorscheme if exists
-  if [ -f "$CURRENT_THEME_PATH/colors.lua" ]; then
-    mkdir -p "$HOME/.config/nvim/colors"
-    cp -f "$CURRENT_THEME_PATH/colors.lua" "$HOME/.config/nvim/colors/${THEME}.lua"
-  fi
+  update_nvim_colors
 fi
 
-# Update terminal and multiplexer themes
 update_alacritty_theme
 update_herdr_theme
-
-# Update btop
-if command -v btop &>/dev/null && [ -f "$CURRENT_THEME_PATH/btop.theme" ]; then
-  mkdir -p "$HOME/.config/btop/themes"
-  cp -f "$CURRENT_THEME_PATH/btop.theme" "$HOME/.config/btop/themes/current.theme" 2>/dev/null || true
-fi
-
-# Update Claude. settings.json is Stow-linked into the dotfiles (configs/claude),
-# so write over it rather than replacing it: mv or sed -i would swap the link
-# for a plain file and silently un-stow it.
-CLAUDE_SETTINGS="$HOME/.claude/settings.json"
-if [ -f "$CLAUDE_SETTINGS" ]; then
-  CLAUDE_THEME="$THEME_MODE"
-  if command -v jq &>/dev/null; then
-    jq --arg theme "$CLAUDE_THEME" '. + {theme: $theme}' "$CLAUDE_SETTINGS" >"$CLAUDE_SETTINGS.tmp"
-  elif grep -q '"theme"' "$CLAUDE_SETTINGS"; then
-    sed "s/\"theme\": \".*\"/\"theme\": \"$CLAUDE_THEME\"/g" "$CLAUDE_SETTINGS" >"$CLAUDE_SETTINGS.tmp"
-  else
-    sed "s/}$/,\n  \"theme\": \"$CLAUDE_THEME\"\n}/g" "$CLAUDE_SETTINGS" >"$CLAUDE_SETTINGS.tmp"
-  fi
-  cat "$CLAUDE_SETTINGS.tmp" >"$CLAUDE_SETTINGS"
-  rm -f "$CLAUDE_SETTINGS.tmp"
-fi
+update_btop_theme
+update_claude_theme "$THEME_MODE"
 
 echo "✓ Theme '$THEME' applied successfully!"
