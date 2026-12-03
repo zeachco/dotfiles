@@ -83,7 +83,7 @@
           "id": "DeepSeek-V4-Flash-chat-v2",
           "name": "DeepSeek-V4-Flash-chat-v2",
           "contextWindow": 32768,
-          "maxTokens": 16384,
+          "maxTokens": 32768,
           "input": [
             "text"
           ],
@@ -271,7 +271,7 @@
           "id": "DeepSeek-V4-Flash-chat-v2",
           "name": "DeepSeek-V4-Flash-chat-v2",
           "contextWindow": 32768,
-          "maxTokens": 16384,
+          "maxTokens": 32768,
           "input": [
             "text"
           ],

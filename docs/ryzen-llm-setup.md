@@ -1035,7 +1035,7 @@ one entry per router model. Reference them elsewhere as `provider/model`:
         },
         "DeepSeek-V4-Flash-chat-v2": {
           "name": "DeepSeek V4 Flash",
-          "limit": { "context": 32768, "output": 16384 },
+          "limit": { "context": 32768, "output": 8192 },
           "tool_call": true,
           "reasoning": true
         }
