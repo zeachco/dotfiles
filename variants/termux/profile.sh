@@ -7,7 +7,7 @@ DOT_DIR="$HOME/dotfiles"
 # dotfiles_setup: re-run the stacks wizard (bin/dotfiles-stack) and apply the answer,
 # without pulling. dotfiles_update --setup does the same inside a full update.
 dotfiles_setup() {
-    ( cd "$DOT_DIR" && bin/dotfiles-stack setup ) || return 1
+    mv "$DOT_DIR/profile.toml" "$DOT_DIR/profile.toml.bak"
     $SHELL "$DOT_DIR/setup.sh"
 }
 dotfiles_update() {

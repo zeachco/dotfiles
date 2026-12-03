@@ -11,7 +11,7 @@ DOT_DIR="$HOME/dotfiles"
 # without pulling. dotfiles_update --setup does the same inside a full update, right
 # before setup.sh runs, so newly enabled stacks install in the same pass.
 dotfiles_setup() {
-  ( cd "$DOT_DIR" && bin/dotfiles-stack setup ) || return 1
+  mv "$DOT_DIR/profile.toml" "$DOT_DIR/profile.toml.bak"
   $SHELL "$DOT_DIR/setup.sh"
 }
 dotfiles_update() {

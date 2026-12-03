@@ -277,15 +277,10 @@ function stack_install() {
 
 # Ask which stacks this box wants, but only while the answer does not exist:
 # profile.toml is the state, and once written it is never re-asked on its own
-# (re-ask on purpose with `dotfiles_setup` / `dotfiles_update --setup`). Skips
-# quietly when fzf or a terminal is missing -- a later run, or a hand-written
-# file, settles it.
+# (re-ask on purpose with `dotfiles_setup` / `dotfiles_update --setup`).
+# Always opens the wizard when the file is missing -- no silent skip.
 function stack_ask_if_missing() {
   [[ -f "$PROFILE_TOML" ]] && return 0
-  if ! command -v fzf >/dev/null 2>&1 || [[ ! -t 0 || ! -t 1 ]]; then
-    echo -e "${INFO}stacks${NORM} no profile.toml yet; pick later with 'dotfiles_setup' (or hand-write it; the defaults stand meanwhile)"
-    return 0
-  fi
   echo -e "${INFO}stacks${NORM} which of these does this box want? (the picker follows: tab marks, enter writes profile.toml, esc keeps the defaults)"
   bash "$DOT_DIR/bin/dotfiles-stack" setup
 }
