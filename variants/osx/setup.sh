@@ -20,9 +20,6 @@ fi
 
 if needs devbox; then
   curl -fsSL https://get.jetify.com/devbox | bash
-  # brew trust --formula pilat/devbox/devbox
-  # brew tap pilat/devbox
-  # brew install devbox
 fi
 
 # JetBrains Mono Nerd Font (alacritty terminal font)
