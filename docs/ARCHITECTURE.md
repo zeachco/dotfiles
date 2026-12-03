@@ -207,6 +207,13 @@ state) and patches the per-app settings. `ensure_current_theme` (utils.sh) seeds
 `theme-light`/`theme-dark` files from the active theme on every stow, so the nvim colorscheme
 follows the theme without manual steps.
 
+On macOS the theme follows the system appearance. The launchd agent `com.zeachco.theme-auto`
+watches `~/Library/Preferences/.GlobalPreferences.plist` and runs `bin/theme-auto`. If macOS
+changed to dark, the script calls `theme-switch dracula`. If macOS changed to light, it calls
+`theme-switch catppuccin-latte`. The script saves the last mode in
+`~/.local/state/dotfiles/theme-auto-mode` and does nothing when the mode is the same, so a
+manual `theme <name>` stays active until macOS changes mode again.
+
 ## The llama.cpp subsystem (`llamacpp/`)
 
 Local model serving for exactly two machines — an Apple Silicon Mac (Metal) and the Strix Halo

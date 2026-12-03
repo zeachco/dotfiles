@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  TEMPLATE. `bin/theme-auto install` renders it to ~/Library/LaunchAgents.
+  launchd does not expand variables, so the installer replaces:
+
+    @HOME@     $HOME
+    @DOT_DIR@  $DOT_DIR
+
+  The agent runs bin/theme-auto when macOS changes between light and dark.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.zeachco.theme-auto</string>
+
+  <!-- /bin/bash is explicit: launchd does not search PATH for argv[0]. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>@DOT_DIR@/bin/theme-auto</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>DOTFILES_PATH</key>
+    <string>@DOT_DIR@</string>
+  </dict>
+
+  <!-- macOS writes AppleInterfaceStyle to this file. Other settings change the
+       file too, so bin/theme-auto compares the mode with its saved mode. -->
+  <key>WatchPaths</key>
+  <array>
+    <string>@HOME@/Library/Preferences/.GlobalPreferences.plist</string>
+  </array>
+
+  <!-- Also run at login: the mode can change while the user is logged out. -->
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>LimitLoadToSessionType</key>
+  <array>
+    <string>Aqua</string>
+  </array>
+
+  <!-- The default is 10 seconds. A short value lets a fast second toggle apply. -->
+  <key>ThrottleInterval</key>
+  <integer>1</integer>
+
+  <key>StandardOutPath</key>
+  <string>@HOME@/Library/Logs/theme-auto.log</string>
+  <key>StandardErrorPath</key>
+  <string>@HOME@/Library/Logs/theme-auto.log</string>
+</dict>
+</plist>

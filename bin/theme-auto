@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+
+# theme-auto: make the dotfiles theme follow the macOS appearance.
+#
+#   macOS dark  -> theme dracula
+#   macOS light -> theme catppuccin-latte
+#
+# The launchd agent com.zeachco.theme-auto runs this script. launchd starts it
+# at login and each time ~/Library/Preferences/.GlobalPreferences.plist changes.
+# That file holds AppleInterfaceStyle, but it also holds many other settings.
+# So this script keeps the last macOS mode in a state file, and it calls
+# bin/theme-switch only when the mode is different from the saved mode.
+#
+# Result: a manual `theme <name>` stays active until macOS changes its
+# appearance again. The first run only saves the mode. It does not change the
+# theme.
+#
+#   theme-auto          apply the theme if the macOS mode changed
+#   theme-auto install  render and load the launchd agent (variants/osx/setup.sh)
+#
+# Log: ~/Library/Logs/theme-auto.log
+# Must run with bash 3.2 (the macOS system bash).
+
+set -e
+
+DOTFILES_PATH="${DOTFILES_PATH:-$HOME/dotfiles}"
+DARK_THEME="dracula"
+LIGHT_THEME="catppuccin-latte"
+STATE_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/theme-auto-mode"
+LABEL="com.zeachco.theme-auto"
+
+install_agent() {
+  local template="$DOTFILES_PATH/variants/osx/$LABEL.plist"
+  local agent_dir="$HOME/Library/LaunchAgents"
+  local installed="$agent_dir/$LABEL.plist"
+  local domain="gui/$(id -u)"
+  local rendered
+  rendered="$(mktemp)"
+
+  # launchd does not expand variables, so write the absolute paths now.
+  sed -e "s|@HOME@|$HOME|g" -e "s|@DOT_DIR@|$DOTFILES_PATH|g" "$template" >"$rendered"
+  if ! plutil -lint "$rendered" >/dev/null; then
+    echo "theme-auto: the rendered plist is not valid" >&2
+    rm -f "$rendered"
+    return 1
+  fi
+
+  if cmp -s "$rendered" "$installed" && launchctl print "$domain/$LABEL" >/dev/null 2>&1; then
+    rm -f "$rendered"
+    echo "theme-auto: the launchd agent is already installed"
+    return 0
+  fi
+
+  mkdir -p "$agent_dir"
+  launchctl bootout "$domain/$LABEL" 2>/dev/null || true
+  mv -f "$rendered" "$installed"
+  launchctl bootstrap "$domain" "$installed"
+  echo "theme-auto: installed the launchd agent $LABEL"
+}
+
+if [ "$1" = "install" ]; then
+  install_agent
+  exit
+fi
+
+# launchd gives agents PATH=/usr/bin:/bin:/usr/sbin:/sbin. theme-switch needs
+# herdr (~/.local/bin) and btop (Homebrew) to update those apps.
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+# AppleInterfaceStyle is "Dark" in dark mode. The key does not exist in light mode.
+if [ "$(defaults read -g AppleInterfaceStyle 2>/dev/null)" = "Dark" ]; then
+  mode="dark"
+  theme="$DARK_THEME"
+else
+  mode="light"
+  theme="$LIGHT_THEME"
+fi
+
+last_mode=""
+[ -f "$STATE_FILE" ] && last_mode="$(cat "$STATE_FILE")"
+[ "$mode" = "$last_mode" ] && exit 0
+
+if [ -n "$last_mode" ]; then
+  echo "$(date '+%Y-%m-%d %H:%M:%S') macOS changed to $mode"
+  "$DOTFILES_PATH/bin/theme-switch" "$theme"
+fi
+
+# Save the mode only after theme-switch succeeds, so a failure is tried again.
+mkdir -p "$(dirname "$STATE_FILE")"
+printf '%s\n' "$mode" >"$STATE_FILE"

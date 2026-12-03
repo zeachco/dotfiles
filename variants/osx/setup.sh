@@ -80,6 +80,10 @@ if command -v herdr &>/dev/null; then
   "$DOT_DIR/bin/herdr-config" sync-theme
 fi
 
+# Follow the macOS appearance: dark -> dracula, light -> catppuccin-latte.
+# A launchd agent runs bin/theme-auto when macOS changes mode.
+"$DOT_DIR/bin/theme-auto" install || echo "theme-auto: install failed, continuing"
+
 # pi opens on the Strix Halo box here: this Mac's own router (llamacpp -> 127.0.0.1:7070)
 # does not serve Qwen3.8-Flash-Next, while oli-llms.local does, registered as the
 # `llamacpp-remote` provider. Both keys are git-stripped (filter.pi-settings), so the Mac
