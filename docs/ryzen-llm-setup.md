@@ -234,8 +234,12 @@ holds two such states), which at 166–213 tok/s is 8–10 min of silence. Three
   `high` into `xhigh` and accepts only xhigh / medium / low.
 - pi-task's stream watchdog, which aborted every silent turn at exactly 10 min (the "[SYSTEM] The
   model stream produced no events for 10 minutes" messages), is at 20 min via `streamInactivityMs`
-  in `~/.config/pi-task/config.json` -- machine-local, and its sanitizer accepts only 5/10/20/30 min
-  or 0, anything else silently falls back to 10.
+  in `~/.config/pi-task/config.json`. Its sanitizer accepts only 5/10/20/30 min or 0, anything else
+  silently falls back to 10. Since 2026-12-02 the file is tracked: `configs/pi/.config/pi-task/config.json`,
+  linked by `stow_link pi`, so each box gets 20 min. `stow_link` deletes a local file that is in the
+  way: move any other local key into the tracked file first. The Mac needs it more than this box: its
+  Qwen3.8-27B reads a prompt at about 80 tok/s, so a full re-read of 63k tokens is 13.5 min of silence,
+  and with the 10 min default each retry started from zero and was aborted again.
 
 None of it reaches a running pi; restart the session. The only server-side failure in the same
 four days was one unified-KV-pool overflow (2026-10-15 00:58, "Context size has been exceeded",
