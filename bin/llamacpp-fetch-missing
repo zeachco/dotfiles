@@ -90,29 +90,34 @@ plan_groups() {
   awk -F '\t' -v served="$served" -v home="$HOME" \
       -v gtt_total="$GTT_TOTAL" -v gtt_free="$GTT_FREE" \
       -v yellow="$YELLOW" -v red="$RED" -v green="$GREEN" -v reset="$RESET" "$PLAN_KEY_AWK"'
+    function vram_tag(needed_gib) {
+      if (needed_gib > gtt_total / GIB) return red "!OUT-OF-MEM!" reset
+      if (needed_gib > gtt_free / GIB) return yellow "?tight?" reset
+      return green "ok" reset
+    }
+    BEGIN { GIB = 1024 * 1024 * 1024; OVERHEAD_GIB = 1.0 }
     { k = key($3, $2); size[k] += $4; files[k]++
       if (!(k in where)) { where[k] = $3; sub("^" home "/", "~/", where[k]); order[++n] = k } }
     END {
       for (i = 1; i <= n; i++) {
         k = order[i]
-        size_gib = size[k] / 1073741824
-        vram_needed = size_gib + 1.0
-        if (gtt_total > 0 && gtt_free > 0) {
-          free_gib = gtt_free / 1073741824
-          total_gib = gtt_total / 1073741824
-          if (vram_needed > total_gib)
-            tag = red "!OUT-OF-MEM!" reset
-          else if (vram_needed > free_gib)
-            tag = yellow "?tight?" reset
-          else
-            tag = green "ok" reset
-          vram_col = sprintf("%s %5.1f GiB", tag, vram_needed)
-        } else {
+        size_gib = size[k] / GIB
+        vram_needed = size_gib + OVERHEAD_GIB
+        if (gtt_total > 0 && gtt_free > 0)
+          vram_col = sprintf("%s %5.1f GiB", vram_tag(vram_needed), vram_needed)
+        else
           vram_col = sprintf("  %5.1f GiB", vram_needed)
-        }
         printf "%s\t%7.1f GiB\t%s\t%d file(s)\t%s\n", k, size_gib, vram_col, files[k], where[k]
       }
     }' "$plan"
+}
+
+# Stop without a download. With --ask, exit 10 tells herdr_fan_out (utils.sh)
+# that nothing was picked, so it opens no download workspace.
+nothing_fetched() {
+  echo "$1"
+  [ "$ask_only" = 1 ] && exit 10
+  exit 0
 }
 
 if [ -n "${LOS_FETCH_SELECT:-}" ]; then
@@ -130,25 +135,15 @@ elif [ -t 0 ] && [ -t 1 ] && command -v fzf >/dev/null 2>&1; then
       --preview-window='right:45%:wrap' --ansi \
       | cut -f1)" || picked=""
   picked="$(printf '%s\n' "$picked" | grep -vx '(skip)' || true)"
-  if [ -z "$picked" ]; then
-    echo "Nothing picked. Nothing fetched."
-    [ "$ask_only" = 1 ] && exit 10
-    exit 0
-  fi
+  [ -n "$picked" ] || nothing_fetched "Nothing picked. Nothing fetched."
   awk -F '\t' -v served="$served" -v home="$HOME" -v picked="$picked" "$PLAN_KEY_AWK"'
     BEGIN { n = split(picked, p, "\n"); for (i = 1; i <= n; i++) want[p[i]] = 1 }
     key($3, $2) in want { printf "%s\t%s\n", $1, $2 }' "$plan" >"$select_file"
 else
-  echo "No terminal/fzf for model selection; nothing fetched. Run this command in a terminal."
-  [ "$ask_only" = 1 ] && exit 10
-  exit 0
+  nothing_fetched "No terminal/fzf for model selection; nothing fetched. Run this command in a terminal."
 fi
 
-if [ ! -s "$select_file" ]; then
-  echo "No models selected; nothing fetched."
-  [ "$ask_only" = 1 ] && exit 10
-  exit 0
-fi
+[ -s "$select_file" ] || nothing_fetched "No models selected; nothing fetched."
 
 if [ "$ask_only" = 1 ]; then
   [ -n "$select_out" ] || { echo "--ask requires --select-out <file>. Nothing fetched."; exit 2; }
