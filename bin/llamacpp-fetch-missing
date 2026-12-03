@@ -50,8 +50,35 @@ if [ ! -s "$plan" ]; then
   exit 0
 fi
 
+# Read GPU memory stats for VRAM-aware model selection.
+# GTT = GPU addressable memory (total and used in bytes).
+# Free GTT = total - used. A model needs its file size + 1 GiB overhead.
+read_gtt_stats() {
+  local card total used
+  card=$(ls /sys/class/drm/card*/device/mem_info_gtt_total 2>/dev/null | head -1)
+  if [ -n "$card" ]; then
+    total=$(cat "${card%/*}/mem_info_gtt_total" 2>/dev/null || echo 0)
+    used=$(cat "${card%/*}/mem_info_gtt_used" 2>/dev/null || echo 0)
+    GTT_TOTAL=$total
+    GTT_FREE=$(( total - used ))
+  else
+    GTT_TOTAL=0
+    GTT_FREE=0
+  fi
+}
+read_gtt_stats
+
+# Color helpers for fzf: ANSI escape codes.
+# Green: fits free GTT. Yellow: fits total but not free. Red: exceeds total.
+YELLOW=$'\x1b[33m'
+RED=$'\x1b[31m'
+GREEN=$'\x1b[32m'
+RESET=$'\x1b[0m'
+
 # Group files as the llama.cpp router does: one row for each model directory or
-# top-level GGUF. The fourth field is used by fzf's file preview.
+# top-level GGUF. The fifth field is used by fzf's file preview.
+# Output: model\tsize\tvram_req_status\tfiles\tpath
+# vram_req_status is the VRAM requirement (size + 1 GiB) with a color tag.
 PLAN_KEY_AWK='
     function key(dest, file,   n, parts, base, d) {
       n = split(file, parts, "/"); base = parts[n]; sub(/\.gguf$/, "", base)
@@ -60,11 +87,32 @@ PLAN_KEY_AWK='
       return d
     }'
 plan_groups() {
-  awk -F '\t' -v served="$served" -v home="$HOME" "$PLAN_KEY_AWK"'
+  awk -F '\t' -v served="$served" -v home="$HOME" \
+      -v gtt_total="$GTT_TOTAL" -v gtt_free="$GTT_FREE" \
+      -v yellow="$YELLOW" -v red="$RED" -v green="$GREEN" -v reset="$RESET" "$PLAN_KEY_AWK"'
     { k = key($3, $2); size[k] += $4; files[k]++
       if (!(k in where)) { where[k] = $3; sub("^" home "/", "~/", where[k]); order[++n] = k } }
-    END { for (i = 1; i <= n; i++) { k = order[i]
-            printf "%s\t%7.1f GiB\t%d file(s)\t%s\n", k, size[k] / 1073741824, files[k], where[k] } }' "$plan"
+    END {
+      for (i = 1; i <= n; i++) {
+        k = order[i]
+        size_gib = size[k] / 1073741824
+        vram_needed = size_gib + 1.0
+        if (gtt_total > 0 && gtt_free > 0) {
+          free_gib = gtt_free / 1073741824
+          total_gib = gtt_total / 1073741824
+          if (vram_needed > total_gib)
+            tag = red "!OUT-OF-MEM!" reset
+          else if (vram_needed > free_gib)
+            tag = yellow "?tight?" reset
+          else
+            tag = green "ok" reset
+          vram_col = sprintf("%s %5.1f GiB", tag, vram_needed)
+        } else {
+          vram_col = sprintf("  %5.1f GiB", vram_needed)
+        }
+        printf "%s\t%7.1f GiB\t%s\t%d file(s)\t%s\n", k, size_gib, vram_col, files[k], where[k]
+      }
+    }' "$plan"
 }
 
 if [ -n "${LOS_FETCH_SELECT:-}" ]; then
@@ -73,11 +121,14 @@ if [ -n "${LOS_FETCH_SELECT:-}" ]; then
 elif [ -t 0 ] && [ -t 1 ] && command -v fzf >/dev/null 2>&1; then
   echo
   echo "Choose any missing models to download (tab marks several; esc downloads nothing)."
-  picked="$( { echo '(skip)\tselect nothing\t'; plan_groups; } | fzf --multi --delimiter='\t' --with-nth=1,2,3 \
+  # fzf --with-nth=1,2,3 displays model, size, vram_req (colored).
+  # Field 5 (path) is used in preview; field 4 (file count) is hidden.
+  picked="$( { echo '(skip)\tselect nothing\t\t'; plan_groups; } | fzf --multi --delimiter=$'\t' --with-nth=1,2,3 \
       --height=100% --reverse --prompt='models > ' \
-      --header=$'model\tsize\tfiles   (heavy models included)' \
-      --preview='printf "%s\n\nfiles:\n" {4}; awk -F"\t" -v k={1} '\''{ n=split($2,p,"/"); printf "  %s\n", p[n] }'\'' '"$plan"' | sort -u' \
-      --preview-window='right:45%:wrap' | cut -f1)" || picked=""
+      --header=$'model\tsize\tvram_req      (green=ok, yellow=tight, red=out-of-mem)' \
+      --preview='printf "%s\n\nfiles:\n" {5}; awk -F"\t" -v k={1} '\''{ n=split($2,p,"/"); printf "  %s\n", p[n] }'\'' '"$plan"' | sort -u' \
+      --preview-window='right:45%:wrap' --ansi \
+      | cut -f1)" || picked=""
   picked="$(printf '%s\n' "$picked" | grep -vx '(skip)' || true)"
   if [ -z "$picked" ]; then
     echo "Nothing picked. Nothing fetched."

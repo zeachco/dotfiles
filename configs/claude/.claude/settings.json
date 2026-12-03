@@ -5,6 +5,11 @@
     ],
     "defaultMode": "auto"
   },
+  "skillOverrides": {
+    "llamacpp-sync": "off",
+    "vision-relay": "off",
+    "zeachco-pr-documentation": "off"
+  },
   "worktree": {
     "baseRef": "fresh"
   },
@@ -27,9 +32,5 @@
   },
   "editorMode": "vim",
   "verbose": true,
-  "skillOverrides": {
-    "llamacpp-sync": "off",
-    "vision-relay": "off",
-    "zeachco-pr-documentation": "off"
-  }
+  "skipWorkflowUsageWarning": true
 }
