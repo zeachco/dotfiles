@@ -5,7 +5,7 @@
   launchd does not expand variables, so the installer replaces:
 
     @HOME@     $HOME
-    @DOT_DIR@  $DOT_DIR
+    @DOT_DIR@  $DOTFILES_PATH
 
   The agent runs bin/theme-auto when macOS changes between light and dark.
 -->
