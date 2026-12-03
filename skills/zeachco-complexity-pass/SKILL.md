@@ -94,7 +94,9 @@ Rules for the whole phase:
   sessions decide; nothing is deleted on a guess.
 
 The four collections, in this order. Any harness's agent tool will do (pi `subagent`
-with `scout`; Claude Code `Agent`; Codex task tool; opencode agent):
+with `scout`; Claude Code `Agent`; Codex task tool; opencode agent). In Claude Code,
+pass `model: "sonnet"` to `Agent` for these collections. They read and take notes, so
+they do not need the session model. The collections:
 
 **A. Inventory + hotspots** → `01-inventory.md`
 

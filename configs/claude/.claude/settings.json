@@ -26,5 +26,10 @@
     }
   },
   "editorMode": "vim",
-  "verbose": true
+  "verbose": true,
+  "skillOverrides": {
+    "llamacpp-sync": "off",
+    "vision-relay": "off",
+    "zeachco-pr-documentation": "off"
+  }
 }
