@@ -64,3 +64,8 @@ previous_workspace = "alt+up"
 next_workspace = "alt+down"
 new_workspace = ["prefix+shift+n", "prefix+shift+c"]
 close_workspace = ["prefix+shift+d", "prefix+shift+k"]
+
+# The session navigator (Herdr's Goto picker, press `/` in it to search) moves
+# to prefix+space. Its default prefix+g belongs to the los-status popup, which
+# `herdr-config ensure-los-status` adds as a [[keys.command]].
+goto = "prefix+space"
