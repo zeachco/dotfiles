@@ -34,3 +34,10 @@ configs/opencode/.config/opencode/opencode.json
 # regenerates it wholesale), bin/herdr-config patches theme.name and appends the [keys]
 # table. Seeded from configs/herdr/config.seed.toml by setup, only when absent.
 configs/herdr/.config/herdr/config.toml
+
+# Omarchy-only pi extension: a symlink to /usr/share/omarchy/default/agents/pi that
+# Omarchy creates. The target exists only on Omarchy machines, so the link is broken elsewhere.
+configs/pi/.pi/agent/extensions/omarchy
+
+# Backups that Omarchy migrations write next to the config files they rewrite
+*.bak.[0-9]*
