@@ -867,15 +867,25 @@ los() {
   fi
 
   local dir; dir=$(mktemp -d "${TMPDIR:-/tmp}/los-menu.XXXXXX") || return 1
-  local reporter= fzf_listen=()
+  local fzf_listen=()
   [[ -n "${ZSH_VERSION:-}" ]] && setopt localoptions nomonitor nonotify  # no "[1] pid" / "done" for the reporter
   if [[ -n "${HERDR_PANE_ID:-}" && -x "$LOS_STATUS_BIN" ]]; then
-    local port; port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
-    fzf_listen=(--listen "$port")
-    LOS_FZF_PORT="$port" python3 "$LOS_STATUS_BIN" --report >/dev/null 2>&1 &
-    reporter=$!
+    # Start the reporter on the FIRST menu open; keep it alive after the menu exits
+    # so the sidebar "resources" agent entry and tab label stay live as long as the
+    # shell lives (the herdr los tab uses an interactive shell).
+    if [[ -z "$_los_reporter_pid" ]] || ! kill -0 "$_los_reporter_pid" 2>/dev/null; then
+      local port; port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+      fzf_listen=(--listen "$port")
+      LOS_FZF_PORT="$port" python3 "$LOS_STATUS_BIN" --report >/dev/null 2>&1 &
+      _los_reporter_pid=$!
+    else
+      # Reporter still alive; it updates sidebar and tab label. The old fzf listen
+      # port is gone (the previous menu closed), so open a new one for header updates.
+      local port; port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+      fzf_listen=(--listen "$port")
+    fi
   fi
-  trap 'rm -rf "$dir"; [[ -n "$reporter" ]] && kill "$reporter" 2>/dev/null' RETURN 2>/dev/null
+  trap 'rm -rf "$dir"' RETURN 2>/dev/null
 
   while :; do
     # find, not a glob: zsh aborts the whole command with "no matches found" when a
