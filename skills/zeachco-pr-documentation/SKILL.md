@@ -109,7 +109,11 @@ The description stays the source of truth for intent, scope, evidence, and rollo
 Every *comment* is delivered as an inline PR review comment anchored to the line it
 documents, so the reader meets the explanation at the code:
 
-- Prefix every comment body with `self-review: `.
+- Follow the comment rules: load the skill `zeachco-github-comments` (or read
+  `../zeachco-github-comments/SKILL.md`, next to this skill's directory). It holds the
+  label, the voice, the Agent context block, the Review run block and the `gh`
+  commands. This runbook does not repeat it.
+- The kind is `self-review`: each comment body starts with `🤖 self-review: `.
 - Anchor each block to the line or file it explains: design/tradeoffs on the
   implementation, evidence on the tests, an accepted limitation on the code that
   accepts it. Use the PR head commit and RIGHT-side line numbers.
@@ -117,8 +121,9 @@ documents, so the reader meets the explanation at the code:
   description, not duplicated inline.
 - Context, release safety, and links have no natural line: keep those in the
   description or the review body, not as floating comments.
-- Same GitHub mechanics as the code review runbook: one review submission with a
-  `comments[]` array, `event: "COMMENT"`, anchors verified with GraphQL.
+- Post all the comments in one review submission (comment rules §6). The review body
+  says in one or two sentences what the inline comments document, and ends with the
+  Review run block that names the model (comment rules §5).
 
 ## Keep it current
 

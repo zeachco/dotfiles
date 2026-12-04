@@ -10,9 +10,19 @@ description: >
 A reply should move the review forward. It should make the code, tradeoff, or next
 step clearer—not merely acknowledge that a comment was seen.
 
-Prefix every comment you create here with `🤖 self-review: ` and post it inline, in the
-thread it answers, so the conversation stays with the code. A top-level comment is
-for a thread-wide verdict, not for answering one line.
+**Comment rules.** Before you write a reply, load the skill `zeachco-github-comments`
+(or read `../zeachco-github-comments/SKILL.md`, next to this skill's directory). It
+holds the label, the voice, the confidence rules, the Agent context block, the way to
+name the model, and the `gh` commands. This runbook does not repeat it. Only these
+points are specific to a reply:
+
+- The kind is `self-review`: each reply starts with `🤖 self-review: `.
+- Post the reply in the thread it answers, so the conversation stays with the code. A
+  top-level comment is for a thread-wide verdict, not for answering one line.
+- Replies have no review body. So each reply names the model in the `Run` bullet of
+  its Agent context block (comment rules §5).
+- Put the evidence of step 5 below in the Agent context block. Keep in the reply only
+  the one fact that proves the decision.
 
 ## Reply sequence
 

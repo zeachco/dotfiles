@@ -14,6 +14,12 @@ description: >
 Review for the code that should exist, not only whether the diff works: easy to
 understand, hard to misuse, fast enough in real conditions, resilient, cheap to change.
 
+**Comment rules.** Before you write a finding, load the skill `zeachco-github-comments`
+(or read `../zeachco-github-comments/SKILL.md`, next to this skill's directory). It
+holds the `🤖` label and its kinds, the voice, the confidence rules, the Agent context
+block, the Review run block and the `gh` commands. This runbook calls it "the comment
+rules" and does not repeat it.
+
 ## 0. Invocation
 
 Arguments: zero or more PR numbers, and an optional `--dry-run`.
@@ -21,10 +27,10 @@ Arguments: zero or more PR numbers, and an optional `--dry-run`.
 - No number: the PR of the current branch (`gh pr view --json number`).
 - Several numbers: review each one in turn, same rules, one report per PR.
 - `--dry-run`: post nothing on GitHub. Print to the terminal what would have been
-  posted, per PR: the §1 skip verdict or the review body with its Review run block
-  (§6), and each inline finding as `path:line 🤖 kind: …`, followed by its Agent
-  context block (§6). Everything else
-  in this runbook runs as usual, the §5 challenge included.
+  posted, per PR: the §1 skip verdict or the review body with its Review run block,
+  and each inline finding as `path:line 🤖 kind: …`, followed by its Agent context
+  block (both blocks are in the comment rules). Everything else in this runbook runs
+  as usual, the §5 challenge included.
 
 ## 1. Establish the frame
 
@@ -110,99 +116,16 @@ Relax the bar deliberately, and say why, when:
 ## 4. Make useful comments
 
 Every finding carries: location, problem, consequence (who, under what condition),
-smallest improvement, and its kind (§6). These are things the comment must contain, not
+smallest improvement, and its kind (comment rules §1). These are things the comment must contain, not
 a form to fill in order. Separate correctness from preference. Praise is rare: only for
 something not commonly seen in the field. No list of style opinions once the real risks
 are covered.
 
-### Voice
+### Voice and confidence
 
-A tired human reads these comments between two other tasks. Write like a teammate who
-read the code and talks to the author, not like a report.
-
-- Talk to the author. Use "I" and "you": "I'd fix the comment at least", "you can skip…".
-- Say the point first, in one sentence. Then the reason. Then the fix.
-- Connect the ideas with "but", "so", "because". A row of short flat statements
-  ("This is not always true. Each strip restarts the count.") reads like a machine.
-  Let the sentence length follow the thought.
-- Keep it short. Most findings fit in 2 to 4 sentences. Keep the one fact that proves
-  the problem and drop the others. The other facts go in the collapsed Agent context
-  block under the finding (§6), not in the finding.
-- Do not list what you checked. No "CI is green, the 108 tests pass, I probed X, Y and
-  Z". The author knows their CI. Mention a check only when it tells them something new.
-- Use the words people use in review: "looks good", "not a blocker", "worth a look",
-  "I'd rather". Contractions are fine.
-- Do not go the other way either. No jokes, no cheerleading, no "Great work!", no
-  exclamation marks, no emoji other than the `🤖` label.
-- The words stay plain, because readers are not all native English speakers. Plain is
-  not the same as choppy.
-
-### Confidence
-
-Sound as sure as you are, and no more. A reviewer who is sure about everything is not
-believed about anything.
-
-- **Obvious points: say them plainly.** A typo, a wrong name, a missing `await`, a
-  stale comment, a line you can point at and anyone can see. No hedge.
-- **Things you reasoned out: point, do not prove.** A missed step, an edge case, an
-  assumption about how callers or data behave, an effect that goes through several
-  functions. You read the code, you did not live with it, and the author knows things
-  you do not. Tell the author where to look and why it caught your eye. Do not write
-  it as a proven fact.
-- Say how you know: "I ran it and got…", "I read it as…", "I did not check the
-  callers", "I may be missing a guard somewhere". One short clause is enough.
-- Use honest words for the unsure part: "I think", "it looks like", "as far as I can
-  tell", "worth a look", "can you check that…". Use them once, on the part that is
-  unsure. Do not hedge every sentence, and do not hedge what is obvious.
-- The longer the chain of "then… so… which means…", the less sure the last step is.
-  State the first step, which you saw, and offer the end of the chain as what could
-  happen.
-- Confidence and kind are separate. A `blocking` finding can be unsure: "if I read
-  this right, it loses the write. Can you confirm before merge?" An unsure finding
-  keeps its kind and its label. This is not the disguised question that the rule above
-  forbids: it says openly what you saw and what you did not verify.
-
-Overconfident:
-
-> 🤖 non-blocking: Each such strip restarts the 3-paragraph count, and the next heading
-> within 3 paragraphs is no longer a spot. With a strip in each hotel card, each strip
-> pushes the gallery lower by at least 3 paragraphs.
-
-Honest:
-
-> 🤖 non-blocking: I think a tab strip with real fragment ids restarts the 3-paragraph
-> count here. If so, pages with a strip in each hotel card would get the gallery much
-> lower. I only tried one layout, so it is worth a look on a real page.
-
-Example of an inline finding. Too robotic:
-
-> 🤖 non-blocking: The comment says a tab strip links to a bare `#`. This is not always
-> true. A tab strip with fragment ids (`href="#tab-rooms"`) passes `isInPageLinks` and
-> the `link.hash !== ''` check, so the code reads it as a table of contents. Each such
-> strip restarts the 3-paragraph count, and the next heading within 3 paragraphs is no
-> longer a spot. In a test, a `#tab-rooms` and `#tab-food` strip after the intro gives
-> no spot. The same layout with bare `#` links gives one. […]
-
-Better:
-
-> 🤖 non-blocking: The comment says tab strips link to a bare `#`, but a strip with
-> `href="#tab-rooms"` gets through this check too. As far as I can tell the code then
-> reads it as a table of contents and restarts the 3-paragraph count, so pages with a
-> strip in each hotel card could get the gallery much lower. Worth a look on a real
-> page. I'd fix the comment at least. If you want the code to match, skipping lists
-> with `role="tab"` or `aria-controls` should do it.
-
-Example of a review body. Too robotic:
-
-> Approve. No blocking finding. One non-blocking note inline about tab strips. Checked
-> at `0632df2`: CI is green, the 108 placement tests pass, and I probed nested lists,
-> `<li><p>` items and the paragraph-gap path.
-
-Better:
-
-> Looks good, approving. One thing inline about tab strips, not a blocker. The gallery
-> sits lower on pages with a contents list, so `placement_page_depth_screens` is worth
-> a look after release.
+Write each finding and the review body in the voice of the comment rules
+(`zeachco-github-comments` §2), and make each finding sound as sure as its evidence,
+and no more (§3 there). The examples are in the comment rules.
 
 Nits and questions are rare. Resolve them yourself first:
 
@@ -284,10 +207,10 @@ Apply the verdicts:
 - **HOLDS, nothing new**: post as written.
 
 The sub-agent's evidence is for your decision, not for the finding text. Do not paste
-its repro list into the finding: keep the one fact that proves the problem (§4 Voice).
-The rest of the evidence goes in the Agent context block under the finding (§6).
+its repro list into the finding: keep the one fact that proves the problem.
+The rest of the evidence goes in the Agent context block under the finding.
 
-A HOLDS verdict does not make a finding certain. It sets the tone (§4 Confidence): if
+A HOLDS verdict does not make a finding certain. It sets the tone (comment rules §3): if
 the evidence is a repro that ran, state the finding plainly. If the evidence is only
 reading and reasoning, the finding stays a pointer, and says so.
 - **No evidence** (agreed without reading, or errored): re-send once with a sharper
@@ -300,126 +223,22 @@ built from what remains.
 
 ## 6. Deliver each finding on its diff line
 
-Post findings as inline review comments anchored to the exact line of the PR head, in
-one review submission. Each body starts with `🤖 ` then its kind, then the
-finding, no other label:
+Post the findings as the comment rules say (`zeachco-github-comments` §6): inline
+review comments anchored to the exact line of the PR head, in one review submission.
+Only these points are specific to a code review:
 
-- `🤖 blocking: …` must change before merge: incorrect behavior, data loss,
-  security, broken rollout or rollback.
-- `🤖 non-blocking: …` worth fixing, not a merge condition. If it matters, the
-  first sentence says so.
-- `🤖 preference: …` design or style the author may decline; always with the
-  why, or not posted.
-- `🤖 nit: …` rare: a small thing with a concrete cost. Say why, or leave it out.
-- `🤖 question: …?` rare: intent nothing on the PR could settle. Name what you
-  checked; end with a question mark.
-- `🤖 praise: …` rarely.
-
-### Agent context
-
-Every inline comment, thread replies included, ends with a collapsed block named
-`Agent context`. The finding above it stays short. The block holds the context of the
-search, for the author who wants to verify the finding:
-
-- what you read or ran, with `path:line` and the short SHA;
-- the evidence from the §5 sub-agent that you verified: the triggering condition, the
-  repro, other call sites, the measured numbers;
-- what you did not check.
-
-```markdown
-🤖 non-blocking: <the finding, 2 to 4 sentences>
-
-<details>
-<summary>Agent context</summary>
-
-- Read (`src/x.ts:53` at `0632df2`):
-  - `isInPageLinks` accepts any `href` that starts with `#`, so `#tab-rooms` passes.
-  - `link.hash !== ''` at `src/x.ts:61` is the only other guard.
-- Ran: a `#tab-rooms` and `#tab-food` strip after the intro gives `0` spots. The same
-  layout with bare `#` links gives `1`.
-- Not checked: how many live pages have a strip with fragment ids.
-
-</details>
-```
-
-Rules for the block:
-
-- Keep one blank line after `<summary>…</summary>` and one before `</details>`. Without
-  them GitHub does not render the markdown inside.
-- Write facts, not a story: short bullets, exact values in backticks, one fact for each
-  bullet. The §4 Voice rules apply to the finding, not to the block.
-- Put only what you saw or what you verified from the sub-agent. A fact you did not
-  verify goes under "Not checked", or is left out.
-- Do not repeat the finding. Do not add a new problem: a new problem is a new finding.
-- If a later push or reply makes a fact wrong, edit the comment: strike the old fact
-  with `~~…~~`, add the date and the reason, and add the new fact.
-- The review body has no Agent context block. It has its own block: Review run (below).
-
-The review body has no emoji prefix. It is one to three sentences in the §4 voice: the
-verdict, what is inline and how much it matters, and at most one thing to watch after
-merge. It is not a log of what was checked.
-
-### Review run
-
-Every review body ends with a collapsed block named `Review run`. It tells the author
-which model made the review, so they know how much weight to give it. This includes
-the one-line approve body of §1.
-
-```markdown
-Looks good, approving. One thing inline about tab strips, not a blocker.
-
-<details>
-<summary>Review run</summary>
-
-- model: `qwen3.8 27b`
-- effort: `xhigh thinking`
-- runner: `local`
-
-</details>
-```
-
-- `model`: the exact model name or ID of this session, as the harness reports it.
-- `effort`: the reasoning effort and thinking mode of this session (`low`, `medium`,
-  `high`, `xhigh`, `max`, with `thinking` when thinking is on).
-- `runner`: who serves the model: `anthropic`, `openai`, `openrouter`, `local`, or
-  the name of another provider.
-- Write only what the session tells you (system prompt, environment, harness config).
-  Do not guess. If you do not know a value, write `unknown`.
-- If the §5 sub-agents ran on a different model, add one line: `challenge: <model>`.
-- The same blank-line rule applies: one after `<summary>…</summary>`, one before
-  `</details>`.
-- Only the review body has this block. Inline comments and thread replies do not.
-
-Anchoring:
-
-- `SHA=$(gh pr view "$N" --json headRefOid -q .headRefOid)`. Take line numbers from the
-  PR head, never the working tree: `git show HEAD:<path> | grep -n '<anchor>'`, and
-  confirm the line is inside a RIGHT-side hunk.
-- Anchor on the introduced line, not nearby context. `start_line`/`line` only when a
-  span reads better whole.
-- Verify after posting: REST can report `line: null`; GraphQL is authoritative
-  (`reviews(last:1){comments{nodes{path line}}}`).
-- Never re-raise a concern from the §1 list. With evidence to add, reply in that thread:
-  `gh api "repos/$OWNER/$REPO/pulls/$N/comments/$ID/replies" -f body='🤖 non-blocking: …'`,
-  with its Agent context block too.
-
-```bash
-gh api "repos/$OWNER/$REPO/pulls/$N/reviews" -X POST --input - <<JSON
-{
-  "commit_id": "$SHA",
-  "event": "COMMENT",
-  "body": "<verdict, what is inline, in the §4 voice>\n\n<details>\n<summary>Review run</summary>\n\n- model: `<model>`\n- effort: `<effort>`\n- runner: `<runner>`\n\n</details>",
-  "comments": [
-    { "path": "src/x.ts", "line": 53, "side": "RIGHT",
-      "body": "🤖 non-blocking: <the point, why it matters, the smallest fix, in the §4 voice>\n\n<details>\n<summary>Agent context</summary>\n\n- <what was read or run, what was not checked>\n\n</details>" },
-    { "path": "src/y.ts", "line": 12, "side": "RIGHT",
-      "body": "🤖 blocking: <what breaks, when, the fix, in the §4 voice>\n\n<details>\n<summary>Agent context</summary>\n\n- <…>\n\n</details>" }
-  ]
-}
-JSON
-```
-
-`event` stays `COMMENT` unless a formal request-changes is intended.
+- Each finding takes one of the review kinds of the comment rules §1: `blocking`,
+  `non-blocking`, `preference`, `nit`, `question`, `praise`. Never `self-review`.
+- Each inline finding and each thread reply ends with its Agent context block (comment
+  rules §4). Put there the §5 evidence that you verified.
+- The review body is one to three sentences: the verdict, what is inline and how much
+  it matters, and at most one thing to watch after merge. It is not a log of what was
+  checked. It ends with the Review run block (comment rules §5). This includes the
+  one-line approve body of §1. If the §5 sub-agents ran on a different model, the block
+  has the `challenge: <model>` line.
+- `event` stays `COMMENT` unless a formal request-changes is intended.
+- Never re-raise a concern from the §1 list. With evidence to add, reply in that
+  thread, with the kind of the finding and its Agent context block.
 
 ## 7. Finish
 
@@ -428,6 +247,4 @@ the code is understandable without needless navigation; failure, performance, ro
 and rollback are acceptable; debt is reduced or consciously bounded; every remaining
 concern has an owner or explicit acceptance; every posted finding survived §5 with its
 sharpening folded in; nothing repeats an open thread; every `nit` and `question` left
-earned its place (§4); each finding sounds as sure as its evidence, and no more (§4);
-each inline comment ends with its Agent context block (§6); the review body ends with
-its Review run block (§6).
+earned its place (§4); the final check of the comment rules (§7) passes.
