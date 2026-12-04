@@ -731,10 +731,22 @@ los-restart-all() {
   return $rc
 }
 
+# The menu's restart: no pause, but wait for the router. The loop takes a new snapshot the
+# moment this returns, and a router that is still starting reads as "no router reachable",
+# which ends the menu (and closes a herdr los tab).
 _los_menu_restart_all() {
   los-restart-all
-  printf '\n%s' "[enter] back to the menu "
-  read -r
+  local rc=$? spec port i up
+  for i in $(seq 1 60); do
+    up=
+    for spec in $(printf "%s\n" $LOS_MENU_TIERS); do
+      port="${spec#*:}"; port="${port%%:*}"
+      curl -sf -m 2 "http://127.0.0.1:$port/v1/models" >/dev/null 2>&1 && { up=1; break; }
+    done
+    [[ -n "$up" ]] && break
+    sleep 0.5
+  done
+  return $rc
 }
 
 _los_menu_logs() {
