@@ -1,8 +1,5 @@
 {
   "permissions": {
-    "ask": [
-      "Bash(gh api *)"
-    ],
     "defaultMode": "auto"
   },
   "skillOverrides": {
