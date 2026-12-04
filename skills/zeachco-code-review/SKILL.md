@@ -22,8 +22,8 @@ Arguments: zero or more PR numbers, and an optional `--dry-run`.
 - Several numbers: review each one in turn, same rules, one report per PR.
 - `--dry-run`: post nothing on GitHub. Print to the terminal what would have been
   posted, per PR: the §1 skip verdict or the review body and each inline finding as
-  `path:line 🤖 kind: …`. Everything else in this runbook runs as usual,
-  the §5 challenge included.
+  `path:line 🤖 kind: …`, followed by its Agent context block (§6). Everything else
+  in this runbook runs as usual, the §5 challenge included.
 
 ## 1. Establish the frame
 
@@ -125,7 +125,8 @@ read the code and talks to the author, not like a report.
   ("This is not always true. Each strip restarts the count.") reads like a machine.
   Let the sentence length follow the thought.
 - Keep it short. Most findings fit in 2 to 4 sentences. Keep the one fact that proves
-  the problem and drop the others. If the author needs the full repro, they will ask.
+  the problem and drop the others. The other facts go in the collapsed Agent context
+  block under the finding (§6), not in the finding.
 - Do not list what you checked. No "CI is green, the 108 tests pass, I probed X, Y and
   Z". The author knows their CI. Mention a check only when it tells them something new.
 - Use the words people use in review: "looks good", "not a blocker", "worth a look",
@@ -281,8 +282,9 @@ Apply the verdicts:
   production: up to `blocking`; only from a fixture: down to `nit`/`non-blocking`).
 - **HOLDS, nothing new**: post as written.
 
-The sub-agent's evidence is for your decision, not for the comment. Do not paste its
-repro list into the finding: keep the one fact that proves the problem (§4 Voice).
+The sub-agent's evidence is for your decision, not for the finding text. Do not paste
+its repro list into the finding: keep the one fact that proves the problem (§4 Voice).
+The rest of the evidence goes in the Agent context block under the finding (§6).
 
 A HOLDS verdict does not make a finding certain. It sets the tone (§4 Confidence): if
 the evidence is a repro that ran, state the finding plainly. If the evidence is only
@@ -312,6 +314,46 @@ finding, no other label:
   checked; end with a question mark.
 - `🤖 praise: …` rarely.
 
+### Agent context
+
+Every inline comment, thread replies included, ends with a collapsed block named
+`Agent context`. The finding above it stays short. The block holds the context of the
+search, for the author who wants to verify the finding:
+
+- what you read or ran, with `path:line` and the short SHA;
+- the evidence from the §5 sub-agent that you verified: the triggering condition, the
+  repro, other call sites, the measured numbers;
+- what you did not check.
+
+```markdown
+🤖 non-blocking: <the finding, 2 to 4 sentences>
+
+<details>
+<summary>Agent context</summary>
+
+- Read (`src/x.ts:53` at `0632df2`):
+  - `isInPageLinks` accepts any `href` that starts with `#`, so `#tab-rooms` passes.
+  - `link.hash !== ''` at `src/x.ts:61` is the only other guard.
+- Ran: a `#tab-rooms` and `#tab-food` strip after the intro gives `0` spots. The same
+  layout with bare `#` links gives `1`.
+- Not checked: how many live pages have a strip with fragment ids.
+
+</details>
+```
+
+Rules for the block:
+
+- Keep one blank line after `<summary>…</summary>` and one before `</details>`. Without
+  them GitHub does not render the markdown inside.
+- Write facts, not a story: short bullets, exact values in backticks, one fact for each
+  bullet. The §4 Voice rules apply to the finding, not to the block.
+- Put only what you saw or what you verified from the sub-agent. A fact you did not
+  verify goes under "Not checked", or is left out.
+- Do not repeat the finding. Do not add a new problem: a new problem is a new finding.
+- If a later push or reply makes a fact wrong, edit the comment: strike the old fact
+  with `~~…~~`, add the date and the reason, and add the new fact.
+- The review body has no block.
+
 The review body has no emoji prefix. It is one to three sentences in the §4 voice: the
 verdict, what is inline and how much it matters, and at most one thing to watch after
 merge. It is not a log of what was checked.
@@ -326,7 +368,8 @@ Anchoring:
 - Verify after posting: REST can report `line: null`; GraphQL is authoritative
   (`reviews(last:1){comments{nodes{path line}}}`).
 - Never re-raise a concern from the §1 list. With evidence to add, reply in that thread:
-  `gh api "repos/$OWNER/$REPO/pulls/$N/comments/$ID/replies" -f body='🤖 non-blocking: …'`.
+  `gh api "repos/$OWNER/$REPO/pulls/$N/comments/$ID/replies" -f body='🤖 non-blocking: …'`,
+  with its Agent context block too.
 
 ```bash
 gh api "repos/$OWNER/$REPO/pulls/$N/reviews" -X POST --input - <<JSON
@@ -336,9 +379,9 @@ gh api "repos/$OWNER/$REPO/pulls/$N/reviews" -X POST --input - <<JSON
   "body": "<verdict, what is inline, in the §4 voice>",
   "comments": [
     { "path": "src/x.ts", "line": 53, "side": "RIGHT",
-      "body": "🤖 non-blocking: <the point, why it matters, the smallest fix, in the §4 voice>" },
+      "body": "🤖 non-blocking: <the point, why it matters, the smallest fix, in the §4 voice>\n\n<details>\n<summary>Agent context</summary>\n\n- <what was read or run, what was not checked>\n\n</details>" },
     { "path": "src/y.ts", "line": 12, "side": "RIGHT",
-      "body": "🤖 blocking: <what breaks, when, the fix, in the §4 voice>" }
+      "body": "🤖 blocking: <what breaks, when, the fix, in the §4 voice>\n\n<details>\n<summary>Agent context</summary>\n\n- <…>\n\n</details>" }
   ]
 }
 JSON
@@ -353,4 +396,5 @@ the code is understandable without needless navigation; failure, performance, ro
 and rollback are acceptable; debt is reduced or consciously bounded; every remaining
 concern has an owner or explicit acceptance; every posted finding survived §5 with its
 sharpening folded in; nothing repeats an open thread; every `nit` and `question` left
-earned its place (§4); each finding sounds as sure as its evidence, and no more (§4).
+earned its place (§4); each finding sounds as sure as its evidence, and no more (§4);
+each inline comment ends with its Agent context block (§6).
