@@ -25,6 +25,11 @@ management. This file keeps only the map and the gotchas.
 | `docs/`             | [Architecture](docs/ARCHITECTURE.md) · [Strix Halo LLM runbook](docs/ryzen-llm-setup.md) |
 | `todos/`            | Scratch notes, not part of the system                                |
 
+## Working rules
+
+- **Work on the current branch.** Do not create a git worktree unless the user asks for one.
+  This also applies to sub-agents: do not start them in a worktree.
+
 ## Gotchas (each one was paid for)
 
 - **`~/.dotfiles_*` are copies, not links.** `install_profile` copies `profile.sh` at install
