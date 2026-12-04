@@ -21,8 +21,9 @@ Arguments: zero or more PR numbers, and an optional `--dry-run`.
 - No number: the PR of the current branch (`gh pr view --json number`).
 - Several numbers: review each one in turn, same rules, one report per PR.
 - `--dry-run`: post nothing on GitHub. Print to the terminal what would have been
-  posted, per PR: the §1 skip verdict or the review body and each inline finding as
-  `path:line 🤖 kind: …`, followed by its Agent context block (§6). Everything else
+  posted, per PR: the §1 skip verdict or the review body with its Review run block
+  (§6), and each inline finding as `path:line 🤖 kind: …`, followed by its Agent
+  context block (§6). Everything else
   in this runbook runs as usual, the §5 challenge included.
 
 ## 1. Establish the frame
@@ -352,11 +353,42 @@ Rules for the block:
 - Do not repeat the finding. Do not add a new problem: a new problem is a new finding.
 - If a later push or reply makes a fact wrong, edit the comment: strike the old fact
   with `~~…~~`, add the date and the reason, and add the new fact.
-- The review body has no block.
+- The review body has no Agent context block. It has its own block: Review run (below).
 
 The review body has no emoji prefix. It is one to three sentences in the §4 voice: the
 verdict, what is inline and how much it matters, and at most one thing to watch after
 merge. It is not a log of what was checked.
+
+### Review run
+
+Every review body ends with a collapsed block named `Review run`. It tells the author
+which model made the review, so they know how much weight to give it. This includes
+the one-line approve body of §1.
+
+```markdown
+Looks good, approving. One thing inline about tab strips, not a blocker.
+
+<details>
+<summary>Review run</summary>
+
+- model: `qwen3.8 27b`
+- effort: `xhigh thinking`
+- runner: `local`
+
+</details>
+```
+
+- `model`: the exact model name or ID of this session, as the harness reports it.
+- `effort`: the reasoning effort and thinking mode of this session (`low`, `medium`,
+  `high`, `xhigh`, `max`, with `thinking` when thinking is on).
+- `runner`: who serves the model: `anthropic`, `openai`, `openrouter`, `local`, or
+  the name of another provider.
+- Write only what the session tells you (system prompt, environment, harness config).
+  Do not guess. If you do not know a value, write `unknown`.
+- If the §5 sub-agents ran on a different model, add one line: `challenge: <model>`.
+- The same blank-line rule applies: one after `<summary>…</summary>`, one before
+  `</details>`.
+- Only the review body has this block. Inline comments and thread replies do not.
 
 Anchoring:
 
@@ -376,7 +408,7 @@ gh api "repos/$OWNER/$REPO/pulls/$N/reviews" -X POST --input - <<JSON
 {
   "commit_id": "$SHA",
   "event": "COMMENT",
-  "body": "<verdict, what is inline, in the §4 voice>",
+  "body": "<verdict, what is inline, in the §4 voice>\n\n<details>\n<summary>Review run</summary>\n\n- model: `<model>`\n- effort: `<effort>`\n- runner: `<runner>`\n\n</details>",
   "comments": [
     { "path": "src/x.ts", "line": 53, "side": "RIGHT",
       "body": "🤖 non-blocking: <the point, why it matters, the smallest fix, in the §4 voice>\n\n<details>\n<summary>Agent context</summary>\n\n- <what was read or run, what was not checked>\n\n</details>" },
@@ -397,4 +429,5 @@ and rollback are acceptable; debt is reduced or consciously bounded; every remai
 concern has an owner or explicit acceptance; every posted finding survived §5 with its
 sharpening folded in; nothing repeats an open thread; every `nit` and `question` left
 earned its place (§4); each finding sounds as sure as its evidence, and no more (§4);
-each inline comment ends with its Agent context block (§6).
+each inline comment ends with its Agent context block (§6); the review body ends with
+its Review run block (§6).
