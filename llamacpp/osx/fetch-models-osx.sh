@@ -35,10 +35,6 @@ DRAFTS="${LOS_DRAFTS_DIR:-$HOME/models-drafts}"
 fetch unsloth/gemma-4-E2B-it-GGUF gemma-4-E2B-it-Q4_K_M.gguf "$MODELS/gemma-4-E2B-it"
 fetch unsloth/gemma-4-E2B-it-GGUF mmproj-BF16.gguf           "$MODELS/gemma-4-E2B-it"
 
-# --- id: gemma-4-E4B-it ---- 4.98 + 0.99 GB. Vision. Interactive default. ---------
-fetch unsloth/gemma-4-E4B-it-GGUF gemma-4-E4B-it-Q4_K_M.gguf "$MODELS/gemma-4-E4B-it"
-fetch unsloth/gemma-4-E4B-it-GGUF mmproj-BF16.gguf           "$MODELS/gemma-4-E4B-it"
-
 # --- id: Qwen3.8-27B ------- 14.25 GB. The "think hard" model. -------------------
 # NOTE the id differs from the Ryzen box's `qwen3.8` (same model, different directory
 # name). Client configs that target both boxes need both strings.
@@ -82,7 +78,6 @@ fetch ggml-org/Bespoke-Nimble-9B-v3-GGUF Bespoke-Nimble-9B-v3-Q4_K_M.gguf "$MODE
 # bottom of llamacpp/osx/osx.ini, to be enabled one model at a time after reading the
 # accept rate off /metrics.
 fetch unsloth/gemma-4-E2B-it-GGUF MTP/mtp-gemma-4-E2B-it-Q8_0.gguf "$DRAFTS"
-fetch unsloth/gemma-4-E4B-it-GGUF MTP/mtp-gemma-4-E4B-it-Q8_0.gguf "$DRAFTS"
 fetch unsloth/Qwen3.8-27B-GGUF    MTP/mtp-Qwen3.8-27B-Q4_0.gguf    "$DRAFTS"
 
 echo
@@ -97,7 +92,7 @@ routers_reload 7070
 echo
 echo "Confirm the ids the router actually assigned (restart with los-restart if it was down):"
 echo "  los-models"
-echo "They must be exactly: gemma-4-E2B-it, gemma-4-E4B-it, Qwen3.8-27B, GLM-4.7-Flash-UD-Q4_K_XL, Bespoke-Nimble-9B-v3-Q4_K_M"
+echo "They must be exactly: gemma-4-E2B-it, Qwen3.8-27B, GLM-4.7-Flash-UD-Q4_K_XL, Bespoke-Nimble-9B-v3-Q4_K_M"
 echo "Cross-check them against llamacpp/osx/osx.ini with: los-check"
 
 fetch_report
