@@ -89,7 +89,7 @@ fi
 
 stow_link wireplumber
 stow_link alacritty
-stow_link alacritty-archlinux # same tmux-attaching os.toml as on Arch
+stow_link alacritty-archlinux # same plain-shell os.toml as on Arch
 stow_link nvim
 unfold_dir "$HOME/.config/opencode/skills"
 stow_link opencode

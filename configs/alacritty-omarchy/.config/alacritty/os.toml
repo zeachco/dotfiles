@@ -1,4 +1,8 @@
-[terminal.shell]
-program = "/usr/bin/env"
-# -A attaches to the "main" session when it exists, creates it otherwise.
-args = ["tmux", "new-session", "-A", "-s", "main"]
+# Start a normal shell instead of tmux.
+# With no [terminal.shell], Alacritty runs the login shell from /etc/passwd ($SHELL).
+# To restore the auto-attach tmux session, uncomment the block below.
+#
+# [terminal.shell]
+# program = "/usr/bin/env"
+# # -A attaches to the "main" session when it exists, creates it otherwise.
+# args = ["tmux", "new-session", "-A", "-s", "main"]

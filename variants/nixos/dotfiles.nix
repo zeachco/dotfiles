@@ -24,8 +24,7 @@
 
   nixpkgs.config.allowUnfree = true;
 
-  # Zsh as the login shell: the shared profile's zsh-vi-mode check and the
-  # tmux-attaching alacritty os.toml both assume it.
+  # Zsh as the login shell: the shared profile's zsh-vi-mode check assumes it.
   programs.zsh.enable = true;
   users.defaultUserShell = pkgs.zsh;
 
