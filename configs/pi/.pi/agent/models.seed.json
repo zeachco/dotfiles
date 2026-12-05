@@ -161,6 +161,23 @@
             "cacheRead": 0,
             "cacheWrite": 0
           }
+        },
+        {
+          "id": "gemma-4-E2B-it-GGUF",
+          "name": "Gemma 4 E2B (manual only)",
+          "contextWindow": 8192,
+          "maxTokens": 16384,
+          "input": [
+            "text",
+            "image"
+          ],
+          "reasoning": false,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
         }
       ]
     },
@@ -343,6 +360,23 @@
             "xhigh": null,
             "max": null
           },
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
+        },
+        {
+          "id": "gemma-4-E2B-it-GGUF",
+          "name": "Gemma 4 E2B (manual only)",
+          "contextWindow": 8192,
+          "maxTokens": 16384,
+          "input": [
+            "text",
+            "image"
+          ],
+          "reasoning": false,
           "cost": {
             "input": 0,
             "output": 0,

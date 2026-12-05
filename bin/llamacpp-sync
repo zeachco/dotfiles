@@ -60,14 +60,11 @@ DEFAULT_MAX_TOKENS = 16384
 REASONING_HINT = re.compile(
     r"(qwen3|deepseek|glm-[45]|gpt-oss|ministral|mistral|kimi|reasoning|think)", re.I
 )
-# Models the router serves that pi does NOT get. pi has no use for the gemma-4
-# models: nothing routes to them (configs/pi AGENTS.md -- the vision relay
-# and the typing tier run on OpenRouter), settings.json's enabledModels hides them from
-# /model, and a subagent `model:` line or a `--model` that resolved to one would pay a
-# cold load for a 16k-context answer. Listing them only let the resolver reach them. The
-# router keeps serving them (opencode and `los` still see them); this only keeps them out
-# of pi's llamacpp provider, so a sync does not put them back.
-PI_HIDDEN = re.compile(r"^gemma-4-", re.I)
+# Keep the small Gemma E2B vision model available for explicit selection, but do not
+# expose the other Gemma models in pi. The autorouter never targets Gemma: it only routes
+# between its configured main and fast models. This prevents a sync from adding a model
+# that should remain an opt-in choice while keeping Gemma E2B available in /model.
+PI_HIDDEN = re.compile(r"^gemma-4-(?!E2B-it-GGUF$)", re.I)
 
 
 def is_syncable_provider(name):
