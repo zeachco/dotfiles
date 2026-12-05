@@ -2,7 +2,7 @@
 
 Standalone helper scripts. They are not on PATH — profiles and setup scripts invoke them by
 absolute path (`$HOME/dotfiles/bin/…`), and a few are exposed as shell aliases
-(`say`, `listen`, `converse`, `gpu-cap`, `llamacpp-sync`, `llamacpp-audit`, `theme`,
+(`say`, `listen`, `converse`, `gpu-cap`, `llamacpp-sync`, `llamacpp-audit`, `ccc`, `theme`,
 `btfix`). Each script's header is its manual (knobs, install steps, why it exists).
 
 | Script                 | What it does                                                                                                             | Platform        |
@@ -12,6 +12,7 @@ absolute path (`$HOME/dotfiles/bin/…`), and a few are exposed as shell aliases
 | `herdr-config`         | Patches `~/.config/herdr/config.toml` in place (`ensure-keys` copies the `[keys]` table from `configs/herdr/keys.toml`, `sync-theme`, `set`, …) — Herdr's server rewrites the file, so the whole file is never templated. `git-clean` is the clean filter for the stowed macOS copy | Cross-platform |
 | `llamacpp-sync`        | Rebuilds pi's / opencode's `llamacpp*`, `vllm*` and `openrouter` provider model defs from live `/v1/models` endpoints, preserving per-model tuning. The `sync-models` action in `los` | Cross-platform |
 | `pi-llm-source`        | Owns the machine-local choice of llama.cpp server for pi and opencode: `ask` (setup), `local`, `remote HOST[:PORT]`, `apply`, `show`, saved in `~/.pi/agent/llm-source.conf`. Remote mode points both clients at that box, fetches its model list, keeps known per-model tuning and hides the local providers. Needs only `jq` + `curl` (no Python) | Cross-platform |
+| `claude-llamacpp`      | Starts Claude Code on the model llama.cpp serves now, through the router's Anthropic `/v1/messages` endpoint, with that model's real context window. With the auto router (`:7080`) it takes the current `auto` target and its per-slot window; without it, the loaded model with the most parameters. It never loads a model. Uses the router from `~/.pi/agent/llm-source.conf`, else `127.0.0.1:7070`. The alias `ccc` | Cross-platform |
 | `llamacpp-audit`       | Read-only cross-check of `~/models` vs the INI presets vs the client configs; `--remote` also parses every GGUF and compares it to HF sizes | Cross-platform |
 | `subslots`             | Answers "how many subagents can I start right now?" from the auto router's lease arbiter: total slots, leased, headroom, free, and who holds them (`pi:<pid>`, `work-agent`, `cron`…). A lease is held for as long as an agent lives, so unlike llama.cpp's `/slots` it counts agents, not requests in flight — an idle-between-calls agent still occupies its slot. `--watch` refreshes every 2 s, `--json` for scripts, `AUTOROUTER_URL` for another port. Read-only; needs `jq` | Local-LLM boxes |
 | `listen`               | Streaming speech-to-text to stdout (faster-whisper in a venv; `mock` provider for tests)                                   | Linux (pulse) / macOS |

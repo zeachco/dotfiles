@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# claude-llamacpp -- start Claude Code on the model llama.cpp serves now.
+#
+# llama-server speaks the Anthropic Messages API (/v1/messages), so Claude Code only
+# needs a base URL, a model id and that model's context window. This script never
+# loads a model: if nothing is loaded, it stops and tells you.
+#
+#   claude-llamacpp [claude args...]     the alias `ccc` runs this
+#
+# Which model:
+#   1. the auto router (:7080, llamacpp/shared/autorouter.mjs) answers -> its current
+#      target, the same model `auto` gives pi. The context window is the per-slot
+#      window the auto router reports for it.
+#   2. no auto router (the Mac, a remote box) -> the loaded model with the most
+#      parameters on the router, with the window the server reports (meta.n_ctx).
+#
+# The model is fixed for the session: the auto router routes `auto` only on the OpenAI
+# endpoints, so Claude Code gets the concrete id and talks to the router directly.
+#
+# Router: the one pi and opencode use (~/.pi/agent/llm-source.conf, written by
+# bin/pi-llm-source), else this machine's router on 127.0.0.1:7070.
+#
+# Knobs:
+#   CLAUDE_LLAMACPP_URL     router root, for example http://10.0.0.62:7070 (skips step 1)
+#   CLAUDE_LLAMACPP_MODEL   use this loaded model id and skip the pick
+#   AUTOROUTER_URL          auto router root (default http://127.0.0.1:7080)
+#
+# Needs curl and jq. bash 3.2 safe (it runs on the Mac too).
+set -euo pipefail
+
+LLM_SOURCE_FILE="${LLM_SOURCE_FILE:-$HOME/.pi/agent/llm-source.conf}"
+
+router_root() {
+  local url="${CLAUDE_LLAMACPP_URL:-}"
+  if [ -z "$url" ] && [ -r "$LLM_SOURCE_FILE" ] && grep -q '^mode=remote$' "$LLM_SOURCE_FILE"; then
+    url="$(sed -n 's/^url=//p' "$LLM_SOURCE_FILE" | head -n 1)"
+  fi
+  url="${url:-http://127.0.0.1:7070}"
+  url="${url%/}"
+  printf '%s\n' "${url%/v1}"
+}
+
+# Prints "id<TAB>context window" for each loaded model, biggest first. A plain
+# llama-server (no router) has no status field: its one model counts as loaded.
+loaded_models() {
+  curl -fsS --max-time 5 "$1/v1/models" |
+    jq -r '[.data[] | select((.status.value // "loaded") == "loaded")]
+           | sort_by(-(.meta.n_params // 0)) | .[] | "\(.id)\t\(.meta.n_ctx // "")"'
+}
+
+for tool in curl jq; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "claude-llamacpp: $tool is missing" >&2; exit 1; }
+done
+
+root="$(router_root)"
+model="${CLAUDE_LLAMACPP_MODEL:-}"
+models=""
+
+# Step 1: the auto router, only for this machine's router and only when it has a target.
+if [ -z "$model" ] && [ "$root" = "http://127.0.0.1:7070" ]; then
+  models="$(curl -fsS --max-time 3 "${AUTOROUTER_URL:-http://127.0.0.1:7080}/v1/routing" 2>/dev/null |
+    jq -r '.target as $t | .candidates[]? | select(.id == $t) | "\(.id)\t\(.ctx // "")"' 2>/dev/null)" || models=""
+  [ -z "$models" ] || source_name="auto router"
+fi
+
+# Step 2: the router itself.
+if [ -z "$models" ]; then
+  source_name="biggest loaded"
+  models="$(loaded_models "$root")" || {
+    echo "claude-llamacpp: no llama.cpp answer from $root" >&2
+    exit 1
+  }
+fi
+
+if [ -z "$model" ]; then
+  model="$(printf '%s\n' "$models" | head -n 1 | cut -f 1)"
+  if [ -z "$model" ]; then
+    echo "claude-llamacpp: no model is loaded on $root. Load one first (los)." >&2
+    exit 1
+  fi
+else
+  source_name="CLAUDE_LLAMACPP_MODEL"
+fi
+
+# The window the server gives one request. Without it, Claude Code assumes 1M tokens
+# for an id it does not know, and compacts too late.
+ctx="$(printf '%s\n' "$models" | awk -F '\t' -v m="$model" '$1 == m { print $2; exit }')"
+[ -z "$ctx" ] || export CLAUDE_CODE_MAX_CONTEXT_TOKENS="$ctx"
+
+echo "claude-llamacpp: $model on $root${ctx:+, $ctx tokens} ($source_name)" >&2
+
+# Every model tier points at the same model: the router does not know the Claude ids,
+# and a request for an unknown id fails.
+export ANTHROPIC_BASE_URL="$root"
+export ANTHROPIC_AUTH_TOKEN="llamacpp"
+export ANTHROPIC_MODEL="$model"
+export ANTHROPIC_DEFAULT_OPUS_MODEL="$model"
+export ANTHROPIC_DEFAULT_SONNET_MODEL="$model"
+export ANTHROPIC_DEFAULT_HAIKU_MODEL="$model"
+export CLAUDE_CODE_SUBAGENT_MODEL="$model"
+# Without this, Claude Code puts `system` messages in the middle of the conversation
+# for a model id it does not know. llama-server passes them on unchanged, and a strict
+# chat template (qwen3.8) answers 500 "System message must be at the beginning".
+# The variable is not in the Claude Code docs: it was read from the 2.1.337 binary and
+# checked there. If the 500 comes back after a Claude Code update, look here first.
+export CLAUDE_CODE_MODEL_CAPABILITIES="-mid_conv_system,-mid_conv_tool_change"
+export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+unset ANTHROPIC_API_KEY
+
+exec claude --permission-mode auto "$@"
