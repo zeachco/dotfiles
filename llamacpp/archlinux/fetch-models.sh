@@ -78,13 +78,20 @@ if [ "${LOS_FETCH_HEAVY:-0}" = "1" ]; then
   fetch unsloth/GLM-5.3-Flash-GGUF UD-Q2_K_XL/GLM-5.3-Flash-UD-Q2_K_XL-00004-of-00004.gguf "$HOME/models/llama/GLM-5.3-Flash"
   fetch unsloth/GLM-5.3-Flash-GGUF mmproj-F16.gguf "$HOME/models/llama/GLM-5.3-Flash"
 
-  # ~32.8 GiB (35.2 GB). Qwen4-35B-A3B: 35B total, 3B active. UD-Q4_K_M, two shards
-  # that MUST share one subdirectory; the directory name is the model id. Vision, so
-  # the F16 projector sits beside the shards. Unsloth is the most downloaded GGUF
-  # source for this model; no [Qwen4-35B-A3B] section in models.ini, so it runs on [*].
-  fetch unsloth/Qwen4-35B-A3B-GGUF UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf "$HOME/models/llama/Qwen4-35B-A3B"
-  fetch unsloth/Qwen4-35B-A3B-GGUF UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf "$HOME/models/llama/Qwen4-35B-A3B"
-  fetch unsloth/Qwen4-35B-A3B-GGUF mmproj-F16.gguf "$HOME/models/llama/Qwen4-35B-A3B"
+  # Qwen4-35B-A3B (35B total, 3B active), from ggml-org (the llama.cpp maintainers). Two
+  # variants, each in its own subdirectory (the directory name is the model id):
+  #   Qwen4-35B-A3B-Q4_K_M  ~31 GiB  fast, reasonable intelligence (daily driver)
+  #   Qwen4-35B-A3B-Q8_0    ~46 GiB  precise, for hard thinking (the FP8-class variant;
+  #                                  GGUF has no FP8 type, and Qwen's own repos are safetensors)
+  # Shard 00001 of each set holds metadata only (0 tensors). Vision: each directory gets
+  # its own copy of the 0.6 GiB projector. Tuned in the [Qwen4-35B-A3B-*] sections of models.ini.
+  for q in Q4_K_M Q8_0; do
+    d="$HOME/models/llama/Qwen4-35B-A3B-$q"
+    for n in 1 2 3; do
+      fetch ggml-org/Qwen4-35B-A3B-GGUF "Qwen4-35B-A3B-$q-0000$n-of-00003.gguf" "$d"
+    done
+    fetch ggml-org/Qwen4-35B-A3B-GGUF mmproj-Qwen4-35B-A3B-Q8_0.gguf "$d"
+  done
 else
   echo "==> big models skipped (~250 GB). Enable with: LOS_FETCH_HEAVY=1"
 fi
