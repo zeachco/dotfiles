@@ -27,7 +27,7 @@
       }
     }
   },
+  "skipWorkflowUsageWarning": true,
   "editorMode": "vim",
-  "verbose": true,
-  "skipWorkflowUsageWarning": true
+  "verbose": true
 }
