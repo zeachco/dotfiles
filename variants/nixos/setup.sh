@@ -49,6 +49,9 @@ fi
 install unzip
 install curl
 install gcc
+# NixOS ships no python3, unlike Arch and macOS. bin/llamacpp-sync, the herdr
+# los-status plugin and repos' project scripts all use `#!/usr/bin/env python3`.
+install python3
 install make gnumake # nixpkgs attribute is gnumake
 install cmake
 install zsh

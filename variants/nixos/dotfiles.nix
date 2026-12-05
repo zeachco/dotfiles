@@ -15,6 +15,25 @@
 
 {
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
+
+  # mise installs prebuilt binaries (Node, Python, Ruby, …) that expect the generic
+  # glibc loader, which NixOS does not ship. nix-ld provides it at /lib64, so mise
+  # does not fall back to compiling every language from source. The base module
+  # already covers zlib, openssl, curl, xz, bzip2 and the C/C++ runtimes; add the
+  # libraries the language builds load at run time.
+  programs.nix-ld = {
+    enable = true;
+    libraries = with pkgs; [
+      libffi
+      sqlite
+      readline
+      ncurses
+      libxcrypt
+      libyaml
+      gmp
+    ];
+  };
+
   # Keep the store from growing without bound; `nixgc` does it on demand.
   nix.gc = {
     automatic = true;

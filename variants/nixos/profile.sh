@@ -3,6 +3,14 @@
 # Source utils.sh for shared functions
 source "$HOME/dotfiles/utils.sh"
 
+# mise: on NixOS it compiles Node/Python/Ruby/Erlang from source by default, because
+# a prebuilt Linux binary cannot run without nix-ld. variants/nixos/dotfiles.nix
+# enables nix-ld, so ask for the prebuilt builds. Guard on the nix-ld loader: a box
+# that has not imported dotfiles.nix yet must keep the old (source) behavior.
+if [ -e /run/current-system/sw/share/nix-ld/lib/ld.so ]; then
+  export MISE_ALL_COMPILE=false
+fi
+
 # --- NixOS: system (declarative) vs user profile (imperative) --------------------
 # `nixup` rebuilds the system from /etc/nixos (which imports
 # ~/dotfiles/variants/nixos/dotfiles.nix); `nixin`/`nixrm` act on the user's

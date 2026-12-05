@@ -6,6 +6,18 @@ export PATH="/usr/local/bin:$PATH"
 
 PATH=$PATH:$HOME/.cargo/bin
 
+# mise: the tools of a project are not on PATH until the shell hook runs. Activate
+# it here so `mise use` and the tools of a mise.toml work without a manual step.
+# MISE_SHELL is set by the hook, so a shell that already activated mise (an rc file
+# from before the dotfiles, herdr, …) is left alone.
+if [ -z "${MISE_SHELL:-}" ] && command -v mise >/dev/null 2>&1; then
+  if [ -n "${ZSH_VERSION:-}" ]; then
+    eval "$(mise activate zsh)"
+  elif [ -n "${BASH_VERSION:-}" ]; then
+    eval "$(mise activate bash)"
+  fi
+fi
+
 DOT_DIR="$HOME/dotfiles"
 # dotfiles_setup: re-run the stacks wizard (bin/dotfiles-stack) and apply the answer,
 # without pulling. dotfiles_update --setup does the same inside a full update, right
