@@ -64,6 +64,8 @@ install bw bitwarden-cli # nixpkgs attribute is bitwarden-cli; binary is `bw`
 install avahi-browse avahi # mDNS (Chromecast discovery); service in dotfiles.nix
 install cvlc vlc # nixpkgs `vlc` ships cvlc; no separate vlc-cli
 install alacritty
+install opencode # `oo`/`ai` in the shared profile; shared setup leaves it to mise,
+                 # which NixOS does not use for it
 
 # Check neovim version and install/update if needed
 neovimVersion=$(nvim --version 2>/dev/null | head -n 1 | awk '{print $2}' || echo "0.0.0")
