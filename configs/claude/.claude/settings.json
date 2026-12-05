@@ -29,5 +29,8 @@
   },
   "skipWorkflowUsageWarning": true,
   "editorMode": "vim",
-  "verbose": true
+  "verbose": true,
+  "enabledPlugins": {
+    "rust-analyzer-lsp@claude-plugins-official": true
+  }
 }
