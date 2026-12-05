@@ -21,7 +21,7 @@ Rules of thumb:
 - The small local models stay on disk and can be selected by hand, but nothing routes to them automatically: they are 16k-context and cold.
 
 Workflows: `/implement <task>` (scout → planner → worker), `/build <task>` (worker only), `/review [what]`, `/game-dev [project description]` (new browser game per ~/DEV_STYLE.md; asks for a project description and waits if none is given). Manual switch: `/preset think` (alias `/preset plan`), `/preset build`, `/preset completion`, `/preset code`.
-- On the mac, `llamacpp-remote/*` is the Strix Halo box (`oli-llms.local:7070`) over the LAN; `/model` loads there the same way, `los` targets it with `LOS_URL=http://oli-llms.local:7070`.
+- On the mac, and on any box that chose the remote box in setup (`bin/pi-llm-source`, URL in `~/.pi/agent/llm-source.conf`), `llamacpp-remote/*` is the Strix Halo box over the LAN; `/model` loads there the same way, and `los` targets it with `LOS_URL=<that URL>`.
 
 # Local model capacity (subagent slots)
 

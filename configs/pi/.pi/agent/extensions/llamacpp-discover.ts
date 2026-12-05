@@ -59,6 +59,11 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 // name resolves to the local router and would list every model twice. The provider is
 // seeded in models.json on every platform (one seed), so elsewhere it is registered
 // empty to keep it out of /model.
+//
+// A box can also pick the remote box in setup (bin/pi-llm-source): that answer lives in
+// ~/.pi/agent/llm-source.conf, and in `remote` mode the LAN router is the only one this
+// client can reach -- the local providers are not running here and setup removed them
+// from models.json. The URL comes from the same file, so an IP works as well as mDNS.
 const LOCAL_ROUTER = { provider: "llamacpp", baseUrl: "http://127.0.0.1:7070/v1" };
 const REMOTE_ROUTER = { provider: "llamacpp-remote", baseUrl: "http://oli-llms.local:7070/v1" };
 /** The `auto` alias: llamacpp/shared/autorouter.mjs in front of the local router
@@ -70,10 +75,33 @@ const REMOTE_ROUTER = { provider: "llamacpp-remote", baseUrl: "http://oli-llms.l
  *  holds nothing. Loopback-only, so it exists on the box alone; elsewhere the
  *  provider is registered empty, like llamacpp-remote is here. */
 const AUTO_ROUTER = { provider: "llamacpp-auto", baseUrl: "http://127.0.0.1:7080/v1" };
-const ROUTERS = process.platform === "darwin" ? [LOCAL_ROUTER, REMOTE_ROUTER] : [LOCAL_ROUTER, AUTO_ROUTER];
+
+/** The saved answer of bin/pi-llm-source: `mode=local|remote`, `url=…` when remote. */
+function readLlmSource(): { mode: string; url?: string } {
+	const path = join(getAgentDir(), "llm-source.conf");
+	try {
+		const text = readFileSync(path, "utf-8");
+		return {
+			mode: /^mode=(.*)$/m.exec(text)?.[1]?.trim() ?? "",
+			url: /^url=(.*)$/m.exec(text)?.[1]?.trim() || undefined,
+		};
+	} catch {
+		return { mode: "" };
+	}
+}
+
+const LLM_SOURCE = readLlmSource();
+/** Remote mode: serve only the LAN router, at the URL the user entered. */
+const ROUTERS =
+	LLM_SOURCE.mode === "remote"
+		? [{ provider: REMOTE_ROUTER.provider, baseUrl: LLM_SOURCE.url || REMOTE_ROUTER.baseUrl }]
+		: process.platform === "darwin"
+			? [LOCAL_ROUTER, REMOTE_ROUTER]
+			: [LOCAL_ROUTER, AUTO_ROUTER];
 /** The router's own endpoints (POST /models/load, …) live beside /v1, not under it. */
 const routerRoot = (baseUrl: string) => baseUrl.replace(/\/v1\/?$/, "");
-const DEFAULT_ROUTER = ROUTERS[0].baseUrl;
+/** `los-load` targets :7070 unless told otherwise, so only that URL is bare. */
+const DEFAULT_ROUTER = LOCAL_ROUTER.baseUrl;
 
 const FETCH_TIMEOUT_MS = 3000;
 const LOAD_POST_TIMEOUT_MS = 30_000;
@@ -269,9 +297,18 @@ async function ensureLoaded(baseUrl: string, id: string, notify: Notify): Promis
 	const state = live?.status?.value;
 	if (!live || state !== "unloaded") return;
 
+	const cmd = loadCommand(baseUrl, id);
+	// A remote box owns its GPU memory: this client cannot measure it, and the router
+	// refuses a load that does not fit, so ask and let the poll report the outcome.
+	if (LLM_SOURCE.mode === "remote") {
+		notify(`Asking ${routerRoot(baseUrl)} to load ${id}…`, "info");
+		await requestLoad(baseUrl, id);
+		await waitForLoaded(baseUrl, id, cmd, notify);
+		return;
+	}
+
 	const { need, measured } = footprint(live);
 	const free = freeGpuBytes();
-	const cmd = loadCommand(baseUrl, id);
 	if (free === undefined) {
 		notify(`${id} is not loaded and free GPU memory cannot be read here. Load it by hand: ${cmd}`, "warning");
 		return;

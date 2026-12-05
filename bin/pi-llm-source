@@ -1,0 +1,465 @@
+#!/usr/bin/env bash
+# pi-llm-source -- which llama.cpp server do pi and opencode talk to?
+#
+# On a box that is not the model server (a laptop, a NixOS desktop, a phone) the
+# agents should use a machine on the LAN instead of a local router that does not
+# exist. This script owns that choice:
+#
+#   local    this machine: pi keeps `llamacpp`/`llamacpp-auto`, opencode points
+#            `llamacpp` at 127.0.0.1:7070 (the board's own router, if any).
+#   remote   another machine: pi uses only `llamacpp-remote`, opencode points its
+#            `llamacpp` provider at the same box, and both get the model list the
+#            box serves now (GET {url}/models). The local providers are removed so
+#            /model does not offer dead models.
+#
+# The answer is machine state, in ~/.pi/agent/llm-source.conf (plain key=value, no
+# jq needed to read it). setup.sh asks once, in the visible pane, before Herdr opens
+# the job workspaces, then applies the answer after the variant profiles -- a remote
+# pick must win over the variant's own pi_set_default_model. A box with no answer
+# keeps the legacy behavior.
+#
+# Usage:
+#   pi-llm-source ask             ask now and save the answer (also applies)
+#   pi-llm-source ask-if-missing  ask only on a first interactive run (setup.sh)
+#   pi-llm-source apply           re-apply the saved answer, no prompt (setup.sh)
+#   pi-llm-source show            print the saved choice
+#   pi-llm-source local           choose this machine now
+#   pi-llm-source remote HOST     choose HOST[:PORT] now (default port 7070)
+#
+# Env:
+#   PI_LLM_TIMEOUT   seconds to wait for the router (default 5)
+#   PI_MODELS, PI_SETTINGS, OC_CONFIG, LLM_SOURCE_FILE   override the paths
+#
+# Only bash 3.2, jq and curl are used: macOS ships the old bash, and NixOS has no
+# python3, so bin/llamacpp-sync cannot be reused here.
+set -uo pipefail
+
+. "$HOME/dotfiles/utils.sh"
+
+LLM_SOURCE_FILE="${LLM_SOURCE_FILE:-$HOME/.pi/agent/llm-source.conf}"
+PI_MODELS="${PI_MODELS:-$HOME/.pi/agent/models.json}"
+PI_SETTINGS="${PI_SETTINGS:-$HOME/.pi/agent/settings.json}"
+OC_CONFIG="${OC_CONFIG:-$HOME/.config/opencode/opencode.json}"
+PI_SEED="$DOT_DIR/configs/pi/.pi/agent/models.seed.json"
+OC_SEED="$DOT_DIR/configs/opencode/.config/opencode/opencode.seed.json"
+FETCH_TIMEOUT="${PI_LLM_TIMEOUT:-5}"
+
+say_info() { echo -e "${INFO}llm${NORM} $*"; }
+say_warn() { echo -e "${WARN}llm${NORM} $*" >&2; }
+say_fail() { echo -e "${FAIL}llm${NORM} $*" >&2; }
+
+# ---- the saved answer ------------------------------------------------------------
+state_mode() { [ -f "$LLM_SOURCE_FILE" ] && sed -n 's/^mode=//p' "$LLM_SOURCE_FILE" | head -n 1; }
+state_url() { [ -f "$LLM_SOURCE_FILE" ] && sed -n 's/^url=//p' "$LLM_SOURCE_FILE" | head -n 1; }
+
+write_state() {
+  local mode="$1" url="${2:-}" tmp
+  mkdir -p "$(dirname "$LLM_SOURCE_FILE")" || return 1
+  tmp="$(mktemp "${LLM_SOURCE_FILE}.XXXXXX")" || return 1
+  {
+    echo "# Which llama.cpp server pi and opencode use on this machine."
+    echo "# Machine-local, written by bin/pi-llm-source (setup.sh asks once)."
+    echo "# Delete this file, or run 'pi-llm-source ask', to choose again."
+    echo "mode=$mode"
+    [ -z "$url" ] || echo "url=$url"
+  } >"$tmp"
+  mv -f "$tmp" "$LLM_SOURCE_FILE"
+}
+
+# Accept host, host:port, http://host:port and http://host:port/v1 alike; always
+# store the OpenAI-compatible base URL the clients need. A bare host gets the
+# router's default port.
+normalize_url() {
+  local u scheme="http"
+  u="$(printf '%s' "$1" | tr -d '[:space:]')"
+  case "$u" in
+  https://*) scheme="https"; u="${u#https://}" ;;
+  http://*) u="${u#http://}" ;;
+  esac
+  u="${u%/}"
+  u="${u%/v1}"
+  case "$u" in
+  *:*) ;;
+  *) u="$u:7070" ;;
+  esac
+  printf '%s://%s/v1\n' "$scheme" "$u"
+}
+
+fetch_models() {
+  # $1 = base URL. Prints the JSON body; non-zero when unreachable or not a router.
+  local url="$1" body
+  command -v curl >/dev/null 2>&1 || return 1
+  command -v jq >/dev/null 2>&1 || return 1
+  body="$(curl -fsS --max-time "$FETCH_TIMEOUT" "${url%/}/models" 2>/dev/null)" || return 1
+  printf '%s' "$body" | jq -e '.data and (.data | type == "array")' >/dev/null 2>&1 || return 1
+  printf '%s' "$body"
+}
+
+# Prefer qwen3.8 (the box's light tier, the old default), else the model with the
+# biggest context. Works on pi entries (contextWindow) and opencode entries (limit.context).
+pick_id() {
+  jq -r 'if any(.[]; .id == "qwen3.8") then "qwen3.8"
+         else (sort_by(-((.contextWindow // .limit.context) // 0)) | .[0].id // empty)
+         end'
+}
+
+# ---- the jq programs -------------------------------------------------------------
+# Shared by the pi and opencode passes: the live router's per-model facts.
+JQ_COMMON='
+def argval($a; $flag):
+  ($a | index($flag)) as $i
+  | if $i != null and ($a | length) > ($i + 1) then $a[$i + 1] else null end;
+
+def num($v): ($v | tonumber? // null);
+
+# The context one conversation gets, not the whole KV pool (see llamacpp-sync).
+def per_slot:
+  (.status.args // []) as $a
+  | num(argval($a; "--ctx-size")) as $ctx
+  | if $ctx == null then null
+    else
+      num(argval($a; "--kv-unified-per-slot")) as $cap
+      | (if $cap != null and $cap > 0 then ([$ctx, $cap] | min) else $ctx end) as $c
+      | if (($a | index("--kv-unified")) != null) or (($a | index("-kvu")) != null) then $c
+        else
+          (num(argval($a; "--parallel"))) as $np
+          | (num(argval($a; "-np"))) as $np2
+          | ($np // $np2) as $n
+          | if $n != null and $n > 0 then (($c / $n) | floor) else $c end
+        end
+    end;
+
+def is_chat: ((.architecture.output_modalities // []) | index("text")) != null;
+def has_image: ((.architecture.input_modalities // []) | index("image")) != null;
+def reasoning_guess: (.id | test("qwen3|deepseek|glm-[45]|gpt-oss|ministral|mistral|kimi|reasoning|think"; "i"));
+def model_ctx: (per_slot) // .context_length // 131072;
+def zero_cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0};
+def chat_models: map(select((.id // "") != "")) | map(select(is_chat));
+def valid_model($doc; $m):
+  ($m | split("/")) as $p
+  | if ($p | length) == 2 then (($doc.provider[$p[0]].models // {}) | has($p[1])) else false end;
+'
+
+JQ_PI_MODEL='
+def pi_model($old):
+  ($old // {}) as $o
+  | {
+      id: .id,
+      name: ($o.name // .name // .id),
+      contextWindow: model_ctx,
+      maxTokens: ($o.maxTokens // 16384),
+      input: (["text"] + (if has_image then ["image"] else [] end)),
+      reasoning: (if ($o | has("reasoning")) then $o.reasoning else reasoning_guess end),
+      cost: ($o.cost // zero_cost)
+    }
+  | reduce ("thinkingLevelMap", "compat", "samplingParams", "inputLimits") as $k (.;
+      if $o[$k] != null then .[$k] = $o[$k] else . end);
+'
+
+JQ_PI_REMOTE='
+($live[0].data // []) as $raw
+| ($raw | chat_models) as $chat
+| ($chat | map(select((.id | test("^gemma-4-"; "i")) | not))) as $shown
+| (.providers["llamacpp-remote"] // {}) as $cur
+| (($seed[0].providers["llamacpp-remote"].models // []) + ($cur.models // [])) as $known
+| ($known | map({key: .id, value: .}) | from_entries) as $old
+| .providers["llamacpp-remote"] = ($cur + {
+    api: "openai-completions",
+    apiKey: "llamacpp",
+    baseUrl: $url,
+    models: ($shown | map(pi_model($old[.id])))
+  })
+| .providers |= with_entries(select((.key | startswith("llamacpp") | not) or .key == "llamacpp-remote"))
+'
+
+JQ_PI_REMOTE_OFFLINE='
+.providers["llamacpp-remote"] //= $seed[0].providers["llamacpp-remote"]
+| .providers["llamacpp-remote"].baseUrl = $url
+| .providers |= with_entries(select((.key | startswith("llamacpp") | not) or .key == "llamacpp-remote"))
+'
+
+JQ_PI_LOCAL='
+.providers["llamacpp"] //= $seed[0].providers["llamacpp"]
+| .providers["llamacpp-auto"] //= $seed[0].providers["llamacpp-auto"]
+| del(.providers["llamacpp-remote"])
+'
+
+JQ_OC_MODEL='
+def oc_model($live; $old):
+  ($old // {}) as $o
+  | $o
+  | .name = ($o.name // $live.name // $live.id)
+  | .limit = (($o.limit // {}) + {
+      context: (($live | model_ctx) // 131072),
+      output: ((($o.limit // {}) | .output) // 16384)
+    })
+  | .tool_call = ($o.tool_call // true)
+  | .attachment = (if ($o | has("attachment")) then $o.attachment else ($live | has_image) end)
+  | .reasoning = (if ($o | has("reasoning")) then $o.reasoning else ($live | reasoning_guess) end);
+'
+
+JQ_OC_REMOTE='
+($live[0].data // []) as $raw
+| ($raw | chat_models) as $chat
+| (.provider["llamacpp"] // $seed[0].provider["llamacpp"]) as $cur
+| (($cur.models // {})) as $old
+| .provider["llamacpp"] = ($cur + {
+    options: (($cur.options // {}) + { baseURL: $url }),
+    models: (reduce $chat[] as $m ({}; .[$m.id] = oc_model($m; $old[$m.id])))
+  })
+| if $drop_auto == "1" then .provider |= with_entries(select((.key | startswith("llamacpp") | not) or .key == "llamacpp")) else . end
+| (.model // "") as $m
+| if valid_model(.; $m) then .
+  else .model = ("llamacpp/" + $pick) | .small_model = ("llamacpp/" + $pick) end
+'
+
+JQ_OC_BASE_ONLY='
+.provider["llamacpp"] //= $seed[0].provider["llamacpp"]
+| .provider["llamacpp"].options = ((.provider["llamacpp"].options // {}) + { baseURL: $url })
+| if $drop_auto == "1" then .provider |= with_entries(select((.key | startswith("llamacpp") | not) or .key == "llamacpp")) else . end
+'
+
+# ---- write through the stow links -------------------------------------------------
+# models.json and opencode.json are symlinks into ~/dotfiles. `> file` follows the
+# link (a mv would replace it with a regular file), so cat the temp over it instead.
+# An empty temp is a failed jq, never a config: refuse it.
+write_through() {
+  local src="$1" dst="$2"
+  [ -s "$src" ] || return 1
+  cat "$src" >"$dst"
+}
+
+# ---- apply -----------------------------------------------------------------------
+apply_pi_remote() {
+  local url="$1" live_file="$2" have_live="$3" tmp
+  [ -f "$PI_MODELS" ] || { say_warn "no pi models.json at $PI_MODELS; skipping pi"; return 0; }
+  tmp="$(mktemp)" || return 1
+  if [ "$have_live" = 1 ]; then
+    jq --arg url "$url" --slurpfile live "$live_file" --slurpfile seed "$PI_SEED" \
+      "${JQ_COMMON}${JQ_PI_MODEL}${JQ_PI_REMOTE}" "$PI_MODELS" >"$tmp"
+  else
+    jq --arg url "$url" --slurpfile seed "$PI_SEED" \
+      "${JQ_PI_REMOTE_OFFLINE}" "$PI_MODELS" >"$tmp"
+  fi || { rm -f "$tmp"; say_fail "could not update $PI_MODELS"; return 1; }
+  if ! write_through "$tmp" "$PI_MODELS"; then
+    rm -f "$tmp"
+    say_fail "could not update $PI_MODELS"
+    return 1
+  fi
+  rm -f "$tmp"
+
+  local ids pick curp curm
+  ids="$(jq -c '.providers["llamacpp-remote"].models // []' "$PI_MODELS")"
+  pick="$(printf '%s' "$ids" | pick_id)"
+  if [ -n "$pick" ] && [ -f "$PI_SETTINGS" ]; then
+    curp="$(jq -r '.defaultProvider // ""' "$PI_SETTINGS" 2>/dev/null)"
+    curm="$(jq -r '.defaultModel // ""' "$PI_SETTINGS" 2>/dev/null)"
+    if ! { [ "$curp" = "llamacpp-remote" ] &&
+           printf '%s' "$ids" | jq -e --arg m "$curm" 'any(.[]; .id == $m)' >/dev/null 2>&1; }; then
+      pi_set_default_model llamacpp-remote "$pick"
+    fi
+  fi
+  if [ "$have_live" = 1 ]; then
+    say_info "pi: llamacpp-remote -> $url ($(jq -r '.providers["llamacpp-remote"].models | length' "$PI_MODELS") models), local providers hidden"
+  else
+    say_warn "pi: llamacpp-remote -> $url, but the box did not answer; kept the model list"
+  fi
+}
+
+# The auto alias (:7080) exists only on the LLM box, and it binds loopback there.
+local_auto_available() { fetch_models "http://127.0.0.1:7080/v1" >/dev/null 2>&1; }
+
+apply_pi_local() {
+  local tmp
+  [ -f "$PI_MODELS" ] || { say_warn "no pi models.json at $PI_MODELS; skipping pi"; return 0; }
+  tmp="$(mktemp)" || return 1
+  jq --slurpfile seed "$PI_SEED" "$JQ_PI_LOCAL" "$PI_MODELS" >"$tmp" ||
+    { rm -f "$tmp"; say_fail "could not update $PI_MODELS"; return 1; }
+  if ! write_through "$tmp" "$PI_MODELS"; then
+    rm -f "$tmp"
+    say_fail "could not update $PI_MODELS"
+    return 1
+  fi
+  rm -f "$tmp"
+
+  # Leave the variant's own local default alone unless it still points at the
+  # remote provider we just removed. The auto alias is the better pick when the
+  # box runs it; the mac has no :7080, so it opens on a concrete local model.
+  local curp pick
+  curp="$(jq -r '.defaultProvider // ""' "$PI_SETTINGS" 2>/dev/null)"
+  if [ "$curp" = "llamacpp-remote" ]; then
+    if local_auto_available && jq -e '(.providers["llamacpp-auto"].models // [] | length) > 0' "$PI_MODELS" >/dev/null 2>&1; then
+      pi_set_default_model llamacpp-auto auto
+    else
+      pick="$(jq -c '.providers["llamacpp"].models // []' "$PI_MODELS" | pick_id)"
+      [ -n "$pick" ] && pi_set_default_model llamacpp "$pick"
+    fi
+  fi
+  say_info "pi: local llama.cpp (llamacpp, llamacpp-auto)"
+}
+
+apply_oc() {
+  # $1 = url, $2 = drop_auto (1 when remote), $3 = live_file, $4 = have_live
+  local url="$1" drop_auto="$2" live_file="$3" have_live="$4" tmp pick wrote=0
+  [ -f "$OC_CONFIG" ] || { say_warn "no opencode.json at $OC_CONFIG; skipping opencode"; return 0; }
+  if ! jq empty "$OC_CONFIG" >/dev/null 2>&1; then
+    say_warn "opencode.json has comments or invalid JSON; left untouched (edit provider.llamacpp.options.baseURL to $url)"
+    return 0
+  fi
+  tmp="$(mktemp)" || return 1
+  if [ "$have_live" = 1 ]; then
+    pick="$(jq -c "${JQ_COMMON}.data | chat_models" "$live_file" | pick_id)"
+    if [ -n "$pick" ]; then
+      jq --arg url "$url" --arg drop_auto "$drop_auto" --arg pick "$pick" \
+        --slurpfile live "$live_file" --slurpfile seed "$OC_SEED" \
+        "${JQ_COMMON}${JQ_OC_MODEL}${JQ_OC_REMOTE}" "$OC_CONFIG" >"$tmp" && wrote=1
+    fi
+  fi
+  if [ "$wrote" != 1 ]; then
+    jq --arg url "$url" --arg drop_auto "$drop_auto" --slurpfile seed "$OC_SEED" \
+      "${JQ_OC_BASE_ONLY}" "$OC_CONFIG" >"$tmp" ||
+      { rm -f "$tmp"; say_fail "could not update $OC_CONFIG"; return 1; }
+  fi
+  if ! write_through "$tmp" "$OC_CONFIG"; then
+    rm -f "$tmp"
+    say_fail "could not update $OC_CONFIG"
+    return 1
+  fi
+  rm -f "$tmp"
+  say_info "opencode: llamacpp -> $url"
+}
+
+apply_now() {
+  local mode url live_file have_live=0 rc=0
+  mode="$(state_mode)"
+  case "$mode" in
+  "") return 0 ;;
+  remote)
+    url="$(state_url)"
+    [ -n "$url" ] || { say_fail "remote selected but no url= in $LLM_SOURCE_FILE"; return 1; }
+    ;;
+  local)
+    url="http://127.0.0.1:7070/v1"
+    ;;
+  *)
+    say_fail "unknown mode '$mode' in $LLM_SOURCE_FILE"; return 1
+    ;;
+  esac
+
+  live_file="$(mktemp)" || return 1
+  if fetch_models "$url" >"$live_file" && jq -e '(.data // [] | length) > 0' "$live_file" >/dev/null 2>&1; then
+    have_live=1
+  elif [ "$mode" = remote ]; then
+    say_warn "$url did not answer or served no models; keeping the existing list"
+  fi
+
+  if [ "$mode" = remote ]; then
+    apply_pi_remote "$url" "$live_file" "$have_live" || rc=1
+    apply_oc "$url" 1 "$live_file" "$have_live" || rc=1
+  else
+    apply_pi_local || rc=1
+    apply_oc "$url" 0 "$live_file" "$have_live" || rc=1
+  fi
+  rm -f "$live_file"
+  return "$rc"
+}
+
+# ---- ask -------------------------------------------------------------------------
+ask_remote_url() {
+  local host url body count answer
+  while :; do
+    printf '  remote host:port (for example my-spark-machine.local:8080 or 10.0.0.62:7070; empty cancels): ' >&2
+    IFS= read -r host || host=""
+    host="$(printf '%s' "$host" | tr -d '[:space:]')"
+    [ -n "$host" ] || return 1
+    url="$(normalize_url "$host")"
+    if body="$(fetch_models "$url")"; then
+      count="$(printf '%s' "$body" | jq -r '.data | length' 2>/dev/null)"
+      echo -e "  ${PASS}found${NORM} $count models on $url" >&2
+      printf '%s\n' "$url"
+      return 0
+    fi
+    echo -e "  ${WARN}no${NORM} llama.cpp answer from $url yet -- saving it anyway (setup does not need it up now)?" >&2
+    printf '  use it? [Y/n]: ' >&2
+    IFS= read -r answer || answer=""
+    case "$answer" in
+    n | N | no | NO) continue ;;
+    *) printf '%s\n' "$url"; return 0 ;;
+    esac
+  done
+}
+
+ask_now() {
+  local answer url
+  if [ ! -t 0 ] || [ ! -t 1 ]; then
+    say_warn "no terminal; keeping the current choice"
+    return 0
+  fi
+  echo -e "${INFO}llm${NORM} which llama.cpp server should pi and opencode use?"
+  echo "  1) this machine  (local router, 127.0.0.1:7070)"
+  echo "  2) another machine on the network (remote)"
+  printf '  choice [1/2] (default 1): '
+  IFS= read -r answer || answer=""
+  case "$answer" in
+  2 | r | R | remote | REMOTE)
+    url="$(ask_remote_url)" || { echo "  cancelled; nothing written"; return 0; }
+    write_state remote "$url" || { say_fail "could not write $LLM_SOURCE_FILE"; return 1; }
+    say_info "saved remote $url"
+    ;;
+  *)
+    write_state local "" || { say_fail "could not write $LLM_SOURCE_FILE"; return 1; }
+    say_info "saved local llama.cpp"
+    ;;
+  esac
+  # On a fresh box (setup.sh inside Herdr asks before the profile job has stowed pi)
+  # there is nothing to rewrite yet; setup.sh applies the answer after the variants.
+  if [ -f "$PI_MODELS" ] || [ -f "$OC_CONFIG" ]; then
+    apply_now
+  else
+    say_info "no pi/opencode config yet; the setup applies this after it seeds them"
+  fi
+}
+
+ask_if_missing() {
+  [ -n "$(state_mode)" ] && return 0
+  [ -t 0 ] && [ -t 1 ] || return 0
+  [ -z "${DOTFILES_JOB:-}" ] || return 0
+  ask_now
+}
+
+show_state() {
+  local mode url
+  mode="$(state_mode)"
+  if [ -z "$mode" ]; then
+    echo "no choice yet ($LLM_SOURCE_FILE is absent); the legacy per-variant default stands"
+    return 0
+  fi
+  url="$(state_url)"
+  case "$mode" in
+  remote) echo "pi/opencode use the remote llama.cpp box: $url" ;;
+  local) echo "pi/opencode use this machine's llama.cpp (127.0.0.1:7070)" ;;
+  *) echo "unknown mode '$mode' in $LLM_SOURCE_FILE" ;;
+  esac
+}
+
+case "${1:-apply}" in
+ask) ask_now ;;
+ask-if-missing) ask_if_missing ;;
+apply) apply_now ;;
+show) show_state ;;
+local)
+  write_state local "" && say_info "saved local" && apply_now
+  ;;
+remote)
+  [ -n "${2:-}" ] || { say_fail "usage: pi-llm-source remote HOST[:PORT]"; exit 2; }
+  url="$(normalize_url "$2")"
+  write_state remote "$url" && say_info "saved remote $url" && apply_now
+  ;;
+-h | --help | help)
+  sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+  ;;
+*)
+  say_fail "unknown command '${1:-}' (try: pi-llm-source --help)"
+  exit 2
+  ;;
+esac

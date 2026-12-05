@@ -144,6 +144,17 @@ the pair, each variant's setup calls it on every run, and `filter.pi-settings` s
 two keys in git, so neither box shows a diff for the other's choice. A fresh clone has no
 default until its variant setup runs.
 
+**Which llama.cpp server the agents use is a per-machine choice**, not a per-variant one.
+`setup.sh` asks once, in the visible pane (also before Herdr opens the job workspaces), and
+`bin/pi-llm-source` stores the answer in `~/.pi/agent/llm-source.conf` (`mode=local|remote`,
+`url=…` when remote). Remote mode points pi's `llamacpp-remote` provider and opencode's
+`llamacpp` provider at the given `host:port`, fetches that box's `GET /v1/models`, keeps the
+per-model tuning already in `models.json` or `models.seed.json`, and removes the local
+`llamacpp*` providers so `/model` lists only what the box can serve. A later
+`setup.sh` run re-applies the same file (and the pi extension `llamacpp-discover.ts` reads it
+too, so it never re-registers a local router on a remote-mode box). A box with no
+`llm-source.conf` keeps the legacy per-variant config.
+
 ## Shell profiles
 
 `install_profile <variant>` (utils.sh) does **not** link — it **copies**:

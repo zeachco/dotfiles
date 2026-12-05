@@ -62,11 +62,19 @@ management. This file keeps only the map and the gotchas.
   `models.json` (seeded from `models.seed.json` **before** stow — without the seed pi comes up
   with no llamacpp providers at all, which sync cannot repair; the termux setup re-points its
   `llamacpp-remote` provider at the LAN box `10.0.0.215:7070` and opens pi on `qwen3.8`), pi
-  `auth.json`, herdr-agent-state
+  `auth.json`, `~/.pi/agent/llm-source.conf` (local or remote llama.cpp, written by
+  `bin/pi-llm-source`; see below), herdr-agent-state
   files. pi's `settings.json` is tracked *except* `defaultProvider`/`defaultModel` (the startup
   `/model` pick, per box): each variant's setup calls `pi_set_default_model` (utils.sh) and
   `filter.pi-settings` strips the pair in git — osx defaults to `llamacpp-remote` (oli-llms),
   archlinux to `llamacpp`.
+- **The local/remote llama.cpp choice wins over the variant defaults.** `setup.sh` asks once
+  (`bin/pi-llm-source ask-if-missing`, also in the main pane before Herdr fans out) and
+  re-applies `~/.pi/agent/llm-source.conf` after every variant, so a `remote` pick replaces the
+  local `llamacpp*` providers with that box's model list in both pi and opencode. The pi
+  extension `llamacpp-discover.ts` reads the same file; in remote mode it registers only
+  `llamacpp-remote`, so it never re-adds a local router that does not run here. Re-ask with
+  `bin/pi-llm-source ask`; no file means the legacy per-variant behavior.
 - **Harness skill dirs are real directories, linked one skill at a time.** `unfold_dir`
   (utils.sh) creates `~/.claude/skills`, `~/.codex/skills`, `~/.pi/agent/skills` and
   `~/.config/opencode/skills` before their package is stowed, so Stow links each entry of

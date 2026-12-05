@@ -42,6 +42,12 @@ install_profile "shared"
 # terminal, or when fzf is missing. fzf itself arrived with the shared profile.
 stack_ask_if_missing
 
+# Which llama.cpp server do pi and opencode use on this box: the machine itself, or
+# another one on the LAN? Asked once, in this visible pane, and remembered in
+# ~/.pi/agent/llm-source.conf (bin/pi-llm-source). The answer is applied after the
+# variant below, so a remote pick wins over the variant's own default model.
+bash "$DOT_DIR/bin/pi-llm-source" ask-if-missing
+
 # An OS profile only runs when one exists for the detected environment; on any
 # other Linux the shared profile is the whole setup (the old debian/ubuntu
 # variants were dropped -- their tools moved to mise).
@@ -66,6 +72,11 @@ if [[ "$(basename "$OS_DIR")" == "archlinux" ]] && command -v omarchy &>/dev/nul
   echo -e "${INFO}applying ${NORM}omarchy configuration..."
   "$SHELL" "$DOT_DIR/variants/omarchy/setup.sh"
 fi
+
+# Apply the remembered llama.cpp choice (bin/pi-llm-source): rewrite pi's and
+# opencode's provider URLs and model lists after every stow and every variant default,
+# so the answer wins. A box with no answer keeps its legacy per-variant config.
+bash "$DOT_DIR/bin/pi-llm-source" apply
 
 # Offer missing GGUF models on every local-LLM box. The fzf choice is per-run and is
 # not stored in profile.toml. Inside Herdr, the main pane makes the choice instead.

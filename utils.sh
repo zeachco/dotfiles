@@ -460,7 +460,7 @@ function nudge_alacritty_reload() {
 # never replaced by a copy.
 function pi_set_default_model() {
   local provider="${1:-}" model="${2:-}"
-  local file="$DOT_DIR/configs/pi/.pi/agent/settings.json"
+  local file="${PI_SETTINGS:-$DOT_DIR/configs/pi/.pi/agent/settings.json}"
 
   if [[ -z "$provider" || -z "$model" ]]; then
     echo -e "${FAIL}pi_set_default_model: need a provider and a model${NORM}"
@@ -483,7 +483,7 @@ function pi_set_default_model() {
   # Soft check only: models.json is machine state and a provider can legitimately be
   # empty for a moment (llamacpp-discover empties one whose port refuses connections),
   # and a default that is not resident still resolves once the router answers.
-  local models="$DOT_DIR/configs/pi/.pi/agent/models.json"
+  local models="${PI_MODELS:-$DOT_DIR/configs/pi/.pi/agent/models.json}"
   if [[ -f "$models" ]] && ! jq -e --arg p "$provider" '.providers[$p] // empty' "$models" >/dev/null 2>&1; then
     echo -e "${WARN}pi has no '$provider' provider in models.json; the default will not resolve until it does${NORM}"
   fi
@@ -632,6 +632,10 @@ function herdr_fan_out {
   # profile.toml, and the profile job (which re-runs setup.sh
   # with the skips) must not re-ask it in its own workspace.
   stack_ask_if_missing
+  # Same rule for the llama.cpp source question: asked here, in the visible pane, and
+  # not again inside the profile job (DOTFILES_JOB stops ask-if-missing). The profile
+  # job applies the answer after it stows pi and opencode.
+  bash "$DOT_DIR/bin/pi-llm-source" ask-if-missing
   [[ "$variant" == archlinux ]] && jobs+=(sysupdate)
   [[ -n "$variant" && -f "$DOT_DIR/llamacpp/$variant/setup.sh" ]] && stack_enabled llamacpp && jobs+=(llamacpp)
   jobs+=(profile)
