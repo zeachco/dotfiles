@@ -10,6 +10,9 @@
   "worktree": {
     "baseRef": "fresh"
   },
+  "enabledPlugins": {
+    "rust-analyzer-lsp@claude-plugins-official": true
+  },
   "clawdFileProgressEnabled": false,
   "modelSettings": {
     "claude-opus-5": {
@@ -29,8 +32,5 @@
   },
   "skipWorkflowUsageWarning": true,
   "editorMode": "vim",
-  "verbose": true,
-  "enabledPlugins": {
-    "rust-analyzer-lsp@claude-plugins-official": true
-  }
+  "verbose": true
 }
