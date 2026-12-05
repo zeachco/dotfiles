@@ -60,6 +60,17 @@ unchanged (unknown id → 404), and the router stays the LAN-facing endpoint —
 loopback convenience, not a remote surface. The alias's card reports `unloaded` only when the
 router holds nothing, so pi's self-heal (load-before-run) works through it.
 
+### Tier aliases
+
+`auto-small`, `auto-fast` and `auto-smart` resolve to the first model of the tier that the
+router reports `loaded` or `sleeping` (preference order). A tier never loads anything. If no
+member is resident, the request fails with 503 `tier_empty`, and the message lists the members
+that exist but are not loaded, with the `los-load` command for each. Set the members with
+`AUTOROUTER_TIER_<NAME>="a,b,c"` in `llama-autorouter.service` (an empty value removes a tier;
+a new name adds `auto-<name>`). Defaults are in the `TIERS` constant of `autorouter.mjs`. The
+tier cards are in `GET /v1/models`, and `GET /v1/routing` shows each tier's resident and missing
+members. `auto` itself is unchanged.
+
 ### Slot leases: who may start another agent (Arch)
 
 One `llama-server` answers `--parallel N` requests (4 today, set in `models.ini`), so N agents

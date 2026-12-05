@@ -95,6 +95,27 @@ const MAIN_MODEL = process.env.AUTOROUTER_MAIN || "qwen3.8";
 const FAST_MODEL = process.env.AUTOROUTER_FAST || "Qwen3.8-Flash-Next";
 const SWITCH_GIB = Number(process.env.AUTOROUTER_SWITCH_GIB || 48);
 
+// Tier aliases: `auto-<tier>` resolves to the first model of the tier that is resident.
+// A tier never loads anything: with no resident member the request fails and the
+// message names the members to load. AUTOROUTER_TIER_<NAME>="a,b,c" (preference order)
+// replaces the default list of that tier; an empty value removes the tier.
+const TIERS = (() => {
+  const tiers = {
+    small: ["gemma-4-E2B-it-GGUF"],
+    fast: ["GLM-4.7-Flash-UD-Q4_K_XL", "Qwen3.8-Flash-Next"],
+    smart: ["qwen3.8", "DeepSeek-V4-Flash-chat-v2", "GLM-5.3-Flash"],
+  };
+  for (const [key, value] of Object.entries(process.env)) {
+    const m = /^AUTOROUTER_TIER_([A-Z0-9_]+)$/.exec(key);
+    if (!m) continue;
+    const name = m[1].toLowerCase().replace(/_/g, "-");
+    const ids = (value || "").split(",").map((x) => x.trim()).filter(Boolean);
+    if (ids.length > 0) tiers[name] = ids;
+    else delete tiers[name];
+  }
+  return Object.fromEntries(Object.entries(tiers).map(([name, ids]) => [`auto-${name}`, ids]));
+})();
+
 const GIB = 1 << 30;
 const MODELS_CACHE_MS = 3000; // router state changes slowly; do not hit it per request
 const LOAD_WAIT_MS = 120_000;
@@ -273,13 +294,48 @@ async function route() {
   throw new HttpError(503, `timed out waiting for ${DEFAULT_MODEL} to load; check: los-load ${DEFAULT_MODEL}`);
 }
 
+/**
+ * One tier's decision, without side effects: the first member (preference order)
+ * the router reports resident. `target` is null when none is; `missing` then lists
+ * the members the router knows but has not loaded, `unknown` the ones it lacks.
+ */
+async function observeTier(alias) {
+  const ids = TIERS[alias];
+  const models = await upstreamModels();
+  const byId = new Map(models.map((m) => [m.id, m]));
+  const state = (id) => byId.get(id)?.status?.value;
+  const resident = ids.filter((id) => state(id) === "loaded" || state(id) === "sleeping");
+  const target = resident[0] ?? null;
+  return {
+    alias,
+    target,
+    card: target ? byId.get(target) : null,
+    resident,
+    missing: ids.filter((id) => byId.has(id) && !resident.includes(id)),
+    unknown: ids.filter((id) => !byId.has(id)),
+    reason: target ? `${alias}: ${target} resident` : `${alias}: no member resident`,
+  };
+}
+
+/** The 503 for a tier with nothing resident: names what to load by hand. */
+function tierEmptyError(d) {
+  const load = d.missing.map((id) => `los-load ${id}`).join("  |  ");
+  const parts = [`${d.alias}: no model of this tier is loaded.`];
+  if (d.missing.length > 0) parts.push(`Available but not loaded: ${d.missing.join(", ")}. Load one: ${load}`);
+  else parts.push("None of its models exist on the router.");
+  if (d.unknown.length > 0) parts.push(`Not on the router: ${d.unknown.join(", ")}.`);
+  const err = new HttpError(503, parts.join(" "));
+  err.code = "tier_empty";
+  return err;
+}
+
 /** The router-shaped card GET /v1/models serves, mirroring the current target. */
-function autoCard(decision) {
+function autoCard(decision, id = "auto") {
   const card = decision.card;
   const status = card?.status?.value ?? "unloaded";
   return {
-    id: "auto",
-    name: `Auto Router (${UPSTREAM})`,
+    id,
+    name: id === "auto" ? `Auto Router (${UPSTREAM})` : `Auto Router ${id.slice(5)} tier (${decision.resident?.length ?? 0}/${TIERS[id]?.length ?? 0} loaded)`,
     aliases: [],
     tags: ["autorouter"],
     object: "model",
@@ -715,14 +771,24 @@ const server = http.createServer(async (req, res) => {
         log(req.method, path, `upstream down: ${err.message} 502`);
         return json(res, 502, { error: { message: `auto router: upstream ${UPSTREAM} unreachable (${err.message})`, type: "auto_router_error" } });
       }
-      json(res, 200, { object: "list", data: [autoCard(decision)] });
+      const tierCards = [];
+      for (const alias of Object.keys(TIERS)) {
+        const t = await observeTier(alias);
+        tierCards.push({ ...autoCard(t, alias), routing: { target: t.target, reason: t.reason, members: TIERS[alias], resident: t.resident, missing: t.missing } });
+      }
+      json(res, 200, { object: "list", data: [autoCard(decision), ...tierCards] });
       return done(`target=${decision.target}`);
     }
 
     // ---- the live decision ----------------------------------------------------
     if (req.method === "GET" && (path === "/v1/routing" || path === "/routing")) {
       const decision = await observe();
-      json(res, 200, { ...decision, config: { default: DEFAULT_MODEL, main: MAIN_MODEL, fast: FAST_MODEL, switch_gib: SWITCH_GIB } });
+      const tiers = {};
+      for (const alias of Object.keys(TIERS)) {
+        const { card, ...t } = await observeTier(alias);
+        tiers[alias] = t;
+      }
+      json(res, 200, { ...decision, tiers, config: { default: DEFAULT_MODEL, main: MAIN_MODEL, fast: FAST_MODEL, switch_gib: SWITCH_GIB, tiers: TIERS } });
       return done(`target=${decision.target}`);
     }
 
@@ -810,10 +876,16 @@ const server = http.createServer(async (req, res) => {
       let parsed = {};
       try { parsed = JSON.parse(raw.toString("utf8") || "{}"); } catch { /* keep {} */ }
       const id = typeof parsed.model === "string" ? parsed.model : "auto";
-      if (id !== "auto") {
+      if (id !== "auto" && !TIERS[id]) {
         // concrete model: pure pass-through to the router
         await forward(req, res, "/models/load", raw.toString("utf8"), { alias: null, target: id });
         return done(`model=${id}`);
+      }
+      if (TIERS[id]) {
+        // a tier never loads: resident -> ok, else name the members to load by hand
+        const t = await observeTier(id);
+        if (!t.target) throw tierEmptyError(t);
+        return json(res, 200, { model: t.target, status: t.card?.status?.value ?? "loaded", action: "already-resident", reason: t.reason });
       }
       const decision = await observe();
       if (decision.candidates.length > 0) {
@@ -839,6 +911,13 @@ const server = http.createServer(async (req, res) => {
         parsed.model = decision.target;
         await forward(req, res, path, JSON.stringify(parsed), { alias: "auto", target: decision.target });
         return done(`model=auto->${decision.target}`);
+      }
+      if (alias && TIERS[alias]) {
+        const t = await observeTier(alias);
+        if (!t.target) throw tierEmptyError(t);
+        parsed.model = t.target;
+        await forward(req, res, path, JSON.stringify(parsed), { alias, target: t.target });
+        return done(`model=${alias}->${t.target}`);
       }
       const models = await upstreamModels();
       if (!models.some((m) => m.id === alias)) {
