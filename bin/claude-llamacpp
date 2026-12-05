@@ -34,6 +34,14 @@ router_root() {
   local url="${CLAUDE_LLAMACPP_URL:-}"
   if [ -z "$url" ] && [ -r "$LLM_SOURCE_FILE" ] && grep -q '^mode=remote$' "$LLM_SOURCE_FILE"; then
     url="$(sed -n 's/^url=//p' "$LLM_SOURCE_FILE" | head -n 1)"
+    # Validate: URL must be non-empty and start with http:// or https://
+    case "$url" in
+      http://*|https://*) ;;
+      *)
+        echo "claude-llamacpp: invalid url= in $LLM_SOURCE_FILE: '$url' (expected http://host:port or https://host:port)" >&2
+        exit 1
+        ;;
+    esac
   fi
   url="${url:-http://127.0.0.1:7070}"
   url="${url%/}"
@@ -49,6 +57,31 @@ loaded_models() {
 }
 
 for tool in curl jq; do
+
+# Prints "id<TAB>context window" for all models (loaded or not), with status.
+all_models() {
+  curl -fsS --max-time 5 "$1/v1/models" |
+    jq -r '.data[] | "\(.id)	\(.meta.n_ctx // "")	\(.status.value // "loaded")"' 2>/dev/null
+}
+
+# Select a model via fzf.
+select_model() {
+  local models output
+  models=$(all_models "$root")
+  if [ -z "$models" ]; then
+    models=$(loaded_models "$root")
+  fi
+
+  # fzf prompt with description of source
+  output=$(printf '%s' "$models" | fzf --height 40% --reverse     --prompt="Select llama.cpp model> "     --header="Space to toggle loaded, Tab to select"     --bind="space:toggle-preview"     --preview='echo "Model: {2}"; echo "Context: {3}"; echo "Status: {4}"; curl -s "$root/v1/models" | jq ".data[] | select(.id==\"{1}\") | .status.value // \"loaded\""' 2>/dev/null)
+
+  if [ -z "$output" ]; then
+    echo "claude-llamacpp: no model selected" >&2
+    exit 1
+  fi
+
+  printf '%s' "$output" | cut -f 1
+}
   command -v "$tool" >/dev/null 2>&1 || { echo "claude-llamacpp: $tool is missing" >&2; exit 1; }
 done
 
@@ -73,11 +106,8 @@ if [ -z "$models" ]; then
 fi
 
 if [ -z "$model" ]; then
-  model="$(printf '%s\n' "$models" | head -n 1 | cut -f 1)"
-  if [ -z "$model" ]; then
-    echo "claude-llamacpp: no model is loaded on $root. Load one first (los)." >&2
-    exit 1
-  fi
+  model="$(select_model)"
+  source_name="fzf selection"
 else
   source_name="CLAUDE_LLAMACPP_MODEL"
 fi
