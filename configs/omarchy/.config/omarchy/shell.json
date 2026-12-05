@@ -68,16 +68,6 @@
     "lock": 300,
     "screensaver": 150
   },
-  "plugins": [
-    {
-      "id": "olivier.notifications"
-    }
-  ],
-  "version": 1,
-  "disabledPlugins": [
-    "omarchy.notifications"
-  ],
-  "cloneSourceRestores": [
-    "olivier.notifications"
-  ]
+  "plugins": [],
+  "version": 1
 }
