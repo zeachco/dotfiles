@@ -1,5 +1,6 @@
 {
   "bar": {
+    "background": "glassy",
     "centerAnchor": "omarchy.clock",
     "layout": {
       "center": [
@@ -22,6 +23,8 @@
           "id": "omarchy.system-update"
         }
       ],
+      "centerBegin": [],
+      "centerEnd": [],
       "left": [
         {
           "id": "omarchy.menu"
@@ -35,8 +38,8 @@
           "id": "olivier.system-graphs"
         },
         {
-          "id": "olivier.tray",
-          "hidden": []
+          "hidden": [],
+          "id": "olivier.tray"
         },
         {
           "id": "omarchy.agents"
@@ -57,12 +60,9 @@
           "id": "omarchy.power"
         }
       ],
-      "centerBegin": [],
-      "centerEnd": [],
       "tray": []
     },
-    "position": "top",
-    "transparent": false
+    "position": "top"
   },
   "idle": {
     "lock": 300,
