@@ -58,7 +58,7 @@ VLLM_IMAGE_HINT = re.compile(r"gemma-4", re.I)
 DEFAULT_CONTEXT = 131072
 DEFAULT_MAX_TOKENS = 16384
 REASONING_HINT = re.compile(
-    r"(qwen3|deepseek|glm-[45]|gpt-oss|ministral|mistral|kimi|reasoning|think)", re.I
+    r"(qwen[34]|deepseek|glm-[45]|gpt-oss|ministral|mistral|kimi|reasoning|think)", re.I
 )
 # Keep the small Gemma E2B vision model available for explicit selection, but do not
 # expose the other Gemma models in pi. The autorouter never targets Gemma: it only routes

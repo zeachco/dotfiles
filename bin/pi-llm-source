@@ -131,7 +131,7 @@ def per_slot:
 
 def is_chat: ((.architecture.output_modalities // []) | index("text")) != null;
 def has_image: ((.architecture.input_modalities // []) | index("image")) != null;
-def reasoning_guess: (.id | test("qwen3|deepseek|glm-[45]|gpt-oss|ministral|mistral|kimi|reasoning|think"; "i"));
+def reasoning_guess: (.id | test("qwen[34]|deepseek|glm-[45]|gpt-oss|ministral|mistral|kimi|reasoning|think"; "i"));
 def model_ctx: (per_slot) // .context_length // 131072;
 def zero_cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0};
 def chat_models: map(select((.id // "") != "")) | map(select(is_chat));
