@@ -35,7 +35,7 @@
 # oversight -- F16 is what is already on disk here, and matching it keeps re-runs free.
 set -uo pipefail
 
-# fetch()/fetch_dir_model()/hf_ls()/fetch_report() live in _fetch-lib.sh, shared with
+# fetch()/fetch_dir_model()/fetch_report() live in _fetch-lib.sh, shared with
 # fetch-models-osx.sh. The shared version adds a size pre-check: `curl -C -` on an
 # already-complete file makes the CDN answer 416, which --fail turns into a non-zero
 # exit, so the old inline fetch() reported every finished model as FAILED on a re-run.

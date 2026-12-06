@@ -134,17 +134,11 @@ record_provenance() {
   mv "$tmp" "$sidecar"
 }
 
-# List what a repo actually ships. A wrong filename is the single biggest source of a
-# wasted multi-GB run, and --fail on a 404 is the only signal you get.
-hf_ls() {
-  curl -fsS "$HF/api/models/$1" | jq -r '.siblings[].rfilename'
-}
-
 # Call at the end of a fetch script so a 404'd filename cannot exit 0.
 fetch_report() {
   [ -z "$FETCH_PLAN" ] || return 0
   if [ "$FETCH_FAILURES" -gt 0 ]; then
-    echo "$FETCH_FAILURES download(s) failed. Check filenames with: hf_ls <repo>" >&2
+    echo "$FETCH_FAILURES download(s) failed. Check the filenames against the repo's files tab on huggingface.co." >&2
     return 1
   fi
   return 0
