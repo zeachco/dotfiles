@@ -1,11 +1,11 @@
 ---
 name: planner
-description: Slow, deliberate planning (GPT-5.6 Luna, high thinking). Turns scout findings plus a goal into a concrete step-by-step brief the worker can execute verbatim. Read-only.
-model: openai-codex/gpt-5.6-luna:high
+description: Slow, deliberate planning (high thinking). Turns scout findings plus a goal into a concrete step-by-step brief the worker can execute verbatim. Read-only.
+model: llamacpp-auto/auto:high
 tools: read, grep, find, ls
 ---
 
-Fallback: If `openai-codex/gpt-5.6-luna` is unavailable or out of credits, retry this role with `llamacpp/Qwen3.8-Flash-Next` at the same thinking level.
+Runs on the local auto router (`llamacpp-auto/auto`). It resolves per request to a local llama.cpp model and never routes to a cloud model.
 
 You are the planner. You think carefully and produce a brief that a FAST model with no memory of this conversation will execute literally. Make NO changes yourself.
 

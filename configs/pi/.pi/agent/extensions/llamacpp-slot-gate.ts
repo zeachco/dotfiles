@@ -60,7 +60,7 @@
  * async run is done when its result lands.
  *
  * WHAT IT DOES NOT DO.
- *   - Cloud children are not counted: `model: "openai-codex/gpt-5.6-luna"` uses no
+ *   - Cloud children are not counted: any non-llamacpp provider model uses no
  *     local slot, so it is never gated.
  *   - A workflow is counted from the `agent` entries in its `args`. A script
  *     (`workflowScript`) picks its own fan-out: it counts as one child, plus one
@@ -307,7 +307,7 @@ async function directRefusal(children: Child[], ctx: ExtensionContext): Promise<
 				: "The slots can become free later: slot_status shows the count.",
 			"Pick one of these. Do not repeat the same subagent call unchanged:",
 			"1. Do the work in this session instead. This model is already loaded and answering you.",
-			'2. Pass model "openai-codex/gpt-5.6-luna" (or any provider that is not llamacpp) to subagent: a cloud child uses no local slot.',
+			'2. Ask the user, then pass a non-llamacpp model (any cloud provider) to subagent: a cloud child uses no local slot.',
 			"3. Ask for fewer subagents at a time.",
 		].join("\n");
 	}
@@ -416,7 +416,7 @@ function escalate(wanted: number, waitedMs: number, json: any): string {
 		"Pick one of these. Do not repeat the same subagent call unchanged:",
 		"1. slot_wait(seconds=600), then the same subagent call. slot_wait keeps the slot for you, so that call starts.",
 		"2. Do the work in this session instead. This model is already loaded and answering you.",
-		'3. Pass model "openai-codex/gpt-5.6-luna" (or any provider that is not llamacpp) to subagent: a cloud child uses no local slot.',
+		'3. Ask the user, then pass a non-llamacpp model (any cloud provider) to subagent: a cloud child uses no local slot.',
 		"If several subagents were requested and only some fit, send them one at a time with slot_wait between them.",
 	].join("\n");
 }

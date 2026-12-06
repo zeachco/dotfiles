@@ -31,8 +31,11 @@ the description back.
      user pasted/attached an image or asks about one → continue.
 2. Never route this to a local model: the router's `gemma-4-*`
    vision models are kept out of pi's catalog (`llamacpp-sync`, `PI_HIDDEN`),
-   and they are cold and small-context (8k-32k per slot) anyway. The `planner` agent targets
-   GPT-5.6 Luna via OpenAI Codex (`openai-codex/gpt-5.6-luna`), which reads images natively.
+   and they are cold and small-context (8k-32k per slot) anyway. The `planner` agent
+   itself now runs on the local `auto` router, which is text-only, so this skill
+   MUST pass the model explicitly: GPT-5.6 Luna via OpenAI Codex
+   (`openai-codex/gpt-5.6-luna`), which reads images natively. This is the one
+   deliberate cloud exception; the user may revoke it at any time.
 
 ## Step 1 — locate the image bytes
 
@@ -100,11 +103,12 @@ user's most recent paste (or a `read` tool result of a path the user gave).
 
 The subagent is a fresh process that has NOT seen this conversation. Its
 task must be self-contained: exact absolute path, the user's intent
-verbatim, and the output contract. Use the `planner` agent (GPT-5.6 Luna
-via OpenAI Codex):
+verbatim, and the output contract. Use the `planner` agent with the model
+pinned explicitly (the planner profile alone is text-only):
 
 ```
 agent: planner
+model: openai-codex/gpt-5.6-luna
 task:
   You are describing an image for another model that cannot see.
   1. Use the read tool on: <ABSOLUTE_TEMP_PATH>
