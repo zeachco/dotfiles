@@ -11,7 +11,7 @@ if herdr_fan_out_available; then
 fi
 
 # Model-offer gate: ask about missing GGUF models only in setup mode —
-# explicit `dotfiles_setup` / `dotfiles_update --setup` (DOTFILES_SETUP=1),
+# explicit `dotfiles_update --setup` (DOTFILES_SETUP=1),
 # or the first run, when profile.toml does not exist yet. Captured here on
 # purpose: the stacks wizard below writes profile.toml, and a box that
 # already answered must not be asked again on an ordinary ./setup.sh.

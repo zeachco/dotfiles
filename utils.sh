@@ -277,7 +277,7 @@ function stack_install() {
 
 # Ask which stacks this box wants, but only while the answer does not exist:
 # profile.toml is the state, and once written it is never re-asked on its own
-# (re-ask on purpose with `dotfiles_setup` / `dotfiles_update --setup`).
+# (re-ask on purpose with `dotfiles_update --setup`).
 # Always opens the wizard when the file is missing -- no silent skip.
 function stack_ask_if_missing() {
   [[ -f "$PROFILE_TOML" ]] && return 0
@@ -629,8 +629,8 @@ function herdr_fan_out {
   local variant jobs=() job rc_dir ask_rc env_prefix models_ask=0
   variant="$(dotfiles_variant)"
   # Model-offer gate, captured before the stacks wizard below writes profile.toml:
-  # ask only in setup mode (DOTFILES_SETUP=1, set by dotfiles_setup and
-  # dotfiles_update --setup) or on the first run, when profile.toml is missing.
+  # ask only in setup mode (DOTFILES_SETUP=1, set by dotfiles_update --setup)
+  # or on the first run, when profile.toml is missing.
   [[ -n "${DOTFILES_SETUP:-}" || ! -f "$PROFILE_TOML" ]] && models_ask=1
   # The stack question, before any job is built: the llamacpp and profile jobs read
   # profile.toml, and the profile job (which re-runs setup.sh

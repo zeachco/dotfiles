@@ -19,21 +19,16 @@ if [ -z "${MISE_SHELL:-}" ] && command -v mise >/dev/null 2>&1; then
 fi
 
 DOT_DIR="$HOME/dotfiles"
-# dotfiles_setup: re-run the stacks wizard (bin/dotfiles-stack) and apply the answer,
-# without pulling. dotfiles_update --setup does the same inside a full update, right
-# before setup.sh runs, so newly enabled stacks install in the same pass.
-# Both are "setup mode": DOTFILES_SETUP=1 makes setup.sh offer the missing GGUF
-# models (an ordinary ./setup.sh or dotfiles_update does not).
-dotfiles_setup() {
-  mv "$DOT_DIR/profile.toml" "$DOT_DIR/profile.toml.bak"
-  DOTFILES_SETUP=1
-  export DOTFILES_SETUP
-  $SHELL "$DOT_DIR/setup.sh"
-}
+# dotfiles_update: git pull + full setup. --setup (anywhere in the arguments)
+# re-runs the stacks wizard (bin/dotfiles-stack) before setup.sh, so newly
+# enabled stacks install in the same pass; it is also implied when profile.toml
+# is missing — a first run has no stacks answer yet. Setup mode sets
+# DOTFILES_SETUP=1, which makes setup.sh offer the missing GGUF models (an
+# ordinary ./setup.sh or dotfiles_update on a configured box does not).
 dotfiles_update() {
-  # --setup anywhere in the arguments; the wizard opens after the pull, below.
   local dotfiles_stack_setup=""
   case " $* " in *" --setup "*) dotfiles_stack_setup=1 ;; esac
+  [ -f "$DOT_DIR/profile.toml" ] || dotfiles_stack_setup=1
   cd $DOT_DIR || return 1
   git fetch
 

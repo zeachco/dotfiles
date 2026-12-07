@@ -93,7 +93,7 @@ file or key means legacy behaviour: install what the box supports.** Only an exp
   the old values (Linux: 20 GiB margin, half the cores; macOS: no margin, automatic
   threads). `dotfiles-stack cap [percent]` shows or sets it. `LOS_CAP`,
   `LOS_MEMORY_MARGIN` and `LOS_THREADS` override it for one install run.
-- **Re-asking**: `dotfiles_setup` (wizard + apply, no pull) or `dotfiles_update --setup`.
+- **Re-asking**: `dotfiles_update --setup` (also implied when `profile.toml` is missing).
   Surgical CLI edits: `dotfiles-stack enable|disable <id>`, `dotfiles-stack models` to
   open the per-run model download picker, `dotfiles-stack status` to read the file back. fzf cannot
   pre-select existing picks (no such feature), so the re-pick header prints what is on
@@ -292,6 +292,6 @@ All installers follow the same contract: render the artifact, compare with what 
 bash ~/dotfiles/setup.sh   # full, idempotent
 dotfiles_update            # git pull + setup (warns before destroying local work)
 dotfiles_update --setup    # ... and re-run the stacks wizard before applying
-dotfiles_setup             # stacks wizard + apply, no pull
+                           #   (implied automatically when profile.toml is missing)
 source ~/.zshrc            # reload shell state only
 ```
