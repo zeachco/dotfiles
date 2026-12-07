@@ -72,8 +72,11 @@ const REMOTE_ROUTER = { provider: "llamacpp-remote", baseUrl: "http://oli-llms.l
  *  mirroring the routed model (status.args, architecture, context_length), so this
  *  extension consumes it exactly like a router card -- and its self-heal works
  *  through it, because the alias's card goes `unloaded` only when the router itself
- *  holds nothing. Loopback-only, so it exists on the box alone; elsewhere the
- *  provider is registered empty, like llamacpp-remote is here. */
+ *  holds nothing. Loopback-only, so it exists only on a machine that runs the auto
+ *  router: the Arch box and the Mac (com.zeachco.llama-autorouter). The Mac default
+ *  model is `llamacpp-auto/auto`, so the provider must be in ROUTERS there: an empty
+ *  provider makes pi open on the first `llamacpp` model, and the router then loads
+ *  that model. In remote mode the provider is registered empty. */
 const AUTO_ROUTER = { provider: "llamacpp-auto", baseUrl: "http://127.0.0.1:7080/v1" };
 
 /** The saved answer of bin/pi-llm-source: `mode=local|remote`, `url=…` when remote. */
@@ -96,7 +99,7 @@ const ROUTERS =
 	LLM_SOURCE.mode === "remote"
 		? [{ provider: REMOTE_ROUTER.provider, baseUrl: LLM_SOURCE.url || REMOTE_ROUTER.baseUrl }]
 		: process.platform === "darwin"
-			? [LOCAL_ROUTER, REMOTE_ROUTER]
+			? [LOCAL_ROUTER, AUTO_ROUTER, REMOTE_ROUTER]
 			: [LOCAL_ROUTER, AUTO_ROUTER];
 /** The router's own endpoints (POST /models/load, …) live beside /v1, not under it. */
 const routerRoot = (baseUrl: string) => baseUrl.replace(/\/v1\/?$/, "");

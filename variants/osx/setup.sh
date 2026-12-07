@@ -81,11 +81,12 @@ fi
 # A launchd agent runs bin/theme-auto when macOS changes mode.
 "$DOT_DIR/bin/theme-auto" install || echo "theme-auto: install failed, continuing"
 
-# pi opens on the Strix Halo box here: this Mac's own router (llamacpp -> 127.0.0.1:7070)
-# does not serve Qwen3.8-Flash-Next, while oli-llms.local does, registered as the
-# `llamacpp-remote` provider. Both keys are git-stripped (filter.pi-settings), so the Mac
-# and the LLM box can share one tracked settings.json; see pi_set_default_model in utils.sh.
-pi_set_default_model llamacpp-remote Qwen3.8-Flash-Next
+# pi opens on the `auto` alias (com.zeachco.llama-autorouter, :7080), the same as the
+# Arch box: one endpoint that resolves to a model this Mac can serve now, so the session
+# does not name a fixed model. llamacpp/osx/install-autorouter.sh installs the agent.
+# If bin/pi-llm-source is set to `remote`, it replaces this pick after the variant runs.
+# Both keys are git-stripped (filter.pi-settings); see pi_set_default_model in utils.sh.
+pi_set_default_model llamacpp-auto auto
 
 # Generate alacritty os.toml with the absolute herdr path
 # Alacritty uses execve(2) which doesn't search PATH, so we need absolute paths

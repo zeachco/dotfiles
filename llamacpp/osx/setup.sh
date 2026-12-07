@@ -74,6 +74,11 @@ fi
 bash "$SCRIPT_DIR/install.sh" ||
   echo -e "${FAIL}llama router install failed${NORM}"
 
+# The `auto` model alias on :7080 (llamacpp/shared/autorouter.mjs). pi and opencode
+# use it, so no client names a fixed model.
+bash "$SCRIPT_DIR/install-autorouter.sh" ||
+  echo -e "${FAIL}llama auto router install failed${NORM}"
+
 # The model set (~43 GB) is NOT fetched here by default. install_profile runs this
 # file on every `dotfiles_update`, there is no consent step anywhere in the setup
 # flow, and the router does not need models to start -- verifying it boots and

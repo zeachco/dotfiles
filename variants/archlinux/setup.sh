@@ -87,7 +87,7 @@ stow_link opencode
 # resolves to whichever model the box can serve now, so the session never pins a
 # model the router may have evicted. The pick is only re-asserted here so a re-run
 # restores it after a checkout; both keys are git-stripped (filter.pi-settings)
-# because the Mac defaults to llamacpp-remote instead.
+# because they are machine state.
 pi_set_default_model llamacpp-auto auto
 
 # All llama.cpp setup (router install, model fetch check) lives in llamacpp/.

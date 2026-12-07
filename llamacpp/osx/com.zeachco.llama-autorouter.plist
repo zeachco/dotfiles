@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  TEMPLATE. install-autorouter.sh in this directory installs it to
+  ~/Library/LaunchAgents.
+
+  THE AUTO ROUTER: a model-alias proxy in front of the router
+  (com.zeachco.llama-router, :7070). It serves one virtual model, `auto`, that
+  resolves for each request to a model the Mac can serve now. The full policy is in
+  the header of llamacpp/shared/autorouter.mjs. This is the macOS twin of
+  llamacpp/archlinux/llama-autorouter.service.
+
+  launchd does no variable expansion, so install-autorouter.sh substitutes:
+
+    @NODE@     absolute path to node (launchd never PATH-resolves argv[0])
+    @HOME@     $HOME
+    @DOT_DIR@  $DOT_DIR
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.zeachco.llama-autorouter</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>@NODE@</string>
+    <string>@DOT_DIR@/llamacpp/shared/autorouter.mjs</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- Loopback only: the router on :7070 stays the LAN-facing endpoint. -->
+    <key>AUTOROUTER_HOST</key>
+    <string>127.0.0.1</string>
+    <key>AUTOROUTER_PORT</key>
+    <string>7080</string>
+    <key>AUTOROUTER_UPSTREAM</key>
+    <string>http://127.0.0.1:7070</string>
+    <!-- The ids must equal the section names in osx.ini.
+         MAIN resident -> MAIN. Else FAST resident -> FAST. Else the resident chat
+         model with the largest context. Nothing resident -> load DEFAULT.
+         The Mac has no GTT statistics, so the free-memory switch between MAIN and
+         FAST never applies: with both resident, MAIN wins. -->
+    <key>AUTOROUTER_DEFAULT</key>
+    <string>Qwen4-35B-A3B-Q4_K_M</string>
+    <key>AUTOROUTER_MAIN</key>
+    <string>Qwen4-35B-A3B-Q4_K_M</string>
+    <key>AUTOROUTER_FAST</key>
+    <string>Qwen3.8-27B</string>
+    <!-- Tier aliases (auto-small, auto-fast, auto-smart) with the ids of this Mac.
+         A tier never loads a model: it uses the first member that is resident. -->
+    <key>AUTOROUTER_TIER_SMALL</key>
+    <string>gemma-4-E2B-it</string>
+    <key>AUTOROUTER_TIER_FAST</key>
+    <string>GLM-4.7-Flash-UD-Q4_K_XL,Qwen3.8-27B</string>
+    <key>AUTOROUTER_TIER_SMART</key>
+    <string>Qwen4-35B-A3B-Q4_K_M,Qwen3.8-27B</string>
+  </dict>
+
+  <!-- Same session type as the router: it starts at login with it. -->
+  <key>LimitLoadToSessionType</key>
+  <array>
+    <string>Aqua</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <!-- The proxy streams every token. "Interactive" keeps it off the background QoS
+       class (see the same key in com.zeachco.llama-router.plist). -->
+  <key>ProcessType</key>
+  <string>Interactive</string>
+
+  <!-- One log line for each request. launchd does not rotate this file. -->
+  <key>StandardOutPath</key>
+  <string>@HOME@/Library/Logs/llama-router/autorouter.log</string>
+  <key>StandardErrorPath</key>
+  <string>@HOME@/Library/Logs/llama-router/autorouter.log</string>
+</dict>
+</plist>

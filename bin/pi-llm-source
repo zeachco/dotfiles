@@ -43,8 +43,8 @@ OC_CONFIG="${OC_CONFIG:-$HOME/.config/opencode/opencode.json}"
 PI_SEED="$DOT_DIR/configs/pi/.pi/agent/models.seed.json"
 OC_SEED="$DOT_DIR/configs/opencode/.config/opencode/opencode.seed.json"
 FETCH_TIMEOUT="${PI_LLM_TIMEOUT:-5}"
-# The llama.cpp router listens on :7070; the auto alias (:7080) only exists on the
-# LLM box and binds loopback there. Both ports are documented in the header above.
+# The llama.cpp router listens on :7070. The auto alias (:7080) binds loopback, so
+# only the machine that runs it (the Arch box, the Mac) can use it.
 DEFAULT_ROUTER_PORT=7070
 LOCAL_ROUTER_URL="http://127.0.0.1:${DEFAULT_ROUTER_PORT}/v1"
 AUTO_ALIAS_URL="http://127.0.0.1:7080/v1"
@@ -218,7 +218,7 @@ JQ_OC_REMOTE='
 | if $drop_auto == "1" then .provider |= with_entries(select((.key | startswith("llamacpp") | not) or .key == "llamacpp")) else . end
 | (.model // "") as $m
 | if valid_model(.; $m) then .
-  else .model = ("llamacpp/" + $pick) | .small_model = ("llamacpp/" + $pick) end
+  else .model = $pick_ref | .small_model = $pick_ref end
 '
 
 JQ_OC_BASE_ONLY='
@@ -287,7 +287,8 @@ apply_pi_remote() {
   fi
 }
 
-# The auto alias (:7080) exists only on the LLM box, and it binds loopback there.
+# The auto alias (:7080) binds loopback: it is available only on a machine that runs
+# the auto router (the Arch box, the Mac).
 local_auto_available() { fetch_models "$AUTO_ALIAS_URL" >/dev/null 2>&1; }
 
 apply_pi_local() {
@@ -296,7 +297,7 @@ apply_pi_local() {
 
   # Leave the variant's own local default alone unless it still points at the
   # remote provider we just removed. The auto alias is the better pick when the
-  # box runs it; the mac has no :7080, so it opens on a concrete local model.
+  # machine runs it. Without :7080, pi opens on a concrete local model.
   local curp pick
   curp="$(jq -r '.defaultProvider // ""' "$PI_SETTINGS" 2>/dev/null)"
   if [ "$curp" = "llamacpp-remote" ]; then
@@ -312,7 +313,7 @@ apply_pi_local() {
 
 apply_oc() {
   # $1 = url, $2 = drop_auto (1 when remote), $3 = live_file, $4 = have_live
-  local url="$1" drop_auto="$2" live_file="$3" have_live="$4" pick=""
+  local url="$1" drop_auto="$2" live_file="$3" have_live="$4" pick="" pick_ref=""
   [ -f "$OC_CONFIG" ] || { say_warn "no opencode.json at $OC_CONFIG; skipping opencode"; return 0; }
   if ! jq empty "$OC_CONFIG" >/dev/null 2>&1; then
     say_warn "opencode.json has comments or invalid JSON; left untouched (edit provider.llamacpp.options.baseURL to $url)"
@@ -320,9 +321,13 @@ apply_oc() {
   fi
   if [ "$have_live" = 1 ]; then
     pick="$(jq -c "${JQ_COMMON}.data | chat_models" "$live_file" | pick_id)"
+    # The fallback when the configured model is not valid. In local mode the auto
+    # alias is the better pick when this machine runs it, the same as for pi.
+    pick_ref="llamacpp/$pick"
+    if [ "$drop_auto" = 0 ] && local_auto_available; then pick_ref="llamacpp-auto/auto"; fi
     if [ -n "$pick" ] &&
       jq_into "$OC_CONFIG" "$OC_CONFIG" "${JQ_COMMON}${JQ_OC_MODEL}${JQ_OC_REMOTE}" \
-        --arg url "$url" --arg drop_auto "$drop_auto" --arg pick "$pick" \
+        --arg url "$url" --arg drop_auto "$drop_auto" --arg pick_ref "$pick_ref" \
         --slurpfile live "$live_file" --slurpfile seed "$OC_SEED"; then
       say_info "opencode: llamacpp -> $url"
       return 0

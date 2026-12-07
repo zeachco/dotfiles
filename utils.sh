@@ -445,10 +445,9 @@ function nudge_alacritty_reload() {
 
 # ---- pi's startup model, per box ----------------------------------------------------
 # pi has ONE global settings.json (~/.pi/agent/settings.json, Stow-linked to the tracked
-# configs/pi copy), but its startup model differs per box: the Mac's own router does not
-# serve Qwen3.8-Flash-Next, so a Mac opens on the Strix Halo box (oli-llms.local), which
-# models.json registers as the `llamacpp-remote` provider, while the LLM box opens on its
-# own `llamacpp`. Like Claude Code's "model" key, `defaultProvider`/`defaultModel` are
+# configs/pi copy), but its startup model differs per box: the Arch box and the Mac open on
+# their own auto router (`llamacpp-auto/auto`), while a machine without a local router
+# opens on another box through the `llamacpp-remote` provider. Like Claude Code's "model" key, `defaultProvider`/`defaultModel` are
 # machine state inside an otherwise tracked file, so a clean filter strips them in git
 # (filter.pi-settings, registered in variants/shared/setup.sh) and each variant states its
 # own pick here. pi rewrites this same file itself (/model -> Ctrl+S, /settings, its

@@ -237,7 +237,8 @@ no-op there (`is_nixos`).
   verbs (`los-load`, `los-drain`) in `_llama.sh`; the `los` fzf menu over the router; the
   HuggingFace fetch library + GGUF integrity verification; `clone.sh` (clones `~/dev/llama.cpp`
   and starts initial downloads).
-- **`osx/`** — brew install, the router as a launchd *user agent*, the root LaunchDaemon that
+- **`osx/`** — brew install, the router and the auto router (`auto` alias, `:7080`) as launchd
+  *user agents*, the root LaunchDaemon that
   raises Metal's wired-memory cap, `osx.ini` presets, `fetch-models-osx.sh` (opt-in).
 - **`archlinux/`** — the router as one systemd *user* unit on `:7070` (`--no-models-autoload`:
   every load is a `los` action; one `models.ini`, one `~/models/llama`), `fetch-models.sh`, and
