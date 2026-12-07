@@ -43,6 +43,11 @@ OC_CONFIG="${OC_CONFIG:-$HOME/.config/opencode/opencode.json}"
 PI_SEED="$DOT_DIR/configs/pi/.pi/agent/models.seed.json"
 OC_SEED="$DOT_DIR/configs/opencode/.config/opencode/opencode.seed.json"
 FETCH_TIMEOUT="${PI_LLM_TIMEOUT:-5}"
+# The llama.cpp router listens on :7070; the auto alias (:7080) only exists on the
+# LLM box and binds loopback there. Both ports are documented in the header above.
+DEFAULT_ROUTER_PORT=7070
+LOCAL_ROUTER_URL="http://127.0.0.1:${DEFAULT_ROUTER_PORT}/v1"
+AUTO_ALIAS_URL="http://127.0.0.1:7080/v1"
 
 say_info() { echo -e "${INFO}llm${NORM} $*"; }
 say_warn() { echo -e "${WARN}llm${NORM} $*" >&2; }
@@ -80,7 +85,7 @@ normalize_url() {
   u="${u%/v1}"
   case "$u" in
   *:*) ;;
-  *) u="$u:7070" ;;
+  *) u="$u:${DEFAULT_ROUTER_PORT}" ;;
   esac
   printf '%s://%s/v1\n' "$scheme" "$u"
 }
@@ -280,7 +285,7 @@ apply_pi_remote() {
 }
 
 # The auto alias (:7080) exists only on the LLM box, and it binds loopback there.
-local_auto_available() { fetch_models "http://127.0.0.1:7080/v1" >/dev/null 2>&1; }
+local_auto_available() { fetch_models "$AUTO_ALIAS_URL" >/dev/null 2>&1; }
 
 apply_pi_local() {
   [ -f "$PI_MODELS" ] || { say_warn "no pi models.json at $PI_MODELS; skipping pi"; return 0; }
@@ -335,7 +340,7 @@ apply_now() {
     [ -n "$url" ] || { say_fail "remote selected but no url= in $LLM_SOURCE_FILE"; return 1; }
     ;;
   local)
-    url="http://127.0.0.1:7070/v1"
+    url="$LOCAL_ROUTER_URL"
     ;;
   *)
     say_fail "unknown mode '$mode' in $LLM_SOURCE_FILE"; return 1
