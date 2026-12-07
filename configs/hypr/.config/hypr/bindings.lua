@@ -165,11 +165,3 @@ o.rebind(
 -- (via obs-websocket + obs-cmd; see ~/.local/bin/obs-toggle-scene).
 o.bind("SUPER + E", "OBS: toggle scene", os.getenv("HOME") .. "/.local/bin/obs-toggle-scene")
 
--- SUPER + F2: push-to-talk → Hermes. Hold to talk, release to send (beep on press).
-o.bind_hold(
-  "SUPER + F2",
-  "Voice ask Hermes (hold to talk)",
-  os.getenv("HOME") .. "/dotfiles/bin/voice-ask hold start",
-  "Stop voice ask",
-  os.getenv("HOME") .. "/dotfiles/bin/voice-ask hold stop"
-)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fetch the macOS router's model set. ~50 GB. Resumable and idempotent: re-run to
+# Fetch the macOS router's model set. ~85 GB. Resumable and idempotent: re-run to
 # continue an interrupted download; a completed file is skipped, not re-reported as
 # failed. Safe to run while the router is up -- a directory that appears mid-run is
 # picked up on the next router restart (`los-restart`).
@@ -73,6 +73,19 @@ fetch unsloth/GLM-4.7-Flash-GGUF GLM-4.7-Flash-UD-Q4_K_XL.gguf "$MODELS"
 # The Mac router autoloads: the first classify call loads it (7.58 GiB, see osx.ini).
 fetch ggml-org/Bespoke-Nimble-9B-v3-GGUF Bespoke-Nimble-9B-v3-Q4_K_M.gguf "$MODELS"
 
+# --- id: Qwen4-35B-A3B-Q4_K_M -- ~31 GiB, 3 shards + 0.6 GiB projector. -----------
+# Added 2026-12-07. Same files as the Ryzen box (llamacpp/archlinux/fetch-models.sh).
+# Only Q4_K_M: the Q8_0 variant (~46 GiB) does not fit in 48 GiB of unified memory.
+# ~31 GiB of weights is close to the Metal wired limit (~36 GiB), so unload the other
+# models first (`los-unload <id>`). Needs a llama.cpp build with the qwen4exp
+# architecture: run llamacpp/osx/update.sh, then los-restart.
+# Shard 00001 holds metadata only. All shards MUST share one subdirectory; the
+# directory name is the model id.
+for n in 1 2 3; do
+  fetch ggml-org/Qwen4-35B-A3B-GGUF "Qwen4-35B-A3B-Q4_K_M-0000$n-of-00003.gguf" "$MODELS/Qwen4-35B-A3B-Q4_K_M"
+done
+fetch ggml-org/Qwen4-35B-A3B-GGUF mmproj-Qwen4-35B-A3B-Q8_0.gguf "$MODELS/Qwen4-35B-A3B-Q4_K_M"
+
 # --- MTP draft heads ------- 1.57 GB total. Optional speculative decode. ----------
 # Cheap enough to always have on disk; wiring them up is a commented-out block at the
 # bottom of llamacpp/osx/osx.ini, to be enabled one model at a time after reading the
@@ -92,7 +105,7 @@ routers_reload 7070
 echo
 echo "Confirm the ids the router actually assigned (restart with los-restart if it was down):"
 echo "  los-models"
-echo "They must be exactly: gemma-4-E2B-it, Qwen3.8-27B, GLM-4.7-Flash-UD-Q4_K_XL, Bespoke-Nimble-9B-v3-Q4_K_M"
+echo "They must be exactly: gemma-4-E2B-it, Qwen3.8-27B, GLM-4.7-Flash-UD-Q4_K_XL, Bespoke-Nimble-9B-v3-Q4_K_M, Qwen4-35B-A3B-Q4_K_M"
 echo "Cross-check them against llamacpp/osx/osx.ini with: los-check"
 
 fetch_report

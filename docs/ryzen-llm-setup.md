@@ -1082,7 +1082,7 @@ touching pi's config.
 ### herdr
 
 `herdr` is a terminal workspace manager, not an LLM client — it starts _other_ agents in panes
-(`--kind` accepts `pi`, `opencode`, `hermes`, `claude`, `codex`, …). There is no base URL or model to
+(`--kind` accepts `pi`, `opencode`, `claude`, `codex`, …). There is no base URL or model to
 configure in `config.toml`; the model comes from whichever agent runs in the pane, and per-launch
 overrides pass through after `--`:
 

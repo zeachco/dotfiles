@@ -107,8 +107,7 @@
   </dict>
 
   <!-- Aqua ONLY, on purpose:
-       * Metal wants a GUI login session. Adding <string>Background</string> (as
-         ai.hermes.gateway.plist does) would let launchd also start this job in a
+       * Metal wants a GUI login session. Adding <string>Background</string> would let launchd also start this job in a
          non-GUI ssh session: a second instance fighting for :7070, and in that
          session a Metal device that may fail to create -> silent CPU inference.
        * Consequence accepted: the router starts at LOGIN, not boot, and is torn
