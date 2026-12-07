@@ -90,6 +90,7 @@ import { Readable, Transform } from "node:stream";
 const HOST = process.env.AUTOROUTER_HOST || "127.0.0.1";
 const PORT = Number(process.env.AUTOROUTER_PORT || 7080);
 const UPSTREAM = (process.env.AUTOROUTER_UPSTREAM || "http://127.0.0.1:7070").replace(/\/+$/, "");
+const UPSTREAM_TIMEOUT_MS = 2000; // how long a probe of the real router may take before we call it down
 const DEFAULT_MODEL = process.env.AUTOROUTER_DEFAULT || "Qwen3.8-Flash-Next";
 const MAIN_MODEL = process.env.AUTOROUTER_MAIN || "qwen3.8";
 const FAST_MODEL = process.env.AUTOROUTER_FAST || "Qwen3.8-Flash-Next";
@@ -366,12 +367,14 @@ function autoCard(decision, id = "auto") {
 // slot is back within one TTL.
 
 const SLOT_HEADROOM = Math.max(0, Number(process.env.AUTOROUTER_SLOT_HEADROOM ?? 1));
-const LEASE_TTL_MS = Math.max(15_000, Number(process.env.AUTOROUTER_SLOT_TTL_MS ?? 90_000));
+const LEASE_MIN_TTL_MS = 15_000; // floor for a client-asked TTL; below it we use the default
+const LEASE_TTL_MS = Math.max(LEASE_MIN_TTL_MS, Number(process.env.AUTOROUTER_SLOT_TTL_MS ?? 90_000));
 const LEASE_MAX_TTL_MS = 600_000;
 const SLOTS_ACCOUNT = process.env.AUTOROUTER_SLOT_ACCOUNT === "lease+busy" ? "lease+busy" : "lease";
 const SLOTS_STATE_CACHE_MS = 1_000;
 const SLOTS_POLL_MS = 500;
 const MAX_LEASES = 32;
+const TOKEN_DISPLAY_LEN = 8; // token prefix shown in /v1/slots output and gone lists
 
 /** token -> {token, client, pane, kind, model, at, expires} */
 const leases = new Map();
@@ -406,7 +409,7 @@ async function busySlots(modelId, loaded) {
   if (slotsStateCache.key === modelId && now - slotsStateCache.at < SLOTS_STATE_CACHE_MS) return slotsStateCache.busy;
   let busy;
   try {
-    const res = await fetch(`${UPSTREAM}/slots?model=${encodeURIComponent(modelId)}`, { signal: AbortSignal.timeout(2000) });
+    const res = await fetch(`${UPSTREAM}/slots?model=${encodeURIComponent(modelId)}`, { signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) });
     if (res.ok) {
       const arr = await res.json();
       if (Array.isArray(arr)) {
@@ -472,7 +475,7 @@ async function slotsView() {
     free: card ? Math.max(0, total - used - SLOT_HEADROOM) : 0,
     waiters,
     holders: held.map((l) => ({
-      token: l.token.slice(0, 8),
+      token: l.token.slice(0, TOKEN_DISPLAY_LEN),
       client: l.client,
       pane: l.pane,
       kind: l.kind,
@@ -502,7 +505,7 @@ async function claimLease(body) {
   const kind = typeof body?.kind === "string" && body.kind.trim() ? body.kind.trim().slice(0, 32) : "agent";
   const pane = typeof body?.pane === "string" && body.pane.trim() ? body.pane.trim().slice(0, 32) : null;
   const asked = Number(body?.ttl);
-  const ttl = Number.isFinite(asked) && asked >= 15_000 && asked <= LEASE_MAX_TTL_MS ? asked : LEASE_TTL_MS;
+  const ttl = Number.isFinite(asked) && asked >= LEASE_MIN_TTL_MS && asked <= LEASE_MAX_TTL_MS ? asked : LEASE_TTL_MS;
   const now = Date.now();
 
   const token = typeof body?.token === "string" ? body.token : null;
@@ -540,7 +543,7 @@ async function claimLease(body) {
 async function renewLeases(body) {
   const tokens = Array.isArray(body?.token) ? body.token : [body?.token];
   const asked = Number(body?.ttl);
-  const ttl = Number.isFinite(asked) && asked >= 15_000 && asked <= LEASE_MAX_TTL_MS ? asked : LEASE_TTL_MS;
+  const ttl = Number.isFinite(asked) && asked >= LEASE_MIN_TTL_MS && asked <= LEASE_MAX_TTL_MS ? asked : LEASE_TTL_MS;
   const now = Date.now();
   const renewed = [];
   const gone = [];
@@ -548,12 +551,12 @@ async function renewLeases(body) {
     const token = String(raw ?? "");
     const lease = leases.get(token);
     if (!lease) {
-      gone.push(token.slice(0, 8));
+      gone.push(token.slice(0, TOKEN_DISPLAY_LEN));
       continue;
     }
     if (lease.expires <= now) {
       leases.delete(token);
-      gone.push(token.slice(0, 8));
+      gone.push(token.slice(0, TOKEN_DISPLAY_LEN));
       continue;
     }
     lease.expires = now + ttl;
@@ -794,7 +797,7 @@ const server = http.createServer(async (req, res) => {
 
     // ---- liveness ---------------------------------------------------------------
     if (req.method === "GET" && path === "/health") {
-      const up = await fetch(`${UPSTREAM}/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok).catch(() => false);
+      const up = await fetch(`${UPSTREAM}/health`, { signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) }).then((r) => r.ok).catch(() => false);
       return json(res, up ? 200 : 503, { status: up ? "ok" : "degraded", upstream: UPSTREAM, upstream_healthy: up });
     }
 
@@ -838,7 +841,7 @@ const server = http.createServer(async (req, res) => {
       for (const token of tokens) {
         const lease = leases.get(token);
         if (!lease) {
-          gone.push(token.slice(0, 8));
+          gone.push(token.slice(0, TOKEN_DISPLAY_LEN));
           continue;
         }
         first ??= lease;
@@ -948,7 +951,7 @@ server.listen(PORT, HOST, async () => {
     `default=${DEFAULT_MODEL} main=${MAIN_MODEL} fast=${FAST_MODEL} switch=${SWITCH_GIB} GiB)`
   );
   try {
-    const up = await fetch(`${UPSTREAM}/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok).catch(() => false);
+    const up = await fetch(`${UPSTREAM}/health`, { signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) }).then((r) => r.ok).catch(() => false);
     console.error(`auto-router upstream ${UPSTREAM} ${up ? "healthy" : "NOT reachable (it may still be starting)"}`);
   } catch {
     console.error("auto-router upstream health check failed");
