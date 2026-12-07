@@ -1,0 +1,50 @@
+{
+  "$schema": "https://unpkg.com/oh-my-opencode-slim@latest/oh-my-opencode-slim.schema.json",
+  "preset": "llamacpp",
+  "presets": {
+    "llamacpp": {
+      "orchestrator": {
+        "model": "llamacpp-auto/auto",
+        "options": {
+          "reasoningEffort": "none"
+        }
+      },
+      "oracle": {
+        "model": "llamacpp-auto/auto",
+        "options": {
+          "reasoningEffort": "none"
+        }
+      },
+      "librarian": {
+        "model": "llamacpp-auto/auto",
+        "options": {
+          "reasoningEffort": "none"
+        }
+      },
+      "explorer": {
+        "model": "llamacpp-auto/auto",
+        "options": {
+          "reasoningEffort": "none"
+        }
+      },
+      "designer": {
+        "model": "llamacpp-auto/auto",
+        "options": {
+          "reasoningEffort": "none"
+        }
+      },
+      "fixer": {
+        "model": "llamacpp-auto/auto",
+        "options": {
+          "reasoningEffort": "none"
+        }
+      },
+      "council": {
+        "model": "llamacpp-auto/auto",
+        "options": {
+          "reasoningEffort": "none"
+        }
+      }
+    }
+  }
+}
