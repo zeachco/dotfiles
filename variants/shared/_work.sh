@@ -5,8 +5,8 @@
 # ==============================================================================
 
 # Toggle work mode: Google Chrome as the default browser and Slack running.
-# Off swaps the default back to Chromium and closes Slack.
-# Usage: work [0|false|off]
+# Off swaps the default to Brave Origin and closes Slack.
+# Usage: work [1]  -> Chrome;  work [0|false|off] -> Brave Origin (default: 1)
 work() {
   local enabled=true
   case "${1:-}" in
@@ -25,8 +25,8 @@ work() {
     pgrep -x slack >/dev/null || (setsid uwsm-app -- slack >/dev/null 2>&1 </dev/null &)
     echo "work: on (Google Chrome, Slack started)"
   else
-    env -u BROWSER xdg-settings set default-web-browser chromium.desktop || return 1
+    env -u BROWSER xdg-settings set default-web-browser brave-origin.desktop || return 1
     pkill -x slack
-    echo "work: off (Chromium, Slack closed)"
+    echo "work: off (Brave Origin, Slack closed)"
   fi
 }
