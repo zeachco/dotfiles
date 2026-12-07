@@ -42,7 +42,18 @@
           "id": "olivier.tray"
         },
         {
-          "id": "omarchy.agents"
+          "id": "omarchy.agents",
+          "providers": {
+            "codex": {
+              "enabled": false
+            },
+            "claude": {
+              "enabled": false
+            },
+            "openrouter": {
+              "enabled": false
+            }
+          }
         },
         {
           "id": "omarchy.bluetooth"
