@@ -30,7 +30,11 @@ if [[ ! -f "$settings" ]]; then
 fi
 
 echo "Ensuring pi packages from $settings ..."
-mapfile -t packages < <(jq -r '.packages[]? | select(type=="string")' "$settings" 2>/dev/null)
+# while-read, not mapfile: macOS bash 3.2 has no mapfile.
+packages=()
+while IFS= read -r pkg; do
+  packages+=("$pkg")
+done < <(jq -r '.packages[]? | select(type=="string")' "$settings" 2>/dev/null)
 
 if (( ${#packages[@]} == 0 )); then
   echo "no pi packages declared in settings.json"

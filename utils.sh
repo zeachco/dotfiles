@@ -604,9 +604,14 @@ function herdr_models_job_wanted {
   models_box
 }
 
+# Print the recorded workspace id (kind=ws) or pane id (kind=pane) of a job.
+function herdr_job_id {
+  cat "$1/$2.$3"
+}
+
 # Open a workspace for one job and start bin/dotfiles-job in it. Records the ids in the
-# caller's ws_of/pane_of (dynamic scope: the arrays are declared in herdr_fan_out, which is
-# the only caller). $3 is an env prefix for the command -- the only way to hand a variable
+# $rc_dir/<job>.ws and <job>.pane (read back with herdr_job_id; macOS bash 3.2 has no
+# associative arrays, so files replace a map). $3 is an env prefix for the command -- the only way to hand a variable
 # to a pane, since the pane inherits the Herdr server's environment, not this shell's.
 function herdr_start_job {
   local job="$1" rc_dir="$2" prefix="${3:-}" result ws pane
@@ -616,8 +621,8 @@ function herdr_start_job {
   }
   ws=$(echo "$result" | jq -r '.result.workspace.workspace_id')
   pane=$(echo "$result" | jq -r '.result.root_pane.pane_id')
-  ws_of[$job]="$ws"
-  pane_of[$job]="$pane"
+  echo "$ws" >"$rc_dir/$job.ws"
+  echo "$pane" >"$rc_dir/$job.pane"
   herdr pane run "$pane" "${prefix}bash '$DOT_DIR/bin/dotfiles-job' $job '$rc_dir'" >/dev/null || {
     echo -e "${FAIL}herdr pane run failed for $job${NORM}"
     return 1
@@ -645,7 +650,6 @@ function herdr_fan_out {
   jobs+=(profile)
 
   rc_dir="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-update.XXXXXX")"
-  declare -A ws_of pane_of
   echo -e "${INFO}herdr ${NORM}running in parallel: ${jobs[*]}"
   for job in "${jobs[@]}"; do
     herdr_start_job "$job" "$rc_dir" || return 1
@@ -683,15 +687,15 @@ function herdr_fan_out {
           # A successful models job closes right away, and it is the one job whose output
           # says what actually landed -- print the tail before the pane goes.
           [[ "$job" == models ]] &&
-            herdr pane read "${pane_of[$job]}" --source recent-unwrapped --lines 6 2>/dev/null | sed 's/^/    /'
-          herdr workspace close "${ws_of[$job]}" >/dev/null
+            herdr pane read "$(herdr_job_id "$rc_dir" "$job" pane)" --source recent-unwrapped --lines 6 2>/dev/null | sed 's/^/    /'
+          herdr workspace close "$(herdr_job_id "$rc_dir" "$job" ws)" >/dev/null
         else
-          echo -e "${FAIL}failed ${NORM}$job (rc $rc), workspace ${ws_of[$job]} left open:"
-          herdr pane read "${pane_of[$job]}" --source recent-unwrapped --lines 15 2>/dev/null | sed 's/^/    /'
+          echo -e "${FAIL}failed ${NORM}$job (rc $rc), workspace $(herdr_job_id "$rc_dir" "$job" ws) left open:"
+          herdr pane read "$(herdr_job_id "$rc_dir" "$job" pane)" --source recent-unwrapped --lines 15 2>/dev/null | sed 's/^/    /'
           echo
           failed+=("$job")
         fi
-      elif ! herdr workspace get "${ws_of[$job]}" &>/dev/null; then
+      elif ! herdr workspace get "$(herdr_job_id "$rc_dir" "$job" ws)" &>/dev/null; then
         echo -e "${FAIL}workspace for $job was closed before it finished${NORM}"
         failed+=("$job")
       else
