@@ -24,7 +24,8 @@ DOT_DIR="$HOME/dotfiles"
 # enabled stacks install in the same pass; it is also implied when profile.toml
 # is missing — a first run has no stacks answer yet. Setup mode sets
 # DOTFILES_SETUP=1, which makes setup.sh offer the missing GGUF models (an
-# ordinary ./setup.sh or dotfiles_update on a configured box does not).
+# ordinary ./setup.sh or dotfiles_update on a configured box does not). ./setup.sh --setup
+# does the same as dotfiles_update --setup.
 dotfiles_update() {
   local dotfiles_stack_setup=""
   case " $* " in *" --setup "*) dotfiles_stack_setup=1 ;; esac

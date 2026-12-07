@@ -50,7 +50,7 @@ management. This file keeps only the map and the gotchas.
   travel from `--select-out` into the job's `LOS_FETCH_SELECT`, so `--ask` + picker without
   `--select-out` exits 2 rather than silently downloading the whole plan; esc = nothing,
   offered again next time. The offer only happens in setup mode: `DOTFILES_SETUP=1` (set by
-  `dotfiles_update --setup`, also implied on the first run, when `profile.toml` is missing);
+  `dotfiles_update --setup` or `./setup.sh --setup`, also implied on the first run, when `profile.toml` is missing);
   an ordinary `./setup.sh` on a configured box never asks. `DOTFILES_SKIP_MODELS=1` drops
   the job. The profile job re-runs `setup.sh` with `DOTFILES_JOB` set plus
   `DOTFILES_SKIP_SYSUPDATE` / `DOTFILES_SKIP_LLAMACPP`, so a new long step must honour a

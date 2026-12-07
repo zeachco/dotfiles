@@ -3,6 +3,17 @@
 
 echo "Will install using $SHELL ($0)"
 
+# --setup: same as `dotfiles_update --setup` without the git reset. Re-run the stacks
+# wizard (it rewrites profile.toml) and switch on setup mode, so the missing-model
+# offer happens. A missing profile.toml gets the same treatment further down.
+case " $* " in
+*" --setup "*)
+  bash "$DOT_DIR/bin/dotfiles-stack" setup || exit 1
+  DOTFILES_SETUP=1
+  export DOTFILES_SETUP
+  ;;
+esac
+
 # Inside Herdr the long steps (system update, llama.cpp rebuild, profile install)
 # run in parallel workspaces; this thread only waits on them. See herdr_fan_out.
 if herdr_fan_out_available; then
