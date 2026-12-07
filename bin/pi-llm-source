@@ -229,24 +229,37 @@ write_through() {
   cat "$src" >"$dst"
 }
 
-# ---- apply -----------------------------------------------------------------------
-apply_pi_remote() {
-  local url="$1" live_file="$2" have_live="$3" tmp
-  [ -f "$PI_MODELS" ] || { say_warn "no pi models.json at $PI_MODELS; skipping pi"; return 0; }
+# One jq transform, written through the stow link: $1 = destination file, $2 = input
+# file, $3 = jq program, the rest = jq options (--arg, --slurpfile, ...). Refuses an
+# empty result (a failed jq is never a config) and cleans up on every path.
+jq_into() {
+  local dst="$1" src="$2" prog="$3" tmp
+  shift 3
   tmp="$(mktemp)" || return 1
-  if [ "$have_live" = 1 ]; then
-    jq --arg url "$url" --slurpfile live "$live_file" --slurpfile seed "$PI_SEED" \
-      "${JQ_COMMON}${JQ_PI_MODEL}${JQ_PI_REMOTE}" "$PI_MODELS" >"$tmp"
-  else
-    jq --arg url "$url" --slurpfile seed "$PI_SEED" \
-      "${JQ_PI_REMOTE_OFFLINE}" "$PI_MODELS" >"$tmp"
-  fi || { rm -f "$tmp"; say_fail "could not update $PI_MODELS"; return 1; }
-  if ! write_through "$tmp" "$PI_MODELS"; then
+  if ! jq "$@" "$prog" "$src" >"$tmp"; then
     rm -f "$tmp"
-    say_fail "could not update $PI_MODELS"
+    say_fail "could not update $dst"
+    return 1
+  fi
+  if ! write_through "$tmp" "$dst"; then
+    rm -f "$tmp"
+    say_fail "could not update $dst"
     return 1
   fi
   rm -f "$tmp"
+}
+
+# ---- apply -----------------------------------------------------------------------
+apply_pi_remote() {
+  local url="$1" live_file="$2" have_live="$3"
+  [ -f "$PI_MODELS" ] || { say_warn "no pi models.json at $PI_MODELS; skipping pi"; return 0; }
+  if [ "$have_live" = 1 ]; then
+    jq_into "$PI_MODELS" "$PI_MODELS" "${JQ_COMMON}${JQ_PI_MODEL}${JQ_PI_REMOTE}" \
+      --arg url "$url" --slurpfile live "$live_file" --slurpfile seed "$PI_SEED" || return 1
+  else
+    jq_into "$PI_MODELS" "$PI_MODELS" "$JQ_PI_REMOTE_OFFLINE" \
+      --arg url "$url" --slurpfile seed "$PI_SEED" || return 1
+  fi
 
   local ids pick curp curm
   ids="$(jq -c '.providers["llamacpp-remote"].models // []' "$PI_MODELS")"
@@ -270,17 +283,8 @@ apply_pi_remote() {
 local_auto_available() { fetch_models "http://127.0.0.1:7080/v1" >/dev/null 2>&1; }
 
 apply_pi_local() {
-  local tmp
   [ -f "$PI_MODELS" ] || { say_warn "no pi models.json at $PI_MODELS; skipping pi"; return 0; }
-  tmp="$(mktemp)" || return 1
-  jq --slurpfile seed "$PI_SEED" "$JQ_PI_LOCAL" "$PI_MODELS" >"$tmp" ||
-    { rm -f "$tmp"; say_fail "could not update $PI_MODELS"; return 1; }
-  if ! write_through "$tmp" "$PI_MODELS"; then
-    rm -f "$tmp"
-    say_fail "could not update $PI_MODELS"
-    return 1
-  fi
-  rm -f "$tmp"
+  jq_into "$PI_MODELS" "$PI_MODELS" "$JQ_PI_LOCAL" --slurpfile seed "$PI_SEED" || return 1
 
   # Leave the variant's own local default alone unless it still points at the
   # remote provider we just removed. The auto alias is the better pick when the
@@ -300,32 +304,24 @@ apply_pi_local() {
 
 apply_oc() {
   # $1 = url, $2 = drop_auto (1 when remote), $3 = live_file, $4 = have_live
-  local url="$1" drop_auto="$2" live_file="$3" have_live="$4" tmp pick wrote=0
+  local url="$1" drop_auto="$2" live_file="$3" have_live="$4" pick=""
   [ -f "$OC_CONFIG" ] || { say_warn "no opencode.json at $OC_CONFIG; skipping opencode"; return 0; }
   if ! jq empty "$OC_CONFIG" >/dev/null 2>&1; then
     say_warn "opencode.json has comments or invalid JSON; left untouched (edit provider.llamacpp.options.baseURL to $url)"
     return 0
   fi
-  tmp="$(mktemp)" || return 1
   if [ "$have_live" = 1 ]; then
     pick="$(jq -c "${JQ_COMMON}.data | chat_models" "$live_file" | pick_id)"
-    if [ -n "$pick" ]; then
-      jq --arg url "$url" --arg drop_auto "$drop_auto" --arg pick "$pick" \
-        --slurpfile live "$live_file" --slurpfile seed "$OC_SEED" \
-        "${JQ_COMMON}${JQ_OC_MODEL}${JQ_OC_REMOTE}" "$OC_CONFIG" >"$tmp" && wrote=1
+    if [ -n "$pick" ] &&
+      jq_into "$OC_CONFIG" "$OC_CONFIG" "${JQ_COMMON}${JQ_OC_MODEL}${JQ_OC_REMOTE}" \
+        --arg url "$url" --arg drop_auto "$drop_auto" --arg pick "$pick" \
+        --slurpfile live "$live_file" --slurpfile seed "$OC_SEED"; then
+      say_info "opencode: llamacpp -> $url"
+      return 0
     fi
   fi
-  if [ "$wrote" != 1 ]; then
-    jq --arg url "$url" --arg drop_auto "$drop_auto" --slurpfile seed "$OC_SEED" \
-      "${JQ_OC_BASE_ONLY}" "$OC_CONFIG" >"$tmp" ||
-      { rm -f "$tmp"; say_fail "could not update $OC_CONFIG"; return 1; }
-  fi
-  if ! write_through "$tmp" "$OC_CONFIG"; then
-    rm -f "$tmp"
-    say_fail "could not update $OC_CONFIG"
-    return 1
-  fi
-  rm -f "$tmp"
+  jq_into "$OC_CONFIG" "$OC_CONFIG" "$JQ_OC_BASE_ONLY" \
+    --arg url "$url" --arg drop_auto "$drop_auto" --slurpfile seed "$OC_SEED" || return 1
   say_info "opencode: llamacpp -> $url"
 }
 
