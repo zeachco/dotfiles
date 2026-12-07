@@ -182,7 +182,7 @@ _set rr "cargo run --release --"
 _set bb "cargo build --release --no-default-features"
 alias lll="los"
 alias wa="work-agent"
-alias secrets="bwload"
+alias secrets="pp"
 # fuzzy-search all systemd services; Enter follows the logs of the selected one (Ctrl+C quits)
 deamons() {
   local svc
@@ -292,19 +292,26 @@ repos() {
       git clone "git@$host:$slug.git" || return 1
     fi
     cd "$dev_dir/$name" || return 1
-    secrets
     # fresh clone: install the toolchain and fetch the env; both are allowed to fail
     mise install
-    bwload
+    pp
   fi
 
   # auto-enter devbox shell if the repo has one
   check_for_devbox
 }
 
-bwload() {
+# pp — write .env from the project's env template, with the password manager the
+# template declares. Two styles:
+#   Old style: a provider comment in the first 3 lines — `# bw "Item"`, `# pp "Item"`,
+#     or `# op "Item"` — dumps that item's notes field into .env as the whole file.
+#   New style: no comment. The template carries `{{ op://Vault/Item/field }}` or
+#     `{{ pass://Vault/Item/field }}` references. The first protocol found in the
+#     file wins, and that manager's native injector renders .env (`op inject` or
+#     `pass-cli inject`, both write mode 0600).
+pp() {
   local supported_files=(".env.example" "example.env" ".env.bw")
-  local env_file="" header="" secret_cli="" item_name="" op_item=""
+  local env_file="" header="" secret_cli="" item_name="" proto="" op_item=""
 
   # Find the first supported file that exists
   for file in "${supported_files[@]}"; do
@@ -320,49 +327,76 @@ bwload() {
     return 1
   fi
 
-  # The provider declaration must be in one of the first three lines. Extra words
-  # between the provider and quoted item name are intentionally ignored.
+  # Old style: the provider declaration must be in one of the first three lines.
+  # Extra words between the provider and quoted item name are intentionally ignored.
   header=$(head -n 3 "$env_file" | grep -E '^[[:space:]]*#[[:space:]]*(bw|pp|op)([[:space:]]+[^\"]*)?[[:space:]]+"[^"]+"' | head -n 1)
-  if [ -z "$header" ]; then
-    echo "No supported secret-provider declaration found in the first 3 lines of $env_file"
-    echo 'Expected: # bw "Item name", # pp "Item name", or # op "Item name"'
-    return 1
+  if [ -n "$header" ]; then
+    secret_cli=$(printf '%s\n' "$header" | sed -E 's/^[[:space:]]*#[[:space:]]*(bw|pp|op).*/\1/')
+    item_name=$(printf '%s\n' "$header" | sed -E 's/^[^\"]*"([^\"]+)".*$/\1/')
+
+    if [ -z "$item_name" ]; then
+      echo "No quoted item name found in $env_file"
+      return 1
+    fi
+
+    echo "Using $env_file"
+    case "$secret_cli" in
+      bw)
+        command -v bw >/dev/null 2>&1 || { echo "Bitwarden CLI (bw) is not installed"; return 1; }
+        echo "Fetching '$item_name' from Bitwarden..."
+        bw sync || return 1
+        bw get notes "$item_name" >.env
+        ;;
+      pp)
+        command -v pass-cli >/dev/null 2>&1 || { echo "Proton Pass CLI (pass-cli) is not installed"; return 1; }
+        echo "Fetching '$item_name' from Proton Pass..."
+        pass-cli item view --item-title "$item_name" --field note >.env
+        ;;
+      op)
+        command -v op >/dev/null 2>&1 || { echo "1Password CLI (op) is not installed"; return 1; }
+        command -v jq >/dev/null 2>&1 || { echo "jq is required for 1Password item extraction"; return 1; }
+        echo "Fetching '$item_name' from 1Password..."
+        op_item=$(op item get "$item_name" --fields notesPlain --reveal --format json) || return 1
+        printf '%s\n' "$op_item" | jq -er '.fields[] | select(.id == "notesPlain" or .label == "notes") | .value' >.env || return 1
+        ;;
+    esac
+
+    if [ $? -eq 0 ]; then
+      echo ".env file created successfully"
+    else
+      echo "Failed to fetch '$item_name' from $secret_cli"
+      return 1
+    fi
+    return
   fi
 
-  secret_cli=$(printf '%s\n' "$header" | sed -E 's/^[[:space:]]*#[[:space:]]*(bw|pp|op).*/\1/')
-  item_name=$(printf '%s\n' "$header" | sed -E 's/^[^\"]*"([^\"]+)".*$/\1/')
-
-  if [ -z "$item_name" ]; then
-    echo "No quoted item name found in $env_file"
-    return 1
-  fi
-
+  # New style: no provider comment. Grep the file for secret references; the first
+  # protocol found in the file wins. -f / --force skips the overwrite prompt.
+  proto=$(grep -oE '[{][{][[:space:]]*(op|pass)://' "$env_file" | head -n 1)
   echo "Using $env_file"
-  case "$secret_cli" in
-    bw)
-      command -v bw >/dev/null 2>&1 || { echo "Bitwarden CLI (bw) is not installed"; return 1; }
-      echo "Fetching '$item_name' from Bitwarden..."
-      bw sync || return 1
-      bw get notes "$item_name" >.env
-      ;;
-    pp)
-      command -v pass-cli >/dev/null 2>&1 || { echo "Proton Pass CLI (pass-cli) is not installed"; return 1; }
-      echo "Fetching '$item_name' from Proton Pass..."
-      pass-cli item view --item-title "$item_name" --field note >.env
-      ;;
-    op)
+  case "$proto" in
+    *op://*)
       command -v op >/dev/null 2>&1 || { echo "1Password CLI (op) is not installed"; return 1; }
-      command -v jq >/dev/null 2>&1 || { echo "jq is required for 1Password item extraction"; return 1; }
-      echo "Fetching '$item_name' from 1Password..."
-      op_item=$(op item get "$item_name" --fields notesPlain --reveal --format json) || return 1
-      printf '%s\n' "$op_item" | jq -er '.fields[] | select(.id == "notesPlain" or .label == "notes") | .value' >.env || return 1
+      echo "Injecting into .env from 1Password..."
+      op inject -i "$env_file" -o .env -f
+      ;;
+    *pass://*)
+      command -v pass-cli >/dev/null 2>&1 || { echo "Proton Pass CLI (pass-cli) is not installed"; return 1; }
+      echo "Injecting into .env from Proton Pass..."
+      pass-cli inject --in-file "$env_file" --out-file .env --force
+      ;;
+    *)
+      echo "No secret references found in $env_file"
+      echo 'Add a provider comment in the first 3 lines (# bw|pp|op "Item name")'
+      echo 'or use references: {{ op://Vault/Item/field }} or {{ pass://Vault/Item/field }}'
+      return 1
       ;;
   esac
 
   if [ $? -eq 0 ]; then
     echo ".env file created successfully"
   else
-    echo "Failed to fetch '$item_name' from $secret_cli"
+    echo "Failed to inject '$env_file'"
     return 1
   fi
 }
