@@ -11,3 +11,5 @@ message, and PR text in plain English:
 
 This is not strict ASD-STE100. Use the `asd-ste100` skill only when the user asks for STE.
 Do not change code, commands, identifiers, or quoted text.
+
+My dev projects are in ~/dev my OS configs and computer setup is in ~/dotfiles
