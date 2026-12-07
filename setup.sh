@@ -10,6 +10,14 @@ if herdr_fan_out_available; then
   exit $?
 fi
 
+# Model-offer gate: ask about missing GGUF models only in setup mode —
+# explicit `dotfiles_setup` / `dotfiles_update --setup` (DOTFILES_SETUP=1),
+# or the first run, when profile.toml does not exist yet. Captured here on
+# purpose: the stacks wizard below writes profile.toml, and a box that
+# already answered must not be asked again on an ordinary ./setup.sh.
+models_ask=0
+[[ -n "${DOTFILES_SETUP:-}" || ! -f "$DOT_DIR/profile.toml" ]] && models_ask=1
+
 # run the correct setup file
 unameOut="$(uname -s)"
 case "${unameOut}" in
@@ -78,9 +86,9 @@ fi
 # so the answer wins. A box with no answer keeps its legacy per-variant config.
 bash "$DOT_DIR/bin/pi-llm-source" apply
 
-# Offer missing GGUF models on every local-LLM box. The fzf choice is per-run and is
-# not stored in profile.toml. Inside Herdr, the main pane makes the choice instead.
-if [[ -z "${DOTFILES_JOB:-}" ]] && [[ -z "${DOTFILES_SKIP_MODELS:-}" ]] && models_box; then
+# Offer missing GGUF models on a local-LLM box, but only in setup mode (see
+# models_ask above). Inside Herdr, the main pane makes the choice instead.
+if [[ "$models_ask" == 1 ]] && [[ -z "${DOTFILES_JOB:-}" ]] && [[ -z "${DOTFILES_SKIP_MODELS:-}" ]] && models_box; then
   bash "$DOT_DIR/bin/llamacpp-fetch-missing"
 fi
 

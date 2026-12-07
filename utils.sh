@@ -626,8 +626,12 @@ function herdr_start_job {
 }
 
 function herdr_fan_out {
-  local variant jobs=() job rc_dir ask_rc env_prefix
+  local variant jobs=() job rc_dir ask_rc env_prefix models_ask=0
   variant="$(dotfiles_variant)"
+  # Model-offer gate, captured before the stacks wizard below writes profile.toml:
+  # ask only in setup mode (DOTFILES_SETUP=1, set by dotfiles_setup and
+  # dotfiles_update --setup) or on the first run, when profile.toml is missing.
+  [[ -n "${DOTFILES_SETUP:-}" || ! -f "$PROFILE_TOML" ]] && models_ask=1
   # The stack question, before any job is built: the llamacpp and profile jobs read
   # profile.toml, and the profile job (which re-runs setup.sh
   # with the skips) must not re-ask it in its own workspace.
@@ -651,7 +655,7 @@ function herdr_fan_out {
   # delays them. The model workspace fetches exactly the rows selected in the main pane.
   # Exit codes: 0 selected (or nothing missing), 10 declined or
   # unanswered, anything else = the plan pass failed (see the script's header).
-  if [[ "${DOTFILES_SKIP_MODELS:-}" != 1 ]] && herdr_models_job_wanted; then
+  if [[ "$models_ask" == 1 ]] && [[ "${DOTFILES_SKIP_MODELS:-}" != 1 ]] && herdr_models_job_wanted; then
     echo -e "${INFO}models ${NORM}checking ~/models..."
     bash "$DOT_DIR/bin/llamacpp-fetch-missing" --ask --select-out "$rc_dir/models.select"
     ask_rc=$?

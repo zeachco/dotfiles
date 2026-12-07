@@ -49,7 +49,9 @@ management. This file keeps only the map and the gotchas.
   multi-select of every model in the recipe instead, and only the picks are fetched — they
   travel from `--select-out` into the job's `LOS_FETCH_SELECT`, so `--ask` + picker without
   `--select-out` exits 2 rather than silently downloading the whole plan; esc = nothing,
-  offered again next time. `DOTFILES_SKIP_MODELS=1` drops
+  offered again next time. The offer only happens in setup mode: `DOTFILES_SETUP=1` (set by
+  `dotfiles_setup` and `dotfiles_update --setup`) or the first run (`profile.toml` missing);
+  an ordinary `./setup.sh` on a configured box never asks. `DOTFILES_SKIP_MODELS=1` drops
   the job. The profile job re-runs `setup.sh` with `DOTFILES_JOB` set plus
   `DOTFILES_SKIP_SYSUPDATE` / `DOTFILES_SKIP_LLAMACPP`, so a new long step must honour a
   skip flag of its own or it runs twice. `DOTFILES_PARALLEL=0` forces the serial path.

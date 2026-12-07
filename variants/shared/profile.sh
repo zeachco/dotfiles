@@ -22,8 +22,12 @@ DOT_DIR="$HOME/dotfiles"
 # dotfiles_setup: re-run the stacks wizard (bin/dotfiles-stack) and apply the answer,
 # without pulling. dotfiles_update --setup does the same inside a full update, right
 # before setup.sh runs, so newly enabled stacks install in the same pass.
+# Both are "setup mode": DOTFILES_SETUP=1 makes setup.sh offer the missing GGUF
+# models (an ordinary ./setup.sh or dotfiles_update does not).
 dotfiles_setup() {
   mv "$DOT_DIR/profile.toml" "$DOT_DIR/profile.toml.bak"
+  DOTFILES_SETUP=1
+  export DOTFILES_SETUP
   $SHELL "$DOT_DIR/setup.sh"
 }
 dotfiles_update() {
@@ -65,6 +69,8 @@ dotfiles_update() {
 
   if [ -n "$dotfiles_stack_setup" ]; then
     ( cd "$DOT_DIR" && bin/dotfiles-stack setup ) || return 1
+    DOTFILES_SETUP=1
+    export DOTFILES_SETUP
   fi
 
   $SHELL "$DOT_DIR/setup.sh"
