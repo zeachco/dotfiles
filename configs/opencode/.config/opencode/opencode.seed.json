@@ -92,5 +92,5 @@
     }
   },
   "model": "llamacpp-auto/auto",
-  "small_model": "llamacpp-auto/auto"
+  "small_model": "llamacpp-auto/auto-small"
 }
