@@ -56,6 +56,9 @@ IDLE_SECONDS = int(os.environ.get("KOKORO_IDLE_SECONDS") or 0)
 DEFAULT_VOICE = os.environ.get("KOKORO_VOICE") or "af_heart"
 REPO = "hexgrad/Kokoro-82M"
 RATE = 24000
+# A connected client that never sends its request line must not hold the handler
+# forever; after this long it is dropped.
+REQUEST_TIMEOUT_S = 30
 
 STARTED = time.time()
 
@@ -173,7 +176,7 @@ def reply(conn, obj):
 
 def handle(conn):
     try:
-        conn.settimeout(30)
+        conn.settimeout(REQUEST_TIMEOUT_S)
         f = conn.makefile("rb")
         line = f.readline()
         if not line:
