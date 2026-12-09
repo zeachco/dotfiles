@@ -8,8 +8,9 @@ description: >
   magic numbers, repair over-reaching module boundaries, restore predictable file order,
   and split oversized units — always behaviour-preserving. Use when asked to refactor,
   simplify, clean up, de-duplicate, DRY, remove dead code, split a big function or file,
-  tame a messy module, or run a refactor pass that must not change behaviour. Targets Rust,
-  JavaScript, TypeScript, and Python first.
+  tame a messy module, or run a refactor pass that must not change behaviour. Runs are
+  budgeted: a run does a few changes well, defers the rest with evidence, and the next run
+  chains from that backlog. Targets Rust, JavaScript, TypeScript, and Python first.
 ---
 
 # Refactor & simplify
@@ -17,6 +18,8 @@ description: >
 Make the code say what it does in fewer, plainer pieces, and keep only the complexity that
 buys something. This runbook is built for **large repositories** and **small-context
 orchestrators**: the session holds the map, the notes, and the plan — never the codebase.
+A run is a budgeted slice of the work: it does a few changes well, defers the rest, and the
+next run continues from there.
 
 ## Roles
 
@@ -44,6 +47,22 @@ Four rules shape everything:
 Any harness's agent tool will do (pi `subagent` with `scout` / `worker` / `completion`;
 Claude Code `Agent`; Codex task tool; opencode agent).
 
+## Runs: quality over quantity
+
+A run is a budgeted slice of the work, not the whole job.
+
+- **Findings are cheap; doing them well is not.** The run's measure is rows finished well —
+  anchor verified, gate green, diff read, committed per theme — not findings collected. A
+  run that found forty things and fixed five of them well is a good run.
+- **Budget the plan, not the findings.** Phase 1 may collect dozens of findings. Phase 2
+  selects the highest-value rows that fit the run's budget and defers the rest with their
+  evidence. The budget depends on the harness: a small context window, few sub-agent slots,
+  or a weak apply model all mean fewer rows. When in doubt, plan fewer.
+- **Runs chain.** A run that did A..D leaves the rest in the backlog. The next run starts
+  from the backlog: re-verifies each deferred row against the current code, promotes what
+  is still valid, and continues the sequence — expecting D..G, not A..Z. It does not
+  re-litigate A..D: the rejection memory says why.
+
 ## The phases
 
 | phase | you produce | you hold in context |
@@ -52,7 +71,7 @@ Claude Code `Agent`; Codex task tool; opencode agent).
 | 1. **Explore** — scouts verify facts | `01-inventory.md`, `02-findings.md` | one scout report at a time |
 | 2. **Plan** — the orchestrator decides | `03-reference.md`, `04-plan.md`, `05-do-not-touch.md` | the notes you are writing |
 | 3. **Apply** — sub-agents do the work | diffs, commits, `06-progress.md` | one plan row + the diff it produced |
-| 4. **Close out** | `why:` comments, rejection note | `05-do-not-touch.md` + one code site |
+| 4. **Close out** | `why:` comments, rejection note, backlog handover | `05-do-not-touch.md` + one code site |
 
 Never mix phases. Finish and write the notes of a phase before starting the next; if you
 are interrupted, the next session resumes from the notes alone. The notes are the state.
@@ -66,6 +85,10 @@ root=$(git rev-parse --show-toplevel); notes="$root/.complexity-pass"
 mkdir -p "$notes"; grep -qxF '.complexity-pass/' "$root/.git/info/exclude" 2>/dev/null \
   || echo '.complexity-pass/' >> "$root/.git/info/exclude"
 ```
+
+Then check for a backlog from a previous run — kept notes, an agent-memory entry, or a
+`docs/` note. If one exists, its deferred rows are this run's starting point: this run
+continues the previous one, it does not restart it (see *Runs: quality over quantity*).
 
 Then fix the **scope** — what "the current work" means for this pass:
 
@@ -106,6 +129,9 @@ A red baseline is normal. Without it you cannot tell your damage from the existi
 
 Scouts gather the facts; the orchestrator writes the notes. Rules for the whole phase:
 
+- **With a backlog from a previous run, verify it first.** Brief a scout to confirm each
+  deferred row: does the target still exist, is it still worth doing, has the code around
+  it changed? Promote the still-valid rows; drop the ones the code already resolved.
 - **Hand everything wider than ~60 lines to a scout.** List with `rg`/`git` yourself; brief
   a scout for anything that needs reading.
 - **One scout, one question, one area.** In a large repo, fan scouts out per area (one at a
@@ -275,6 +301,28 @@ Every plan row serves at least one of these. When a row does not, drop it.
 | **Predictable files** | Every file reads imports → definitions → callable/main logic → exports. |
 | **Thin barrels** | A barrel lists re-exports and holds no logic. |
 
+### Budget the run
+
+Findings are not a to-do list. The run commits only to what it can do **well**: anchor
+verified, gate green, diff read, committed per theme. Better five rows done well than
+twenty half-done.
+
+Select the rows in this order:
+
+1. **Score the findings by value.** Dead code and boundary repairs first — they remove
+   whole concepts and fix structure; then DRY unifications; then inlining unnecessary
+   abstraction; then magic numbers and file shape; then extractions and simplifications.
+2. **Take rows from the top until the budget is spent.** A budget is a handful of rows —
+   often under ten — across at most two or three themes. The budget is a harness decision,
+   not a code decision: size it to the context window, the free sub-agent slots, and the
+   apply model. When in doubt, plan fewer.
+3. **Defer everything else.** Every finding that does not make the cut becomes a row in the
+   `deferred` section of `04-plan.md`, with its evidence pointer and a one-line reason.
+   Nothing is thrown away.
+
+A row that cannot be done well — the shape is unclear, the anchor is unstable, the gate is
+flaky — is deferred with that reason, not forced.
+
 ### `03-reference.md` — the canonical shapes
 
 One section per repeated concept from 1C that you decided to unify:
@@ -314,6 +362,18 @@ execute it without re-deriving anything:
 - [ ] T4 | src/domain/a.ts | stop importing src/domain/b internals; use b's public API | ~10 lines | check: cargo test -p b | theme: boundary
 ```
 
+The plan ends with the rows this run commits to, then a `deferred` section for everything
+the budget cut:
+
+```markdown
+## deferred — the next run starts here
+- D1 | src/x.ts:40-80 | extract the retry loop | evidence: 02-findings § repeated #2 | reason: budget spent on dry theme
+- D2 | src/y.py:10-60 | split the parser file | evidence: 02-findings § oversized #3 | reason: needs the extract shape planned first
+```
+
+Deferred rows are not executed by this run. The next run re-verifies them with a scout,
+promotes the still-valid ones to T rows, and continues the sequence.
+
 Rules:
 
 - **Every row carries a `theme:` tag**, set when the row is written, not reconstructed from
@@ -348,6 +408,9 @@ Rules:
   rows, and scout reports can name symbols that do not exist. Identify each target by
   content, verify it is present before executing, and re-cut the row if the scout
   hallucinated it.
+- **The deferred section is the run's honest remainder.** Phase 3 never executes it; phase
+  4 hands it to the next run. A deferred row keeps its evidence pointer, so the next run
+  does not re-derive it from scratch.
 
 ### `05-do-not-touch.md` — the kept complexity
 
@@ -454,6 +517,9 @@ map; the apply sub-agent does the deep work; the diff is the only proof. The loo
    unchecked row, the last line of `06-progress.md`, and the current file. If you notice
    you are re-reading things you already decided, re-read the notes file instead — the
    decision is written down.
+8. **Stop when the committed rows are spent.** When every T row is checked or skipped, the
+   run is done — even if findings remain. The `deferred` section is the next run's job, not
+   unfinished business.
 
 ### Commit grouping
 
@@ -495,13 +561,15 @@ notes have done their job. Close out so the next pass starts clean.
    live only in the notes. Copy them — one line each, with the verdict — into the PR
    description, a short `docs/` note, or agent memory, so a future pass does not re-flag
    and re-litigate them.
-3. **Delete the notes.** `rm -rf "$notes"`. The commits are the deliverable. Leaving the
-   directory is acceptable only when another pass is expected soon — and then the next pass
-   must read the old `05-do-not-touch.md` before planning.
+3. **Hand over the backlog, then delete the notes.** If the run deferred rows, persist them
+   where the next run will find them: agent memory, a `docs/` note, or the notes directory
+   kept as is. A run with nothing deferred may `rm -rf "$notes"` outright — the commits are
+   the deliverable.
 
-A from-scratch re-run earns its cost only after the code has changed again or after a long
-interval. Immediately after a green run it re-derives "nothing to do" — minus the rejection
-memory, which is exactly what step 2 keeps alive.
+A run with a backlog resumes from it: re-verify the deferred rows, promote what is still
+valid, and continue the sequence. It does not re-scan from scratch and does not re-litigate
+what the previous run rejected — that is what step 2 keeps alive. A from-scratch re-run
+earns its cost only after the code has changed again or after a long interval.
 
 ## Notes files, at a glance
 
@@ -511,7 +579,7 @@ memory, which is exactly what step 2 keeps alive.
 | `01-inventory.md` | the concept map: area → concept → verdict | ≤120 lines for the whole repo |
 | `02-findings.md` | dead · repeated · complex · oversized · magic · untyped · boundary · shape · `?` | ≤200 lines; split rather than grow |
 | `03-reference.md` | canonical shape per concept to unify | one section per concept |
-| `04-plan.md` | ordered checkbox rows, exact anchors and checks | the only file phase 3 reads wholesale |
+| `04-plan.md` | ordered checkbox rows, exact anchors and checks, then the `deferred` section | phase 3 reads the T rows only; the next run starts from `deferred` |
 | `05-do-not-touch.md` | kept complexity, reason, verify command | append-only |
 | `06-progress.md` | one line per executed row | append-only |
 
@@ -538,6 +606,10 @@ folded into code comments and the PR or a docs note.
 - Do not let a scout paste code into the notes; conclusions with `path:line` only.
 - Do not micromanage an apply sub-agent that was given a clear intent — but never skip
   reading its diff.
+- Do not plan more rows than the run can do well; the rest is deferred with a reason, not
+  half-executed.
+- Do not re-explore what a previous run rejected or deferred: verify the backlog against
+  the current code and continue the sequence.
 - Do not delete the notes before persisting their reasons.
 - Do not let the notes drift from the code: if a row is edited, the notes are edited in
   the same step.
