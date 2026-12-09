@@ -32,6 +32,50 @@ if ! command -v pw-play >/dev/null 2>&1; then
   exit 1
 fi
 
+# ---- ducking: lower every OTHER app while speaking --------------------------------
+# PipeWire (Omarchy): every playing app is a "sink-input" with its own volume. Snapshot
+# them all, drop each to SAY_DUCK_LEVEL percent OF ITS CURRENT VOLUME (50% of 80% = 40%),
+# restore the exact old values on exit. The say stream itself is created after the
+# snapshot, so it keeps the current volume. Streams that START while we speak are not
+# ducked (we do not watch the list). One edge case: WirePlumber remembers the last volume
+# per app, so a stream of an app we just ducked (only possible for a second pw-play, e.g.
+# a concurrent say) can start at the ducked level. Opt out with SAY_DUCK=0; the level is
+# SAY_DUCK_LEVEL (percent of current, default 50). No pactl (macOS, bare PipeWire) =
+# nothing happens.
+SAY_DUCK="${SAY_DUCK:-1}"
+SAY_DUCK_LEVEL="${SAY_DUCK_LEVEL:-50}"
+
+_SAY_UNDUCKED=""
+say_unduck() {
+  local id vol
+  while read -r id vol; do
+    [[ -n "$id" ]] && pactl set-sink-input-volume "$id" "${vol}%" 2>/dev/null || true
+  done <<<"$_SAY_UNDUCKED"
+  _SAY_UNDUCKED=""
+  trap - EXIT
+}
+
+say_duck() {
+  [[ "$SAY_DUCK" == 1 ]] || return 0
+  command -v pactl >/dev/null 2>&1 || return 0
+  [[ -n "$_SAY_UNDUCKED" ]] && return 0  # already ducked
+  # "<id> <volume-percent>" per stream: the "Sink Input #N" header and the first
+  # channel's volume from `pactl list sink-inputs` (the short listing has no volumes).
+  local streams id vol
+  streams="$(pactl list sink-inputs 2>/dev/null | awk '
+    /^Sink Input #[0-9]+/ { id = substr($NF, 2) }
+    /Volume:/ { for (i = 1; i <= NF; i++) if ($i ~ /%$/) { sub(/%$/, "", $i); print id, $i; break } }')"
+  while read -r id vol; do
+    [[ -n "$id" && -n "$vol" ]] || continue
+    # += already appends: add the separator alone, never the whole state again.
+    [[ -n "$_SAY_UNDUCKED" ]] && _SAY_UNDUCKED+=$'\n'
+    _SAY_UNDUCKED+="$id $vol"
+    # duck to SAY_DUCK_LEVEL percent of the CURRENT volume (integer math)
+    pactl set-sink-input-volume "$id" "$(( vol * SAY_DUCK_LEVEL / 100 ))%" 2>/dev/null || true
+  done <<<"$streams"
+  [[ -n "$_SAY_UNDUCKED" ]] && trap say_unduck EXIT
+}
+
 if [[ $# -gt 0 ]]; then
   export KOKORO_TEXT="$*"
 fi
@@ -64,6 +108,8 @@ if [[ "$KOKORO_ALLOW_LOAD" != 1 && "$KOKORO_STATE" != loaded ]]; then
   }
   exit 3
 fi
+
+say_duck
 
 # ---- 1. daemon ------------------------------------------------------------------
 # The client is a variable, not a `python3 -` heredoc: `-` reads the program from stdin,
