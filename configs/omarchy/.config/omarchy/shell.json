@@ -1,6 +1,6 @@
 {
   "bar": {
-    "background": "glassy",
+    "background": "opaque",
     "centerAnchor": "omarchy.clock",
     "layout": {
       "center": [
@@ -44,10 +44,10 @@
         {
           "id": "omarchy.agents",
           "providers": {
-            "codex": {
+            "claude": {
               "enabled": false
             },
-            "claude": {
+            "codex": {
               "enabled": false
             },
             "openrouter": {
