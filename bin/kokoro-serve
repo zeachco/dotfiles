@@ -164,6 +164,9 @@ class Engine:
 engine = Engine()
 
 
+# Canonical reply shape: ONE JSON line. Clients (bin/say, los-tts, the los menu,
+# the los-status plugin, pi's say.ts) parse the first line as JSON to tell a
+# refusal from PCM -- never byte-match this line's json.dumps spacing.
 def reply(conn, obj):
     conn.sendall((json.dumps(obj) + "\n").encode())
 

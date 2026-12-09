@@ -341,12 +341,22 @@ def speak(text):
     s.shutdown(socket.SHUT_WR)
     first = True
     while chunk := s.recv(1 << 16):
-        # A refused request answers with one JSON line instead of PCM -- a reply, not audio.
-        if first and chunk.startswith(b'{"ok": false'):
-            print("say: %s" % json.loads(chunk.decode().strip()).get("error"), file=sys.stderr)
-            s.close()
-            sys.exit(3)
-        first = False
+        # A refused request answers with one JSON line instead of PCM -- a reply,
+        # not audio. Parse it rather than byte-match the prefix: the daemon's
+        # json.dumps spacing is its own detail (canonical reply shape:
+        # bin/kokoro-serve reply()). Audio that happens to start with b"{" fails
+        # the parse and falls through as audio.
+        if first:
+            first = False
+            if chunk.startswith(b"{"):
+                try:
+                    reply = json.loads(chunk.split(b"\n", 1)[0].decode())
+                except ValueError:
+                    reply = None
+                if isinstance(reply, dict) and reply.get("ok") is False:
+                    print("say: %s" % reply.get("error"), file=sys.stderr)
+                    s.close()
+                    sys.exit(3)
         sys.stdout.buffer.write(chunk)
         sys.stdout.buffer.flush()
     s.close()
