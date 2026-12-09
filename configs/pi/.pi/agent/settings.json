@@ -50,6 +50,6 @@
   "tuiMode": "fullscreen",
   "extensionChangelogVersions": {
     "{\"source\":\"npm:pi-subagents\",\"scope\":\"user\"}": "0.90.0",
-    "{\"source\":\"npm:@openlines/openpi-memory\",\"scope\":\"user\"}": "0.3.12"
+    "{\"source\":\"npm:@openlines/openpi-memory\",\"scope\":\"user\"}": "0.3.14"
   }
 }
