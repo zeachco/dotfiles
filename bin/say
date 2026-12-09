@@ -56,9 +56,8 @@ fi
 #     snapshot (_say_restore_stale) before taking its own.
 # Streams that START while we speak are not ducked (we do not watch the list). Opt out
 # with SAY_DUCK=0; the level is SAY_DUCK_LEVEL (percent of current, default 50); the
-# full level for speech is SAY_OWN_VOLUME (default 150 -- PipeWire does not clamp, so
-# this is a choice, not a detected maximum). No pactl (macOS, bare PipeWire) = nothing
-# happens.
+# full level for speech is SAY_OWN_VOLUME (default 100). No pactl (macOS, bare PipeWire)
+# = nothing happens.
 #
 # Overlapping say instances share ONE duck. The state directory holds a snapshot file
 # (written by the first instance, the "owner") and one registration file per running
@@ -70,7 +69,7 @@ SAY_DUCK="${SAY_DUCK:-1}"
 SAY_DUCK_LEVEL="${SAY_DUCK_LEVEL:-50}"
 SAY_DUCK_FADE_DOWN="${SAY_DUCK_FADE_DOWN:-0.5}"  # seconds, other sounds go out
 SAY_DUCK_FADE_UP="${SAY_DUCK_FADE_UP:-2}"        # seconds, back to the saved state
-SAY_OWN_VOLUME="${SAY_OWN_VOLUME:-150}"          # percent, the level speech plays at
+SAY_OWN_VOLUME="${SAY_OWN_VOLUME:-100}"          # percent, the level speech plays at
 
 SAY_DUCK_STATE_DIR="${SAY_DUCK_STATE_DIR:-${XDG_RUNTIME_DIR:-/tmp}/say-duck.d}"
 
