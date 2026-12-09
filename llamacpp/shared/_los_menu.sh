@@ -175,6 +175,7 @@ def slots(port, model_id):
 
 # The Kokoro TTS daemon (bin/kokoro-serve): not a router, but ~1 GiB of the same RAM
 # while loaded, so it gets a row and is part of drain. None = no daemon on this box.
+# Mirror of the canonical socket path (bin/kokoro-serve SOCKET; cf. _llama.sh _los_tts_socket).
 TTS_SOCK = os.environ.get("KOKORO_SOCKET") or os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "kokoro-tts.sock")
 def tts_status():
     import socket

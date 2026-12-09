@@ -25,6 +25,7 @@ gpu_busy_percent, and GTT used/total (the APU pins model memory as GTT, not VRAM
 import glob, json, os, shutil, socket, sys, time, urllib.parse, urllib.request
 
 TIERS = os.environ.get("LOS_MENU_TIERS", "router:7070:llama-router.service").split()
+# Mirror of the canonical socket path (bin/kokoro-serve SOCKET; cf. _llama.sh _los_tts_socket).
 TTS_SOCK = os.environ.get("KOKORO_SOCKET") or os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "kokoro-tts.sock")
 INTERVAL = float(os.environ.get("LOS_STATUS_INTERVAL", "2"))
 DIM, GRN, YEL, RED, BOLD, OFF = "\033[2m", "\033[32m", "\033[33m", "\033[31m", "\033[1m", "\033[0m"
