@@ -34,46 +34,258 @@ fi
 
 # ---- ducking: lower every OTHER app while speaking --------------------------------
 # PipeWire (Omarchy): every playing app is a "sink-input" with its own volume. Snapshot
-# them all, drop each to SAY_DUCK_LEVEL percent OF ITS CURRENT VOLUME (50% of 80% = 40%),
-# restore the exact old values on exit. The say stream itself is created after the
-# snapshot, so it keeps the current volume. Streams that START while we speak are not
-# ducked (we do not watch the list). One edge case: WirePlumber remembers the last volume
-# per app, so a stream of an app we just ducked (only possible for a second pw-play, e.g.
-# a concurrent say) can start at the ducked level. Opt out with SAY_DUCK=0; the level is
-# SAY_DUCK_LEVEL (percent of current, default 50). No pactl (macOS, bare PipeWire) =
-# nothing happens.
+# them all, fade each down to SAY_DUCK_LEVEL percent OF ITS CURRENT VOLUME (50% of 80% =
+# 40%, and 150% ducks to 75%) over SAY_DUCK_FADE_DOWN seconds (default 0.5), and fade
+# back to the exact saved values over SAY_DUCK_FADE_UP seconds (default 2) on exit. The
+# duck fade runs in the background so it does not delay the speech; the EXIT trap waits
+# for it before fading up.
+#
+# WirePlumber remembers the last volume set per APPLICATION, and a new stream of that
+# app starts at the remembered level. Three consequences, all handled here:
+#   - the say stream itself: if an earlier pw-play stream was left at a low level, this
+#     stream would start there too, so _say_own_volume puts every pw-play stream at
+#     SAY_OWN_VOLUME right after playback starts. This also repairs the remembered
+#     level for the next run. pw-play streams are never ducked and never snapshotted:
+#     speech is always at full level.
+#   - churned streams: a stream that disconnects and reconnects during the window (track
+#     change, pause/resume) comes back under a NEW id at the ducked level, which the
+#     snapshot cannot know. After the fade-up, _say_sweep matches streams by app name
+#     and raises any of a ducked app's streams that sit below the saved original.
+#   - a say killed hard: its streams stay ducked and its state files stay behind. The
+#     next say prunes the dead registrations and repairs the streams from the leftover
+#     snapshot (_say_restore_stale) before taking its own.
+# Streams that START while we speak are not ducked (we do not watch the list). Opt out
+# with SAY_DUCK=0; the level is SAY_DUCK_LEVEL (percent of current, default 50); the
+# full level for speech is SAY_OWN_VOLUME (default 150 -- PipeWire does not clamp, so
+# this is a choice, not a detected maximum). No pactl (macOS, bare PipeWire) = nothing
+# happens.
+#
+# Overlapping say instances share ONE duck. The state directory holds a snapshot file
+# (written by the first instance, the "owner") and one registration file per running
+# instance. A second say that starts while the first ducks registers only: it does not
+# snapshot the ducked levels (that would record them as the "original" and restore to
+# them later), it does not fade anything. The owner waits for every other registration
+# to disappear before fading up, so the volumes come back only when the last say ends.
 SAY_DUCK="${SAY_DUCK:-1}"
 SAY_DUCK_LEVEL="${SAY_DUCK_LEVEL:-50}"
+SAY_DUCK_FADE_DOWN="${SAY_DUCK_FADE_DOWN:-0.5}"  # seconds, other sounds go out
+SAY_DUCK_FADE_UP="${SAY_DUCK_FADE_UP:-2}"        # seconds, back to the saved state
+SAY_OWN_VOLUME="${SAY_OWN_VOLUME:-150}"          # percent, the level speech plays at
 
-_SAY_UNDUCKED=""
+SAY_DUCK_STATE_DIR="${SAY_DUCK_STATE_DIR:-${XDG_RUNTIME_DIR:-/tmp}/say-duck.d}"
+
+_SAY_STREAMS=""     # one line per stream: "<id> <original-percent> <ducked-percent> <app name>"
+_SAY_FADE_PID=""
+_SAY_INSTANCE=""    # this instance's registration file, "" when ducking is off or skipped
+_SAY_DUCK_OWNER=0   # 1 = this instance wrote the snapshot and is the one that restores
+
+# "<id> <volume-percent> <app name>" per playing stream. The "Sink Input #N" header and
+# the first channel's volume come from `pactl list sink-inputs` (the short listing has no
+# volumes); application.name follows the volume in each block. The app name is printed
+# last so it may contain spaces.
+_say_list_streams() {
+  pactl list sink-inputs 2>/dev/null | awk '
+    /^Sink Input #[0-9]+/ {
+      if (have) print pid, pvol, papp
+      pid = substr($NF, 2); pvol = ""; papp = ""; have = 0
+    }
+    /Volume:/ {
+      for (i = 1; i <= NF; i++) if ($i ~ /%$/) { sub(/%$/, "", $i); pvol = $i; have = 1; break }
+    }
+    /application\.name = / {
+      papp = $0
+      sub(/^[^"]*"/, "", papp)
+      sub(/"$/, "", papp)
+    }
+    END { if (have) print pid, pvol, papp }'
+}
+
+# Fade every stream in _SAY_STREAMS linearly over $1 seconds, 50 ms per step:
+#   mode "down": original -> ducked, mode "up": ducked -> original.
+# The last step lands exactly on the target. pactl has no native fade, so we step it.
+_fade_streams() {
+  local dur="$1" mode="$2"
+  local ticks id orig ducked app cur t
+  ticks="$(awk -v d="$dur" 'BEGIN { n = int(d / 0.05 + 0.5); print (n < 1 ? 1 : n) }')"
+  for ((t = 1; t <= ticks; t++)); do
+    while read -r id orig ducked app; do
+      [[ -n "$id" ]] || continue
+      if [[ "$mode" == down ]]; then
+        cur=$(( orig + (ducked - orig) * t / ticks ))
+      else
+        cur=$(( ducked + (orig - ducked) * t / ticks ))
+      fi
+      pactl set-sink-input-volume "$id" "${cur}%" 2>/dev/null || true
+    done <<<"$_SAY_STREAMS"
+    sleep 0.05
+  done
+}
+
+# The say stream is created after the snapshot and pw-play streams are never ducked,
+# but WirePlumber can still hand it a low remembered level. Put every pw-play stream at
+# SAY_OWN_VOLUME; this also repairs the remembered level for the next run. With two
+# says overlapping, both set both streams to the same value -- harmless.
+_say_own_volume() {
+  local i id vol app found
+  for ((i = 0; i < 20; i++)); do  # pw-play needs a moment to connect; ~1 s total
+    found=0
+    while read -r id vol app; do
+      [[ "$app" == "pw-play" ]] || continue
+      found=1
+      [[ "$vol" == "$SAY_OWN_VOLUME" ]] && continue
+      pactl set-sink-input-volume "$id" "${SAY_OWN_VOLUME}%" 2>/dev/null || true
+    done <<<"$(_say_list_streams)"
+    if (( found )); then return 0; fi
+    sleep 0.05
+  done
+}
+
+# Repair churned streams: one that reconnected during the window comes back under a
+# NEW id at the ducked level. Match by app name and raise any of a ducked app's
+# streams that sit below the saved original. Never lowers anything.
+_say_sweep() {
+  local id orig ducked app cid cvol capp current
+  [[ -n "$_SAY_STREAMS" ]] || return 0
+  sleep 0.2  # let churn settle
+  current="$(_say_list_streams)"
+  while read -r id orig ducked app; do
+    [[ -n "$id" && -n "$app" ]] || continue
+    while read -r cid cvol capp; do
+      [[ "$capp" == "$app" ]] || continue
+      if (( cvol < orig )); then
+        pactl set-sink-input-volume "$cid" "${orig}%" 2>/dev/null || true
+      fi
+    done <<<"$current"
+  done <<<"$_SAY_STREAMS"
+}
+
+# Delete registration files whose process is gone (a say killed hard). The file name
+# carries the pid: "instance.<pid>.<random>".
+_say_prune_instances() {
+  local f pid
+  for f in "$SAY_DUCK_STATE_DIR"/instance.*; do
+    [[ -e "$f" ]] || continue
+    pid="${f##*/instance.}"; pid="${pid%%.*}"
+    kill -0 "$pid" 2>/dev/null || rm -f "$f"
+  done
+}
+
+# Repair what a say killed hard left ducked: raise any stream of a ducked app that
+# sits below the snapshot's original (match by app name, churn included). Never
+# lowers anything. Then drop the stale snapshot.
+_say_restore_stale() {
+  local id orig ducked app cid cvol capp
+  while read -r id orig ducked app; do
+    [[ -n "$id" && -n "$app" ]] || continue
+    while read -r cid cvol capp; do
+      [[ "$capp" == "$app" ]] || continue
+      if (( cvol < orig )); then
+        pactl set-sink-input-volume "$cid" "${orig}%" 2>/dev/null || true
+      fi
+    done <<<"$(_say_list_streams)"
+  done <"$SAY_DUCK_STATE_DIR/snapshot"
+  rm -f "$SAY_DUCK_STATE_DIR/snapshot"
+}
+
+# Register this instance under the lock. Returns 0 when this instance is the OWNER
+# (no live instance ducking before it -- it writes the snapshot and restores), 1 when
+# another instance is already ducking (register and do nothing else). Creates both the
+# snapshot marker and the registration file under the lock, so two says starting at
+# the same moment cannot both become owner.
+_say_duck_register() {
+  local f peers=0
+  mkdir -p "$SAY_DUCK_STATE_DIR"
+  exec {_SAY_LOCK_FD}<>"$SAY_DUCK_STATE_DIR/lock"
+  flock "$_SAY_LOCK_FD"
+  _say_prune_instances
+  # Register FIRST, then look at the state: two says starting at the same moment
+  # then serialize here -- the first sees no peer and owns, the second sees the
+  # first's registration and steps aside.
+  _SAY_INSTANCE="$SAY_DUCK_STATE_DIR/instance.$$.$RANDOM"
+  : >"$_SAY_INSTANCE"
+  for f in "$SAY_DUCK_STATE_DIR"/instance.*; do
+    [[ -e "$f" ]] || continue
+    [[ "$f" == "$_SAY_INSTANCE" ]] && continue
+    peers=1
+  done
+  if [[ -e "$SAY_DUCK_STATE_DIR/snapshot" ]]; then
+    if (( peers )); then
+      flock -u "$_SAY_LOCK_FD"
+      return 1  # a live owner is ducking: stay registered, it restores
+    fi
+    _say_restore_stale  # snapshot of a dead owner: repair, then take over
+  fi
+  : >"$SAY_DUCK_STATE_DIR/snapshot"  # marker; the owner fills in the content next
+  flock -u "$_SAY_LOCK_FD"
+  return 0
+}
+
 say_unduck() {
-  local id vol
-  while read -r id vol; do
-    [[ -n "$id" ]] && pactl set-sink-input-volume "$id" "${vol}%" 2>/dev/null || true
-  done <<<"$_SAY_UNDUCKED"
-  _SAY_UNDUCKED=""
   trap - EXIT
+  if [[ "$_SAY_DUCK_OWNER" == 1 ]]; then
+    # Let the duck fade finish first, so the two never fight over the volumes.
+    [[ -n "$_SAY_FADE_PID" ]] && wait "$_SAY_FADE_PID" 2>/dev/null
+    _SAY_FADE_PID=""
+    # Wait for every other say to end: the volumes come back when the last one is done.
+    # Our own registration file stays until the very end, so a say starting during the
+    # fade-up registers instead of snapshotting half-restored volumes.
+    local f alive
+    while :; do
+      alive=0
+      _say_prune_instances
+      for f in "$SAY_DUCK_STATE_DIR"/instance.*; do
+        [[ -e "$f" ]] || continue
+        [[ "$f" == "$_SAY_INSTANCE" ]] && continue
+        alive=1
+      done
+      if (( ! alive )); then break; fi
+      sleep 0.2
+    done
+    _fade_streams "$SAY_DUCK_FADE_UP" up
+    # Land exactly on the saved values.
+    local id orig ducked app
+    while read -r id orig ducked app; do
+      [[ -n "$id" ]] && pactl set-sink-input-volume "$id" "${orig}%" 2>/dev/null || true
+    done <<<"$_SAY_STREAMS"
+    _say_sweep
+    rm -f "$SAY_DUCK_STATE_DIR/snapshot"
+  fi
+  rm -f "$_SAY_INSTANCE"
+  _SAY_STREAMS=""
 }
 
 say_duck() {
   [[ "$SAY_DUCK" == 1 ]] || return 0
   command -v pactl >/dev/null 2>&1 || return 0
-  [[ -n "$_SAY_UNDUCKED" ]] && return 0  # already ducked
-  # "<id> <volume-percent>" per stream: the "Sink Input #N" header and the first
-  # channel's volume from `pactl list sink-inputs` (the short listing has no volumes).
-  local streams id vol
-  streams="$(pactl list sink-inputs 2>/dev/null | awk '
-    /^Sink Input #[0-9]+/ { id = substr($NF, 2) }
-    /Volume:/ { for (i = 1; i <= NF; i++) if ($i ~ /%$/) { sub(/%$/, "", $i); print id, $i; break } }')"
-  while read -r id vol; do
+  [[ -n "$_SAY_STREAMS" ]] && return 0  # already ducked
+  if ! _say_duck_register; then
+    # Another say is ducking. Register (done), keep our pw-play stream at full level,
+    # and let the owner restore everything when the last say ends.
+    trap say_unduck EXIT
+    _say_own_volume &
+    return 0
+  fi
+  _SAY_DUCK_OWNER=1
+  local streams id vol app
+  streams="$(_say_list_streams)"
+  while read -r id vol app; do
     [[ -n "$id" && -n "$vol" ]] || continue
+    # pw-play streams are speech: never ducked, never snapshotted.
+    [[ "$app" == "pw-play" ]] && continue
     # += already appends: add the separator alone, never the whole state again.
-    [[ -n "$_SAY_UNDUCKED" ]] && _SAY_UNDUCKED+=$'\n'
-    _SAY_UNDUCKED+="$id $vol"
-    # duck to SAY_DUCK_LEVEL percent of the CURRENT volume (integer math)
-    pactl set-sink-input-volume "$id" "$(( vol * SAY_DUCK_LEVEL / 100 ))%" 2>/dev/null || true
+    [[ -n "$_SAY_STREAMS" ]] && _SAY_STREAMS+=$'\n'
+    # ducked target = SAY_DUCK_LEVEL percent of the CURRENT volume (integer math)
+    _SAY_STREAMS+="$id $vol $(( vol * SAY_DUCK_LEVEL / 100 )) $app"
   done <<<"$streams"
-  [[ -n "$_SAY_UNDUCKED" ]] && trap say_unduck EXIT
+  printf '%s\n' "$_SAY_STREAMS" >"$SAY_DUCK_STATE_DIR/snapshot"
+  trap say_unduck EXIT
+  if [[ -n "$_SAY_STREAMS" ]]; then
+    _fade_streams "$SAY_DUCK_FADE_DOWN" down &
+    _SAY_FADE_PID=$!
+  fi
+  # Runs even with an empty snapshot: the remembered pw-play level can be low from
+  # an earlier run, and this puts our stream (and the memory) right.
+  _say_own_volume &
 }
 
 if [[ $# -gt 0 ]]; then
