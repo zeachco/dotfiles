@@ -31,17 +31,20 @@ require("default.hypr.toggles")
 -- from stealing focus.
 o.window("Alacritty", { focus_on_activate = false })
 
--- Omarchy floats Steam and its presentation terminals by default. Keep Steam,
--- Updates, and Install terminals tiled instead.
-o.window("steam", { tile = true })
+-- Omarchy floats Steam and its presentation terminals by default. Keep only
+-- the Updates and Install terminals tiled. Steam itself stays on Omarchy's
+-- defaults: its own rules float every class-steam window (toasts, Friends
+-- list, dialogs, notifications) and tile only the main window (title "Steam").
+-- A dotfiles `o.window("steam", { tile = true })` used to override all of that
+-- and gave notification toasts a layout slot; do not re-add a broad steam tile
+-- rule.
 o.window("org\\.omarchy\\.terminal", { tile = true })
 
--- Steam desktop toasts ("Friend is Online", "Download Complete") map as their own
--- top level window titled notificationtoasts_<id>_desktop. The tile rule above
--- would give one a slot in the layout and resize everything beside it, so match
--- that title after it: the last matching rule wins. Matched by title only, the
--- class is not reliable across Steam builds. Float it, and keep the keyboard
--- where it is: a toast must not take focus, clicking it still works.
+-- Steam desktop toasts ("Friend is Online", "Download Complete", "X is
+-- playing Y") map as their own top level window titled notificationtoasts_<id>
+-- _desktop, but some notification types carry a different title. Omarchy's
+-- class rule already floats them; this rule only keeps the keyboard where it
+-- is: a toast must not take focus, clicking it still works.
 o.window({ title = "^notificationtoasts_" }, {
     float = true,
     no_initial_focus = true,
