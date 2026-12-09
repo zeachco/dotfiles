@@ -1,4 +1,5 @@
--- Keep animations enabled and constrain overly wide single-window layouts.
+-- Keep animations enabled. No single_window_aspect_ratio here: a single window
+-- should use the full screen width, not be capped by a max ratio.
 hl.config({
 	general = {
 		gaps_in = 2,
@@ -7,9 +8,6 @@ hl.config({
 	},
 	animations = {
 		enabled = true,
-	},
-	layout = {
-		single_window_aspect_ratio = { 9, 6 },
 	},
 	scrolling = {
 		-- Hyprland only scrolls a hover-focused column into view when at least
