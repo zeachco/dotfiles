@@ -3,6 +3,11 @@
 
 echo "Will install using $SHELL ($0)"
 
+# Materialize vendored git submodules. vendor/mattpocock-skills feeds the opencode
+# skills config; `git reset --hard` in the update path does not refresh submodules,
+# so this keeps them present on a fresh box and after an update.
+git -C "$DOT_DIR" submodule update --init --recursive
+
 # --setup: same as `dotfiles_update --setup` without the git reset. Re-run the stacks
 # wizard (it rewrites profile.toml) and switch on setup mode, so the missing-model
 # offer happens. A missing profile.toml gets the same treatment further down.
