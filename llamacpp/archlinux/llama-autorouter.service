@@ -33,9 +33,9 @@ Environment=AUTOROUTER_UPSTREAM=http://127.0.0.1:7070
 # The two mains of this box and the switch between them (see the script header):
 # nothing resident -> load DEFAULT; both resident -> MAIN while free GTT >=
 # SWITCH_GIB, FAST under memory pressure.
-Environment=AUTOROUTER_DEFAULT=Qwen3.8-Flash-Next
-Environment=AUTOROUTER_MAIN=qwen3.8
-Environment=AUTOROUTER_FAST=Qwen3.8-Flash-Next
+Environment=AUTOROUTER_DEFAULT=Qwen4-35B-A3B-Q4_K_M
+Environment=AUTOROUTER_MAIN=Qwen4-35B-A3B-Q4_K_M
+Environment=AUTOROUTER_FAST=Qwen4-35B-A3B-Q4_K_M
 Environment=AUTOROUTER_SWITCH_GIB=48
 ExecStart=@NODE@ %h/dotfiles/llamacpp/shared/autorouter.mjs
 Restart=on-failure

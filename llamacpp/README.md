@@ -52,10 +52,11 @@ virtual model, `auto`, resolved **per request**:
 
 1. a candidate is a chat model the router reports `loaded` or `sleeping` (gemma-4 excluded);
 2. both mains resident → **free GTT picks**: ≥ `AUTOROUTER_SWITCH_GIB` (48 GiB) free →
-   `AUTOROUTER_MAIN` (`qwen3.8`), less → `AUTOROUTER_FAST` (`Qwen3.8-Flash-Next`);
+   `AUTOROUTER_MAIN`, less → `AUTOROUTER_FAST` (both are `Qwen4-35B-A3B-Q4_K_M` here, so
+   `auto` is always that model);
 3. exactly one main resident → that one;
 4. only other models resident → the one with the largest context;
-5. nothing resident → load `AUTOROUTER_DEFAULT` (`Qwen3.8-Flash-Next`) on the router and wait.
+5. nothing resident → load `AUTOROUTER_DEFAULT` (`Qwen4-35B-A3B-Q4_K_M`) on the router and wait.
 
 `GET /v1/routing` shows the live decision (candidates, free GTT, loadavg, reason). The
 `auto` card in `GET /v1/models` mirrors the router's card shape for the current target

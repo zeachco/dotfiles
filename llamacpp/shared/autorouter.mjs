@@ -67,9 +67,9 @@
  *   AUTOROUTER_HOST        127.0.0.1       # loopback only; the router stays LAN-facing
  *   AUTOROUTER_PORT        7080
  *   AUTOROUTER_UPSTREAM    http://127.0.0.1:7070
- *   AUTOROUTER_DEFAULT     Qwen3.8-Flash-Next  # loaded when nothing is resident
- *   AUTOROUTER_MAIN        qwen3.8               # preferred while memory is free
- *   AUTOROUTER_FAST        Qwen3.8-Flash-Next    # preferred under memory pressure
+ *   AUTOROUTER_DEFAULT     Qwen4-35B-A3B-Q4_K_M   # loaded when nothing is resident
+ *   AUTOROUTER_MAIN        Qwen4-35B-A3B-Q4_K_M   # preferred while memory is free
+ *   AUTOROUTER_FAST        Qwen4-35B-A3B-Q4_K_M   # preferred under memory pressure
  *   AUTOROUTER_SWITCH_GIB  48                    # free GTT at which MAIN wins
  *   AUTOROUTER_SLOT_HEADROOM 1                   # slots no agent may lease
  *   AUTOROUTER_SLOT_TTL_MS   90000               # a lease nobody renews for this
@@ -91,9 +91,9 @@ const HOST = process.env.AUTOROUTER_HOST || "127.0.0.1";
 const PORT = Number(process.env.AUTOROUTER_PORT || 7080);
 const UPSTREAM = (process.env.AUTOROUTER_UPSTREAM || "http://127.0.0.1:7070").replace(/\/+$/, "");
 const UPSTREAM_TIMEOUT_MS = 2000; // how long a probe of the real router may take before we call it down
-const DEFAULT_MODEL = process.env.AUTOROUTER_DEFAULT || "Qwen3.8-Flash-Next";
-const MAIN_MODEL = process.env.AUTOROUTER_MAIN || "qwen3.8";
-const FAST_MODEL = process.env.AUTOROUTER_FAST || "Qwen3.8-Flash-Next";
+const DEFAULT_MODEL = process.env.AUTOROUTER_DEFAULT || "Qwen4-35B-A3B-Q4_K_M";
+const MAIN_MODEL = process.env.AUTOROUTER_MAIN || "Qwen4-35B-A3B-Q4_K_M";
+const FAST_MODEL = process.env.AUTOROUTER_FAST || "Qwen4-35B-A3B-Q4_K_M";
 const SWITCH_GIB = Number(process.env.AUTOROUTER_SWITCH_GIB || 48);
 
 // Tier aliases: `auto-<tier>` resolves to the first model of the tier that is resident.
@@ -103,7 +103,7 @@ const SWITCH_GIB = Number(process.env.AUTOROUTER_SWITCH_GIB || 48);
 const TIERS = (() => {
   const tiers = {
     small: ["gemma-4-E2B-it-GGUF"],
-    fast: ["GLM-4.7-Flash-UD-Q4_K_XL", "Qwen3.8-Flash-Next"],
+    fast: ["GLM-4.7-Flash-UD-Q4_K_XL"],
     smart: ["qwen3.8", "DeepSeek-V4-Flash-chat-v2", "GLM-5.3-Flash"],
   };
   for (const [key, value] of Object.entries(process.env)) {
