@@ -37,3 +37,10 @@ python3.11 -m venv ~/.local/share/listen-stt && ~/.local/share/listen-stt/bin/pi
 # say
 python3.11 -m venv ~/.local/share/kokoro-tts && ~/.local/share/kokoro-tts/bin/pip install 'torch==2.5.1+cpu' --index-url https://download.pytorch.org/whl/cpu && ~/.local/share/kokoro-tts/bin/pip install kokoro soundfile 'transformers<4.50'
 ```
+
+## Tests
+
+`say` has a test suite: `python3 -B tests/say/test_say.py`. It runs against fake
+`pactl`/`pw-play` and a fake Kokoro daemon on a Unix socket, so no sound card and no
+model are needed; it covers the gate, both speech paths, and the ducking state machine
+(owner election, overlap, stale repair, churn sweep, SIGTERM cleanup).

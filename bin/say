@@ -1,59 +1,81 @@
-#!/usr/bin/env bash
-# Speak text locally with Kokoro TTS. `setup.sh` provisions the runtime; to do it
-# by hand (Python 3.11 + the venv under ~/.local/share/kokoro-tts):
-#   python3.11 -m venv ~/.local/share/kokoro-tts && \
-#     ~/.local/share/kokoro-tts/bin/pip install 'torch==2.5.1+cpu' --index-url https://download.pytorch.org/whl/cpu && \
-#     ~/.local/share/kokoro-tts/bin/pip install kokoro soundfile 'transformers<4.50'
-# The transformers pin matters: 5.x needs torch>=2.6 and breaks on the pinned CPU build.
-#
-# Two paths, same voice:
-#   1. the resident daemon (bin/kokoro-serve behind kokoro-tts.service): one Unix-socket
-#      connection per sentence, float32 PCM back. A call costs the speech (~0.2 s for a
-#      sentence) instead of the 7-9 s torch import + model load.
-#   2. in-process, only with KOKORO_ALLOW_LOAD=1 (a machine without the daemon, or a
-#      deliberate one-off): what `say` always was.
-#
-# It never loads the model on its own. Kokoro shares this box's one budget (RAM) with the
-# llama.cpp router, and a load is ~1 GiB plus a few seconds of every core -- too expensive
-# for a nicety asked for mid-turn. So `say` speaks only against a model that is ALREADY
-# loaded (asked the daemon: loaded true), and says so and exits 3 otherwise. Load it with
-# `los-tts load` (or the `kokoro` row in `los`); `los-tts speak` and KOKORO_ALLOW_LOAD=1
-# are the explicit opt-ins that may still load it.
+#!/usr/bin/env python3
+"""Speak text locally with Kokoro TTS. `setup.sh` provisions the runtime; to do it
+by hand (Python 3.11 + the venv under ~/.local/share/kokoro-tts):
+  python3.11 -m venv ~/.local/share/kokoro-tts && \
+    ~/.local/share/kokoro-tts/bin/pip install 'torch==2.5.1+cpu' --index-url https://download.pytorch.org/whl/cpu && \
+    ~/.local/share/kokoro-tts/bin/pip install kokoro soundfile 'transformers<4.50'
+The transformers pin matters: 5.x needs torch>=2.6 and breaks on the pinned CPU build.
 
-set -euo pipefail
+Two paths, same voice:
+  1. the resident daemon (bin/kokoro-serve behind kokoro-tts.service): one Unix-socket
+     connection per sentence, float32 PCM back. A call costs the speech (~0.2 s for a
+     sentence) instead of the 7-9 s torch import + model load.
+  2. in-process, only with KOKORO_ALLOW_LOAD=1 (a machine without the daemon, or a
+     deliberate one-off): bin/kokoro-speak.py, run by the venv interpreter.
 
-KOKORO_PYTHON="${KOKORO_PYTHON:-$HOME/.local/share/kokoro-tts/bin/python}"
-VOICE="${KOKORO_VOICE:-af_heart}"
-KOKORO_SOCKET="${KOKORO_SOCKET:-${XDG_RUNTIME_DIR:-/tmp}/kokoro-tts.sock}"
-KOKORO_ALLOW_LOAD="${KOKORO_ALLOW_LOAD:-0}"
+It never loads the model on its own. Kokoro shares this box's one budget (RAM) with the
+llama.cpp router, and a load is ~1 GiB plus a few seconds of every core -- too expensive
+for a nicety asked for mid-turn. So `say` speaks only against a model that is ALREADY
+loaded (asked the daemon: loaded true), and says so and exits 3 otherwise. Load it with
+`los-tts load` (or the `kokoro` row in `los`); `los-tts speak` and KOKORO_ALLOW_LOAD=1
+are the explicit opt-ins that may still load it.
 
-if ! command -v pw-play >/dev/null 2>&1; then
-  echo "say: pw-play is required to play speech (PipeWire on Linux)" >&2
-  exit 1
-fi
+Rebuilt from bash in Python 2026-12-09 (complexity-pass backlog 07-language.md):
+same contract, same ducking algorithm, one language. The ducking state machine is
+covered by tests/say/ (fake pactl and pw-play on PATH).
+"""
+import atexit
+import fcntl
+import glob
+import json
+import os
+import random
+import re
+import shutil
+import signal
+import socket
+import stat as statmod
+import subprocess
+import sys
+import threading
+import time
+
+HOME = os.path.expanduser("~")
+KOKORO_PYTHON = os.environ.get("KOKORO_PYTHON") or os.path.join(HOME, ".local/share/kokoro-tts/bin/python")
+VOICE = os.environ.get("KOKORO_VOICE") or "af_heart"
+KOKORO_SOCKET = os.environ.get("KOKORO_SOCKET") or os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "kokoro-tts.sock")
+ALLOW_LOAD = os.environ.get("KOKORO_ALLOW_LOAD", "0") == "1"
+KOKORO_SPEAK = os.path.join(os.path.dirname(os.path.realpath(__file__)), "kokoro-speak.py")
+
+PW_PLAY = ["pw-play", "--raw", "--rate", "24000", "--channels", "1", "--format", "f32", "-"]
+
+if not shutil.which("pw-play"):
+    print("say: pw-play is required to play speech (PipeWire on Linux)", file=sys.stderr)
+    sys.exit(1)
+
 
 # ---- ducking: lower every OTHER app while speaking --------------------------------
 # PipeWire (Omarchy): every playing app is a "sink-input" with its own volume. Snapshot
 # them all, fade each down to SAY_DUCK_LEVEL percent OF ITS CURRENT VOLUME (50% of 80% =
 # 40%, and 150% ducks to 75%) over SAY_DUCK_FADE_DOWN seconds (default 0.5), and fade
 # back to the exact saved values over SAY_DUCK_FADE_UP seconds (default 2) on exit. The
-# duck fade runs in the background so it does not delay the speech; the EXIT trap waits
+# duck fade runs in a background thread so it does not delay the speech; unduck waits
 # for it before fading up.
 #
 # WirePlumber remembers the last volume set per APPLICATION, and a new stream of that
 # app starts at the remembered level. Three consequences, all handled here:
 #   - the say stream itself: if an earlier pw-play stream was left at a low level, this
-#     stream would start there too, so _say_own_volume puts every pw-play stream at
+#     stream would start there too, so own_volume() puts every pw-play stream at
 #     SAY_OWN_VOLUME right after playback starts. This also repairs the remembered
 #     level for the next run. pw-play streams are never ducked and never snapshotted:
 #     speech is always at full level.
 #   - churned streams: a stream that disconnects and reconnects during the window (track
 #     change, pause/resume) comes back under a NEW id at the ducked level, which the
-#     snapshot cannot know. After the fade-up, _say_sweep matches streams by app name
+#     snapshot cannot know. After the fade-up, sweep() matches streams by app name
 #     and raises any of a ducked app's streams that sit below the saved original.
 #   - a say killed hard: its streams stay ducked and its state files stay behind. The
 #     next say prunes the dead registrations and repairs the streams from the leftover
-#     snapshot (_say_restore_stale) before taking its own.
+#     snapshot (restore_stale) before taking its own.
 # Streams that START while we speak are not ducked (we do not watch the list). Opt out
 # with SAY_DUCK=0; the level is SAY_DUCK_LEVEL (percent of current, default 50); the
 # full level for speech is SAY_OWN_VOLUME (default 100). No pactl (macOS, bare PipeWire)
@@ -65,374 +87,466 @@ fi
 # snapshot the ducked levels (that would record them as the "original" and restore to
 # them later), it does not fade anything. The owner waits for every other registration
 # to disappear before fading up, so the volumes come back only when the last say ends.
-SAY_DUCK="${SAY_DUCK:-1}"
-SAY_DUCK_LEVEL="${SAY_DUCK_LEVEL:-50}"
-SAY_DUCK_FADE_DOWN="${SAY_DUCK_FADE_DOWN:-0.5}"  # seconds, other sounds go out
-SAY_DUCK_FADE_UP="${SAY_DUCK_FADE_UP:-2}"        # seconds, back to the saved state
-SAY_OWN_VOLUME="${SAY_OWN_VOLUME:-100}"          # percent, the level speech plays at
+DUCK = os.environ.get("SAY_DUCK", "1") == "1"
+DUCK_LEVEL = int(os.environ.get("SAY_DUCK_LEVEL", "50"))
+DUCK_FADE_DOWN = float(os.environ.get("SAY_DUCK_FADE_DOWN", "0.5"))  # seconds, other sounds go out
+DUCK_FADE_UP = float(os.environ.get("SAY_DUCK_FADE_UP", "2"))        # seconds, back to the saved state
+OWN_VOLUME = int(os.environ.get("SAY_OWN_VOLUME", "100"))            # percent, the level speech plays at
 
-SAY_DUCK_STATE_DIR="${SAY_DUCK_STATE_DIR:-${XDG_RUNTIME_DIR:-/tmp}/say-duck.d}"
+STATE_DIR = os.environ.get("SAY_DUCK_STATE_DIR") or os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "say-duck.d")
 
-_SAY_STREAMS=""     # one line per stream: "<id> <original-percent> <ducked-percent> <app name>"
-_SAY_FADE_PID=""
-_SAY_INSTANCE=""    # this instance's registration file, "" when ducking is off or skipped
-_SAY_DUCK_OWNER=0   # 1 = this instance wrote the snapshot and is the one that restores
 
-# "<id> <volume-percent> <app name>" per playing stream. The "Sink Input #N" header and
-# the first channel's volume come from `pactl list sink-inputs` (the short listing has no
-# volumes); application.name follows the volume in each block. The app name is printed
-# last so it may contain spaces.
-_say_list_streams() {
-  pactl list sink-inputs 2>/dev/null | awk '
-    /^Sink Input #[0-9]+/ {
-      if (have) print pid, pvol, papp
-      pid = substr($NF, 2); pvol = ""; papp = ""; have = 0
-    }
-    /Volume:/ {
-      for (i = 1; i <= NF; i++) if ($i ~ /%$/) { sub(/%$/, "", $i); pvol = $i; have = 1; break }
-    }
-    /application\.name = / {
-      papp = $0
-      sub(/^[^"]*"/, "", papp)
-      sub(/"$/, "", papp)
-    }
-    END { if (have) print pid, pvol, papp }'
-}
+def set_volume(stream_id, percent):
+    """One pactl call. Never fatal: a stream that vanished mid-duck is fine."""
+    try:
+        subprocess.run(["pactl", "set-sink-input-volume", str(stream_id), "%d%%" % percent],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
-# Fade every stream in _SAY_STREAMS linearly over $1 seconds, 50 ms per step:
-#   mode "down": original -> ducked, mode "up": ducked -> original.
-# The last step lands exactly on the target. pactl has no native fade, so we step it.
-_fade_streams() {
-  local dur="$1" mode="$2"
-  local ticks id orig ducked app cur t
-  ticks="$(awk -v d="$dur" 'BEGIN { n = int(d / 0.05 + 0.5); print (n < 1 ? 1 : n) }')"
-  for ((t = 1; t <= ticks; t++)); do
-    while read -r id orig ducked app; do
-      [[ -n "$id" ]] || continue
-      if [[ "$mode" == down ]]; then
-        cur=$(( orig + (ducked - orig) * t / ticks ))
-      else
-        cur=$(( ducked + (orig - ducked) * t / ticks ))
-      fi
-      pactl set-sink-input-volume "$id" "${cur}%" 2>/dev/null || true
-    done <<<"$_SAY_STREAMS"
-    sleep 0.05
-  done
-}
 
-# The say stream is created after the snapshot and pw-play streams are never ducked,
-# but WirePlumber can still hand it a low remembered level. Put every pw-play stream at
-# SAY_OWN_VOLUME; this also repairs the remembered level for the next run. With two
-# says overlapping, both set both streams to the same value -- harmless.
-_say_own_volume() {
-  local i id vol app found
-  for ((i = 0; i < 20; i++)); do  # pw-play needs a moment to connect; ~1 s total
-    found=0
-    while read -r id vol app; do
-      [[ "$app" == "pw-play" ]] || continue
-      found=1
-      [[ "$vol" == "$SAY_OWN_VOLUME" ]] && continue
-      pactl set-sink-input-volume "$id" "${SAY_OWN_VOLUME}%" 2>/dev/null || true
-    done <<<"$(_say_list_streams)"
-    if (( found )); then return 0; fi
-    sleep 0.05
-  done
-}
+def list_streams():
+    """One (id, volume-percent, app name) tuple per playing stream, or [] if pactl
+    is missing or fails. The "Sink Input #N" header and the first channel's volume
+    come from `pactl list sink-inputs` (the short listing has no volumes);
+    application.name follows the volume in each block. The app name may contain
+    spaces, so it stays the last field of every record."""
+    try:
+        out = subprocess.run(["pactl", "list", "sink-inputs"], capture_output=True,
+                             text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    streams = []
+    sid = pvol = papp = None
+    have = False
+    for line in out.splitlines():
+        header = re.match(r"Sink Input #(\d+)", line)
+        if header:
+            if have:
+                streams.append((sid, pvol, papp))
+            sid, pvol, papp, have = header.group(1), None, None, False
+        elif "Volume:" in line:
+            for token in line.split():
+                if token.endswith("%"):
+                    pvol, have = token[:-1], True
+                    break
+        elif "application.name = " in line:
+            quote = line.find('"')
+            if quote >= 0:
+                papp = line[quote + 1:]
+                if papp.endswith('"'):
+                    papp = papp[:-1]
+    if have:
+        streams.append((sid, pvol, papp))
+    return streams
 
-# Repair churned streams: one that reconnected during the window comes back under a
-# NEW id at the ducked level. Match by app name and raise any of a ducked app's
-# streams that sit below the saved original. Never lowers anything.
-_say_sweep() {
-  local id orig ducked app cid cvol capp current
-  [[ -n "$_SAY_STREAMS" ]] || return 0
-  sleep 0.2  # let churn settle
-  current="$(_say_list_streams)"
-  while read -r id orig ducked app; do
-    [[ -n "$id" && -n "$app" ]] || continue
-    while read -r cid cvol capp; do
-      [[ "$capp" == "$app" ]] || continue
-      if (( cvol < orig )); then
-        pactl set-sink-input-volume "$cid" "${orig}%" 2>/dev/null || true
-      fi
-    done <<<"$current"
-  done <<<"$_SAY_STREAMS"
-}
 
-# Delete registration files whose process is gone (a say killed hard). The file name
-# carries the pid: "instance.<pid>.<random>".
-_say_prune_instances() {
-  local f pid
-  for f in "$SAY_DUCK_STATE_DIR"/instance.*; do
-    [[ -e "$f" ]] || continue
-    pid="${f##*/instance.}"; pid="${pid%%.*}"
-    kill -0 "$pid" 2>/dev/null || rm -f "$f"
-  done
-}
+def fade(streams, duration, down):
+    """Fade every stream in `streams` linearly over `duration` seconds, 50 ms per step:
+    down: original -> ducked, up: ducked -> original. The last step lands exactly on
+    the target. pactl has no native fade, so we step it. Integer math, like the bash
+    original: the midpoint truncates toward zero."""
+    ticks = max(1, int(duration / 0.05 + 0.5))
+    for t in range(1, ticks + 1):
+        for sid, orig, ducked, _app in streams:
+            if down:
+                cur = orig + int((ducked - orig) * t / ticks)
+            else:
+                cur = ducked + int((orig - ducked) * t / ticks)
+            set_volume(sid, cur)
+        time.sleep(0.05)
 
-# Repair what a say killed hard left ducked: raise any stream of a ducked app that
-# sits below the snapshot's original (match by app name, churn included). Never
-# lowers anything. Then drop the stale snapshot.
-_say_restore_stale() {
-  local id orig ducked app cid cvol capp
-  while read -r id orig ducked app; do
-    [[ -n "$id" && -n "$app" ]] || continue
-    while read -r cid cvol capp; do
-      [[ "$capp" == "$app" ]] || continue
-      if (( cvol < orig )); then
-        pactl set-sink-input-volume "$cid" "${orig}%" 2>/dev/null || true
-      fi
-    done <<<"$(_say_list_streams)"
-  done <"$SAY_DUCK_STATE_DIR/snapshot"
-  rm -f "$SAY_DUCK_STATE_DIR/snapshot"
-}
 
-# Register this instance under the lock. Returns 0 when this instance is the OWNER
-# (no live instance ducking before it -- it writes the snapshot and restores), 1 when
-# another instance is already ducking (register and do nothing else). Creates both the
-# snapshot marker and the registration file under the lock, so two says starting at
-# the same moment cannot both become owner.
-_say_duck_register() {
-  local f peers=0
-  mkdir -p "$SAY_DUCK_STATE_DIR"
-  exec {_SAY_LOCK_FD}<>"$SAY_DUCK_STATE_DIR/lock"
-  flock "$_SAY_LOCK_FD"
-  _say_prune_instances
-  # Register FIRST, then look at the state: two says starting at the same moment
-  # then serialize here -- the first sees no peer and owns, the second sees the
-  # first's registration and steps aside.
-  _SAY_INSTANCE="$SAY_DUCK_STATE_DIR/instance.$$.$RANDOM"
-  : >"$_SAY_INSTANCE"
-  for f in "$SAY_DUCK_STATE_DIR"/instance.*; do
-    [[ -e "$f" ]] || continue
-    [[ "$f" == "$_SAY_INSTANCE" ]] && continue
-    peers=1
-  done
-  if [[ -e "$SAY_DUCK_STATE_DIR/snapshot" ]]; then
-    if (( peers )); then
-      flock -u "$_SAY_LOCK_FD"
-      return 1  # a live owner is ducking: stay registered, it restores
-    fi
-    _say_restore_stale  # snapshot of a dead owner: repair, then take over
-  fi
-  : >"$SAY_DUCK_STATE_DIR/snapshot"  # marker; the owner fills in the content next
-  flock -u "$_SAY_LOCK_FD"
-  return 0
-}
+def own_volume():
+    """The say stream is created after the snapshot and pw-play streams are never
+    ducked, but WirePlumber can still hand it a low remembered level. Put every
+    pw-play stream at OWN_VOLUME; this also repairs the remembered level for the next
+    run. With two says overlapping, both set both streams to the same value --
+    harmless. pw-play needs a moment to connect; ~1 s total."""
+    for _ in range(20):
+        found = False
+        for sid, vol, app in list_streams():
+            if app != "pw-play":
+                continue
+            found = True
+            if vol is not None and int(vol) != OWN_VOLUME:
+                set_volume(sid, OWN_VOLUME)
+        if found:
+            return
+        time.sleep(0.05)
 
-say_unduck() {
-  trap - EXIT
-  if [[ "$_SAY_DUCK_OWNER" == 1 ]]; then
-    # Let the duck fade finish first, so the two never fight over the volumes.
-    [[ -n "$_SAY_FADE_PID" ]] && wait "$_SAY_FADE_PID" 2>/dev/null
-    _SAY_FADE_PID=""
-    # Wait for every other say to end: the volumes come back when the last one is done.
-    # Our own registration file stays until the very end, so a say starting during the
-    # fade-up registers instead of snapshotting half-restored volumes.
-    local f alive
-    while :; do
-      alive=0
-      _say_prune_instances
-      for f in "$SAY_DUCK_STATE_DIR"/instance.*; do
-        [[ -e "$f" ]] || continue
-        [[ "$f" == "$_SAY_INSTANCE" ]] && continue
-        alive=1
-      done
-      if (( ! alive )); then break; fi
-      sleep 0.2
-    done
-    _fade_streams "$SAY_DUCK_FADE_UP" up
-    # Land exactly on the saved values.
-    local id orig ducked app
-    while read -r id orig ducked app; do
-      [[ -n "$id" ]] && pactl set-sink-input-volume "$id" "${orig}%" 2>/dev/null || true
-    done <<<"$_SAY_STREAMS"
-    _say_sweep
-    rm -f "$SAY_DUCK_STATE_DIR/snapshot"
-  fi
-  rm -f "$_SAY_INSTANCE"
-  _SAY_STREAMS=""
-}
 
-say_duck() {
-  [[ "$SAY_DUCK" == 1 ]] || return 0
-  command -v pactl >/dev/null 2>&1 || return 0
-  [[ -n "$_SAY_STREAMS" ]] && return 0  # already ducked
-  if ! _say_duck_register; then
-    # Another say is ducking. Register (done), keep our pw-play stream at full level,
-    # and let the owner restore everything when the last say ends.
-    trap say_unduck EXIT
-    _say_own_volume &
-    return 0
-  fi
-  _SAY_DUCK_OWNER=1
-  local streams id vol app
-  streams="$(_say_list_streams)"
-  while read -r id vol app; do
-    [[ -n "$id" && -n "$vol" ]] || continue
-    # pw-play streams are speech: never ducked, never snapshotted.
-    [[ "$app" == "pw-play" ]] && continue
-    # += already appends: add the separator alone, never the whole state again.
-    [[ -n "$_SAY_STREAMS" ]] && _SAY_STREAMS+=$'\n'
-    # ducked target = SAY_DUCK_LEVEL percent of the CURRENT volume (integer math)
-    _SAY_STREAMS+="$id $vol $(( vol * SAY_DUCK_LEVEL / 100 )) $app"
-  done <<<"$streams"
-  printf '%s\n' "$_SAY_STREAMS" >"$SAY_DUCK_STATE_DIR/snapshot"
-  trap say_unduck EXIT
-  if [[ -n "$_SAY_STREAMS" ]]; then
-    _fade_streams "$SAY_DUCK_FADE_DOWN" down &
-    _SAY_FADE_PID=$!
-  fi
-  # Runs even with an empty snapshot: the remembered pw-play level can be low from
-  # an earlier run, and this puts our stream (and the memory) right.
-  _say_own_volume &
-}
+def raise_ducked_app(streams, current):
+    """Repair churned streams: one that reconnected during the window comes back under
+    a NEW id at the ducked level. Match by app name and raise any of a ducked app's
+    streams that sit below the saved original. Never lowers anything. `current` is a
+    list_streams() snapshot; pass None to re-list per ducked stream (stale repair)."""
+    if current is None:
+        current = list_streams()
+    for _sid, orig, _ducked, app in streams:
+        if not app:
+            continue
+        if current is None:
+            current = list_streams()
+        for cid, cvol, capp in current:
+            if capp == app and cvol is not None and int(cvol) < orig:
+                set_volume(cid, orig)
 
-if [[ $# -gt 0 ]]; then
-  export KOKORO_TEXT="$*"
-fi
-export KOKORO_VOICE="$VOICE"
-# The model was downloaded during setup; keep normal speech fully local and quiet.
-export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"
+
+def prune_instances():
+    """Delete registration files whose process is gone (a say killed hard). The file
+    name carries the pid: "instance.<pid>.<random>"."""
+    for path in glob.glob(os.path.join(STATE_DIR, "instance.*")):
+        try:
+            pid = int(os.path.basename(path).split(".")[1])
+        except (IndexError, ValueError):
+            continue
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        except PermissionError:
+            pass  # alive, just not ours
+
+
+def parse_snapshot(lines):
+    """Snapshot lines are "<id> <original> <ducked> <app name>", the app name last so
+    it may contain spaces. Kept byte-compatible with the bash original so an old and a
+    new say can share one state directory during a transition."""
+    parsed = []
+    for line in lines:
+        parts = line.split(" ", 3)
+        if len(parts) < 3 or not parts[0]:
+            continue
+        try:
+            parsed.append((parts[0], int(parts[1]), int(parts[2]), parts[3] if len(parts) > 3 else ""))
+        except ValueError:
+            continue
+    return parsed
+
+
+def snapshot_path():
+    return os.path.join(STATE_DIR, "snapshot")
+
+
+def restore_stale():
+    """Repair what a say killed hard left ducked: raise any stream of a ducked app that
+    sits below the snapshot's original (match by app name, churn included). Never
+    lowers anything. Then drop the stale snapshot."""
+    try:
+        with open(snapshot_path()) as f:
+            streams = parse_snapshot(f.read().splitlines())
+    except OSError:
+        streams = []
+    raise_ducked_app(streams, None)
+    try:
+        os.unlink(snapshot_path())
+    except OSError:
+        pass
+
+
+class Ducker:
+    """The owner/peer protocol, one instance per running say. register() answers the
+    owner question; unduck() restores everything, and runs exactly once via atexit."""
+
+    def __init__(self):
+        self.streams = []      # (id, original, ducked, app) of the streams we ducked
+        self.is_owner = False  # we wrote the snapshot and we are the one that restores
+        self.instance = None   # this instance's registration file, None when not ducking
+        self.fade_thread = None
+        self.done = False
+
+    # -- registration -----------------------------------------------------------
+    def register(self):
+        """True when this instance is the OWNER (no live instance ducking before it --
+        it writes the snapshot and restores), False when another instance is already
+        ducking (register and do nothing else). Creates both the snapshot marker and
+        the registration file under the lock, so two says starting at the same moment
+        cannot both become owner."""
+        os.makedirs(STATE_DIR, exist_ok=True)
+        lock_fd = os.open(os.path.join(STATE_DIR, "lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        try:
+            prune_instances()
+            # Register FIRST, then look at the state: two says starting at the same
+            # moment then serialize here -- the first sees no peer and owns, the
+            # second sees the first's registration and steps aside.
+            self.instance = os.path.join(STATE_DIR, "instance.%d.%d" % (os.getpid(), random.randrange(1 << 15)))
+            open(self.instance, "w").close()
+            peers = any(path != self.instance for path in glob.glob(os.path.join(STATE_DIR, "instance.*")))
+            if os.path.exists(snapshot_path()):
+                if peers:
+                    return False  # a live owner is ducking: stay registered, it restores
+                restore_stale()  # snapshot of a dead owner: repair, then take over
+            open(snapshot_path(), "w").close()  # marker; the owner fills in the content next
+            return True
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            os.close(lock_fd)
+
+    def has_peers(self):
+        prune_instances()
+        return any(path != self.instance for path in glob.glob(os.path.join(STATE_DIR, "instance.*")))
+
+    # -- duck / unduck ----------------------------------------------------------
+    def duck(self):
+        if not DUCK or not shutil.which("pactl"):
+            return
+        if self.streams:
+            return  # already ducked
+        if not self.register():
+            # Another say is ducking. Register (done), keep our pw-play stream at full
+            # level, and let the owner restore everything when the last say ends.
+            threading.Thread(target=own_volume, daemon=True).start()
+            return
+        self.is_owner = True
+        for sid, vol, app in list_streams():
+            if not sid or vol is None or vol == "":
+                continue
+            if app == "pw-play":
+                continue  # speech: never ducked, never snapshotted
+            self.streams.append((sid, int(vol), int(vol) * DUCK_LEVEL // 100, app or ""))
+        try:
+            with open(snapshot_path(), "w") as f:
+                for sid, orig, ducked, app in self.streams:
+                    f.write("%s %d %d %s\n" % (sid, orig, ducked, app))
+        except OSError:
+            pass
+        if self.streams:
+            self.fade_thread = threading.Thread(target=fade, args=(self.streams, DUCK_FADE_DOWN, True))
+            self.fade_thread.start()
+        # Runs even with an empty snapshot: the remembered pw-play level can be low
+        # from an earlier run, and this puts our stream (and the memory) right.
+        threading.Thread(target=own_volume, daemon=True).start()
+
+    def unduck(self):
+        if self.done:
+            return
+        self.done = True
+        try:
+            if self.is_owner:
+                # Let the duck fade finish first, so the two never fight over the
+                # volumes.
+                if self.fade_thread is not None:
+                    self.fade_thread.join()
+                    self.fade_thread = None
+                # Wait for every other say to end: the volumes come back when the last
+                # one is done. Our own registration file stays until the very end, so
+                # a say starting during the fade-up registers instead of snapshotting
+                # half-restored volumes.
+                while self.has_peers():
+                    time.sleep(0.2)
+                fade(self.streams, DUCK_FADE_UP, down=False)
+                # Land exactly on the saved values.
+                for sid, orig, _ducked, _app in self.streams:
+                    set_volume(sid, orig)
+                # Repair churned streams, then drop the snapshot.
+                if self.streams:
+                    time.sleep(0.2)  # let churn settle
+                    raise_ducked_app(self.streams, list_streams())
+                try:
+                    os.unlink(snapshot_path())
+                except OSError:
+                    pass
+            if self.instance:
+                try:
+                    os.unlink(self.instance)
+                except OSError:
+                    pass
+        finally:
+            self.streams = []
+
 
 # ---- the gate: is the model resident? ----------------------------------------------
-# loaded | unloaded | none ("none": no daemon to ask -- macOS, or the unit is down).
-_kokoro_state() {
-  [[ -S "$KOKORO_SOCKET" ]] || { echo none; return 0; }
-  KOKORO_SOCKET="$KOKORO_SOCKET" python3 -c 'import json,os,socket,sys
-s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.settimeout(5)
-try: s.connect(os.environ["KOKORO_SOCKET"])
-except OSError: print("none"); sys.exit(0)
-s.sendall((json.dumps({"op":"status"})+"\n").encode()); s.shutdown(socket.SHUT_WR)
-out=b""
-while (c:=s.recv(4096)): out+=c
-try: d=json.loads(out.decode())
-except ValueError: print("none"); sys.exit(0)
-print("loaded" if d.get("loaded") else "unloaded")' 2>/dev/null || echo none
-}
+def kokoro_state():
+    """loaded | unloaded | none ("none": no daemon to ask -- macOS, or the unit is
+    down)."""
+    try:
+        if not statmod.S_ISSOCK(os.stat(KOKORO_SOCKET).st_mode):
+            return "none"
+    except OSError:
+        return "none"
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(5)
+        try:
+            s.connect(KOKORO_SOCKET)
+            s.sendall((json.dumps({"op": "status"}) + "\n").encode())
+            s.shutdown(socket.SHUT_WR)
+            out = b""
+            while True:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                out += chunk
+            d = json.loads(out.decode())
+            return "loaded" if d.get("loaded") else "unloaded"
+        finally:
+            s.close()
+    except (OSError, ValueError):
+        return "none"
 
-KOKORO_STATE="$(_kokoro_state)"
-if [[ "$KOKORO_ALLOW_LOAD" != 1 && "$KOKORO_STATE" != loaded ]]; then
-  {
-    echo "say: kokoro is not loaded ($KOKORO_STATE), so nothing was spoken -- say does not load it." >&2
-    echo "  make it talk:  los-tts load        (or the 'kokoro' row in the los menu)" >&2
-    echo "  one-off load:  KOKORO_ALLOW_LOAD=1 say TEXT" >&2
-  }
-  exit 3
-fi
 
-say_duck
+def gate_message(state):
+    print("say: kokoro is not loaded (%s), so nothing was spoken -- say does not load it." % state, file=sys.stderr)
+    print("  make it talk:  los-tts load        (or the 'kokoro' row in the los menu)", file=sys.stderr)
+    print("  one-off load:  KOKORO_ALLOW_LOAD=1 say TEXT", file=sys.stderr)
 
-# ---- 1. daemon ------------------------------------------------------------------
-# The client is a variable, not a `python3 -` heredoc: `-` reads the program from stdin,
-# which is where the text to speak arrives in pipe mode.
-read -r -d '' KOKORO_CLIENT <<'CLIENT' || true
-import json, os, socket, sys
 
-sock_path = os.environ["KOKORO_SOCKET"]
-voice = os.environ["KOKORO_VOICE"]
+class DaemonRefusal(Exception):
+    """The daemon answered a speak with {"ok": false, ...}: a reply, not audio."""
 
-allow_load = os.environ.get("KOKORO_ALLOW_LOAD", "0") == "1"
+    def __init__(self, error):
+        super().__init__(error)
+        self.error = error
 
-def speak(text):
+
+def daemon_speak(text, pcm_out):
+    """One connection per sentence, float32 PCM back. A refused request answers with
+    one JSON line instead of PCM -- parse it rather than byte-match the prefix: the
+    daemon's json.dumps spacing is its own detail (canonical reply shape:
+    bin/kokoro-serve reply()). Audio that happens to start with b"{" fails the parse
+    and falls through as audio."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.connect(sock_path)
-    s.sendall((json.dumps({"op": "speak", "text": text, "voice": voice, "allow_load": allow_load}) + "\n").encode())
-    s.shutdown(socket.SHUT_WR)
-    first = True
-    while chunk := s.recv(1 << 16):
-        # A refused request answers with one JSON line instead of PCM -- a reply,
-        # not audio. Parse it rather than byte-match the prefix: the daemon's
-        # json.dumps spacing is its own detail (canonical reply shape:
-        # bin/kokoro-serve reply()). Audio that happens to start with b"{" fails
-        # the parse and falls through as audio.
-        if first:
-            first = False
-            if chunk.startswith(b"{"):
-                try:
-                    reply = json.loads(chunk.split(b"\n", 1)[0].decode())
-                except ValueError:
-                    reply = None
-                if isinstance(reply, dict) and reply.get("ok") is False:
-                    print("say: %s" % reply.get("error"), file=sys.stderr)
-                    s.close()
-                    sys.exit(3)
-        sys.stdout.buffer.write(chunk)
-        sys.stdout.buffer.flush()
-    s.close()
+    try:
+        s.connect(KOKORO_SOCKET)
+        # allow_load:false by default: the daemon must not load the model between our
+        # status probe and this speak either (it answers a JSON line instead of PCM,
+        # which we turn into DaemonRefusal).
+        s.sendall((json.dumps({"op": "speak", "text": text, "voice": VOICE, "allow_load": ALLOW_LOAD}) + "\n").encode())
+        s.shutdown(socket.SHUT_WR)
+        first = True
+        while True:
+            chunk = s.recv(1 << 16)
+            if not chunk:
+                break
+            if first:
+                first = False
+                if chunk.startswith(b"{"):
+                    try:
+                        reply = json.loads(chunk.split(b"\n", 1)[0].decode())
+                    except ValueError:
+                        reply = None
+                    if isinstance(reply, dict) and reply.get("ok") is False:
+                        raise DaemonRefusal(reply.get("error"))
+            pcm_out.write(chunk)
+            pcm_out.flush()
+    finally:
+        s.close()
 
-if "KOKORO_TEXT" in os.environ:
-    text = os.environ["KOKORO_TEXT"].strip()
-    if not text:
-        print("Usage: say TEXT  or  printf \"TEXT\" | say", file=sys.stderr); sys.exit(2)
-    speak(text)
-else:
-    received_text = False
+
+def run_daemon(texts):
+    """Stream every sentence through the daemon into pw-play. Raises DaemonRefusal or
+    OSError/BrokenPipeError (daemon died, pw-play died); returns pw-play's exit code
+    when the stream completed."""
+    pw = subprocess.Popen(PW_PLAY, stdin=subprocess.PIPE)
+    try:
+        for text in texts:
+            daemon_speak(text, pw.stdin)
+    finally:
+        pw.stdin.close()
+    return pw.wait()
+
+
+def run_in_process(texts, from_argv):
+    """The venv interpreter runs bin/kokoro-speak.py, piped to pw-play -- what `say`
+    always was, minus the embedded program. Argv text travels as KOKORO_TEXT; piped
+    text is written to the child's stdin, one line per sentence."""
+    if not os.access(KOKORO_PYTHON, os.X_OK):
+        print("Kokoro is not installed. Run ~/dotfiles/setup.sh, or by hand:", file=sys.stderr)
+        print("  python3.11 -m venv ~/.local/share/kokoro-tts && ~/.local/share/kokoro-tts/bin/pip install 'torch==2.5.1+cpu' --index-url https://download.pytorch.org/whl/cpu && ~/.local/share/kokoro-tts/bin/pip install kokoro soundfile 'transformers<4.50'", file=sys.stderr)
+        sys.exit(1)
+    env = dict(os.environ, KOKORO_VOICE=VOICE)
+    if from_argv:
+        env["KOKORO_TEXT"] = texts[0]
+    speak = subprocess.Popen([KOKORO_PYTHON, KOKORO_SPEAK],
+                             stdin=subprocess.DEVNULL if from_argv else subprocess.PIPE,
+                             stdout=subprocess.PIPE, env=env)
+    if not from_argv:
+        with speak.stdin as child_stdin:
+            for text in texts:
+                child_stdin.write((text + "\n").encode())
+    pw = subprocess.Popen(PW_PLAY, stdin=speak.stdout)
+    speak.stdout.close()
+    rc_speak = speak.wait()
+    rc_play = pw.wait()
+    # pipefail, like the bash original: the rightmost non-zero status wins.
+    sys.exit(next((rc for rc in (rc_speak, rc_play) if rc), 0))
+
+
+def collect_texts():
+    """The text to speak: argv joined with spaces, or one line per non-blank stdin
+    line. Returns (texts, from_argv). Empty overall = usage error."""
+    if len(sys.argv) > 1:
+        text = " ".join(sys.argv[1:]).strip()
+        if not text:
+            print('Usage: say TEXT  or  printf "TEXT" | say', file=sys.stderr)
+            sys.exit(2)
+        return [text], True
+    texts = []
     for line in sys.stdin:
-        if text := line.strip():
-            received_text = True
-            speak(text)
-    if not received_text:
-        print("Usage: say TEXT  or  printf \"TEXT\" | say", file=sys.stderr); sys.exit(2)
-CLIENT
-# allow_load:false in the request: the daemon must not load the model between our status
-# probe and this speak either (it answers a JSON line instead of PCM, which the client
-# turns into its own error).
-if [[ -S "$KOKORO_SOCKET" ]] && command -v python3 >/dev/null 2>&1; then
-  KOKORO_SOCKET="$KOKORO_SOCKET" KOKORO_ALLOW_LOAD="$KOKORO_ALLOW_LOAD" python3 -c "$KOKORO_CLIENT" \
-    | pw-play --raw --rate 24000 --channels 1 --format f32 - && exit 0
-  # 2 is the client's own usage error (nothing to say): not a daemon failure, do not retry.
-  [[ "${PIPESTATUS[0]}" == 2 ]] && exit 1
-  [[ "$KOKORO_ALLOW_LOAD" == 1 ]] || {
-    echo "say: the daemon at $KOKORO_SOCKET failed, and the in-process fallback would load the model; giving up" >&2
-    exit 1
-  }
-  echo "say: daemon at $KOKORO_SOCKET failed; falling back to in-process Kokoro" >&2
-fi
+        text = line.strip()
+        if text:
+            texts.append(text)
+    if not texts:
+        print('Usage: say TEXT  or  printf "TEXT" | say', file=sys.stderr)
+        sys.exit(2)
+    return texts, False
 
-# ---- 2. in-process ----------------------------------------------------------------
-if [[ ! -x "$KOKORO_PYTHON" ]]; then
-  echo "Kokoro is not installed. Run ~/dotfiles/setup.sh, or by hand:" >&2
-  echo "  python3.11 -m venv ~/.local/share/kokoro-tts && ~/.local/share/kokoro-tts/bin/pip install 'torch==2.5.1+cpu' --index-url https://download.pytorch.org/whl/cpu && ~/.local/share/kokoro-tts/bin/pip install kokoro soundfile 'transformers<4.50'" >&2
-  exit 1
-fi
 
-"$KOKORO_PYTHON" -c '
-import os
-import sys
-import warnings
+def main():
+    texts, from_argv = collect_texts()
+    os.environ["KOKORO_VOICE"] = VOICE
+    # The model was downloaded during setup; keep normal speech fully local and quiet.
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
-import numpy as np
-from kokoro import KPipeline
+    state = kokoro_state()
+    if not ALLOW_LOAD and state != "loaded":
+        gate_message(state)
+        sys.exit(3)
 
-warnings.filterwarnings(
-    "ignore",
-    message="dropout option adds dropout after all but last recurrent layer.*",
-    category=UserWarning,
-)
-warnings.filterwarnings(
-    "ignore",
-    message="`torch.nn.utils.weight_norm` is deprecated.*",
-    category=FutureWarning,
-)
+    ducker = Ducker()
+    atexit.register(ducker.unduck)
 
-pipeline = KPipeline(lang_code="a", repo_id="hexgrad/Kokoro-82M")
+    def on_signal(signum, _frame):
+        # say.ts aborts with SIGTERM; restore the volumes before we go. atexit runs
+        # the ducker's unduck as SystemExit unwinds.
+        raise SystemExit(128 + signum)
 
-def speak(text):
-    for _, _, audio in pipeline(text, voice=os.environ["KOKORO_VOICE"]):
-        sys.stdout.buffer.write(np.asarray(audio, dtype=np.float32).tobytes())
-        sys.stdout.buffer.flush()
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, on_signal)
 
-if "KOKORO_TEXT" in os.environ:
-    text = os.environ["KOKORO_TEXT"].strip()
-    if not text:
-        raise SystemExit("Usage: say TEXT  or  printf \"TEXT\" | say")
-    speak(text)
-else:
-    received_text = False
-    for line in sys.stdin:
-        if text := line.strip():
-            received_text = True
-            speak(text)
-    if not received_text:
-        raise SystemExit("Usage: say TEXT  or  printf \"TEXT\" | say")
-' | pw-play --raw --rate 24000 --channels 1 --format f32 -
+    ducker.duck()
+
+    try:
+        is_socket = statmod.S_ISSOCK(os.stat(KOKORO_SOCKET).st_mode)
+    except OSError:
+        is_socket = False
+    if is_socket:
+        try:
+            rc = run_daemon(texts)
+        except DaemonRefusal as refusal:
+            print("say: %s" % refusal.error, file=sys.stderr)
+            sys.exit(3)
+        except (OSError, BrokenPipeError):
+            rc = 1
+        if rc == 0:
+            sys.exit(0)
+        if not ALLOW_LOAD:
+            print("say: the daemon at %s failed, and the in-process fallback would load the model; giving up" % KOKORO_SOCKET, file=sys.stderr)
+            sys.exit(1)
+        print("say: daemon at %s failed; falling back to in-process Kokoro" % KOKORO_SOCKET, file=sys.stderr)
+    else:
+        # The socket was here at the probe (state was "loaded") but is gone now, or
+        # there was no daemon and the caller opted into a load.
+        if not ALLOW_LOAD:
+            gate_message("none")
+            sys.exit(3)
+    run_in_process(texts, from_argv)
+
+
+if __name__ == "__main__":
+    main()

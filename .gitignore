@@ -41,3 +41,6 @@ configs/pi/.pi/agent/extensions/omarchy
 
 # Backups that Omarchy migrations write next to the config files they rewrite
 *.bak.[0-9]*
+
+# Python bytecode next to the bin/ scripts (py_compile, tests)
+__pycache__/
