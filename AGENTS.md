@@ -123,3 +123,17 @@ management. This file keeps only the map and the gotchas.
 
 `bash ~/dotfiles/setup.sh` (full, idempotent) · `dotfiles_update` (pull + reapply) ·
 `source ~/.zshrc` (reload shell state).
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues on `zeachco/dotfiles`; use the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five canonical labels, unchanged (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
