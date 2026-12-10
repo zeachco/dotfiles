@@ -166,21 +166,31 @@ for m in json.load(sys.stdin).get("data",[]):
 # --no-models-autoload makes it come back EMPTY: every client gets 400 "model is not
 # loaded" until a human runs los-load. That is the model "unloading itself after a while".
 #
-# So: record the intent (what YOU loaded), and replay it whenever the router comes up
-# with nothing. This is NOT autoload -- only ids that were resident at snapshot time are
-# loaded, never the whole models directory, and los-restore stays out of the way if
-# anything is already resident (someone else got there first).
+# So: keep a baseline (the startup profile) plus a record of the intent (what YOU
+# loaded), and replay both whenever the router comes up with nothing. This is NOT
+# autoload -- only the ids the profile and the snapshot name are loaded, never the
+# whole models directory, and los-restore stays out of the way if anything is already
+# resident (someone else got there first).
+#
+# What comes back is two lists, in this order:
+#   1. the startup profile -- $LOS_CONF_DIR/startup-profile.ini (archlinux only;
+#      no file on the Mac, so the profile part is a no-op there). Section names
+#      are roles (thinking / classifier / summary), `model` is the router id.
+#      This is the baseline set the box should always serve.
+#   2. the resident snapshot -- whatever los-snapshot.timer recorded that the
+#      profile does not already list, so ad-hoc loads survive a restart too.
 #
 # Driven by two systemd --user units installed by archlinux/install.sh:
 #   los-snapshot.timer          every minute, los-snapshot
 #   llama-router-restore.service  Wants= from the router unit, so every router start
-#                                 (boot, crash, oom-kill, restart) replays the snapshot
+#                                 (boot, crash, oom-kill, restart) replays profile + snapshot
 # Opt out of the replay without stopping the snapshot: LOS_RESTORE=0 (drop-in on the
 # restore unit). Tune the memory headroom with LOS_RESTORE_HEADROOM_GIB.
 #
 #   los-snapshot   record the resident ids into the state file (quiet unless changed)
-#   los-restore    replay them if the router is reachable and has nothing resident
+#   los-restore    load profile + snapshot if the router is reachable and has nothing resident
 _LOS_STATE="${LOS_STATE_FILE:-${XDG_STATE_HOME:-$HOME/.local/state}/llamacpp/resident}"
+_LOS_PROFILE="${LOS_PROFILE_FILE:-$LOS_CONF_DIR/startup-profile.ini}"
 
 # Resident = loaded, loading, or sleeping. Reads the /v1/models body on stdin, and prints
 # nothing for a router that is not there -- so a drained box and a dead one are not the
@@ -220,7 +230,10 @@ los-snapshot() {
 los-restore() {
   local url="${LOS_URL:-http://127.0.0.1:7070}" body plan verb id note i rc=0
   [[ "${LOS_RESTORE:-1}" == 1 ]] || { echo "los-restore: disabled (LOS_RESTORE=0)"; return 0; }
-  [[ -f "$_LOS_STATE" ]] || { echo "los-restore: no snapshot at $_LOS_STATE -- nothing to resume"; return 0; }
+  if [[ ! -f "$_LOS_STATE" && ! -f "$_LOS_PROFILE" ]]; then
+    echo "los-restore: neither the snapshot ($_LOS_STATE) nor the profile ($_LOS_PROFILE) exists -- nothing to resume"
+    return 0
+  fi
   # At login this unit races the router's own start; give it a minute.
   for i in $(seq 1 20); do
     body=$(curl -sf -m 5 "$url/v1/models" 2>/dev/null) && break
@@ -234,7 +247,7 @@ los-restore() {
   # The planner reads the router itself: the program comes in on stdin here (python3 -),
   # so the model list cannot share that stdin, and an env var would put a multi-KB body
   # under execve's 128 KiB per-argument cap. One extra GET costs nothing.
-  plan=$(LOS_URL="$url" LOS_STATE_FILE="$_LOS_STATE" \
+  plan=$(LOS_URL="$url" LOS_STATE_FILE="$_LOS_STATE" LOS_PROFILE_FILE="$_LOS_PROFILE" \
     LOS_HEADROOM_GIB="${LOS_RESTORE_HEADROOM_GIB:-16}" python3 - <<'PY'
 import glob, json, os, urllib.request
 
@@ -287,10 +300,32 @@ def measured(mid):
         pass
     return 0
 
+# want = profile models first (the baseline, in role order), then any snapshot
+# id the profile does not already list.
+want = []
+profile = os.environ.get("LOS_PROFILE_FILE", "")
+if profile and os.path.exists(profile):
+    section = None
+    for line in open(profile):
+        line = line.strip()
+        if not line or line.startswith((";", "#")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1]
+            continue
+        if section and section != "*" and "=" in line:
+            key, _, value = line.partition("=")
+            if key.strip().lower() == "model":
+                mid = value.strip()
+                if mid and mid not in want:
+                    want.append(mid)
 try:
-    want = [line.strip() for line in open(os.environ["LOS_STATE_FILE"]) if line.strip()]
+    for line in open(os.environ["LOS_STATE_FILE"]):
+        mid = line.strip()
+        if mid and mid not in want:
+            want.append(mid)
 except Exception:
-    want = []
+    pass
 
 free = free_gtt()
 for mid in want:
@@ -308,7 +343,7 @@ for mid in want:
     print("LOAD\t%s\t%s" % (mid, "~%.1f GiB" % (need / GIB) if need else "size unknown"))
 PY
 )
-  [[ -n "$plan" ]] || { echo "los-restore: nothing in the snapshot"; return 0; }
+  [[ -n "$plan" ]] || { echo "los-restore: nothing in the profile or the snapshot"; return 0; }
   while IFS=$'\t' read -r verb id note; do
     [[ -n "$verb" ]] || continue
     if [[ "$verb" == SKIP ]]; then

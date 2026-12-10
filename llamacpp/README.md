@@ -11,7 +11,7 @@ Local model serving. Only two machines in this repo run local models — an Appl
 | ----------------- | -------------------------------------------------------------------------------------------------------------- |
 | `shared/`         | Cross-OS, sourced by the shell profile: `_llama.sh` (foreground launchers + verbs), `_los_menu.sh` (the `los` fzf menu), `_fetch-lib.sh` (HuggingFace download helper), `verify-models.sh` (GGUF integrity vs HF SHA-256), `clone.sh` (clones `~/dev/llama.cpp`, starts initial downloads), `_hw-gate.sh`, `autorouter.mjs` (the `auto` model alias, loopback :7080 — see [The auto router](#the-auto-router)) |
 | `osx/`            | `setup.sh` (brew install + launchd user agent + wired-memory cap daemon), `osx.ini` presets, `install*.sh` + plist templates, `fetch-models-osx.sh` (opt-in via `LOS_FETCH_MODELS=1`), `update.sh` (build sync) |
-| `archlinux/`      | `setup.sh` (installs the router unit), `llama-router.service` template, `llama-autorouter.service` template (the `auto` alias), `models.ini` presets, `fetch-models.sh`, `install.sh` (also retires the pre-2026-11-06 tier units and migrates `~/models/{light,heavy,cheap}` into `~/models/llama`), `los-snapshot.{service,timer}` + `llama-router-restore.service` (reload what was resident after a router restart — see [Keeping a loaded model loaded](#keeping-a-loaded-model-loaded-arch)), `update.sh` (checkout + Vulkan build sync, gated to the Strix Halo box) |
+| `archlinux/`      | `setup.sh` (installs the router unit), `llama-router.service` template, `llama-autorouter.service` template (the `auto` alias), `models.ini` presets, `startup-profile.ini` (the thinking / classifier / summary baseline loaded on every router start), `fetch-models.sh`, `install.sh` (also retires the pre-2026-11-06 tier units and migrates `~/models/{light,heavy,cheap}` into `~/models/llama`), `los-snapshot.{service,timer}` + `llama-router-restore.service` (reload the startup profile and what was resident after a router restart — see [Keeping a loaded model loaded](#keeping-a-loaded-model-loaded-arch)), `update.sh` (checkout + Vulkan build sync, gated to the Strix Halo box) |
 
 Everything is invoked with literal `bash` (not `$SHELL`) because the setup scripts are run
 through the user's shell, which would ignore the shebangs.
@@ -131,11 +131,12 @@ that gap, in order of how much they cost:
 | Mechanism | Where | What it does |
 | --- | --- | --- |
 | Don't be the victim | `llama-router.service` | `ManagedOOMPreference=omit` takes the unit out of oomd's candidate list (the victim moves to something recoverable, e.g. a browser); `OOMPolicy=continue` keeps the router and its other models up if the kernel OOM killer picks a child |
-| Replay the resident set | `los-snapshot.timer` → `los-restore`, `llama-router-restore.service` | A minute-by-minute snapshot of what was resident (`${XDG_STATE_HOME:-~/.local/state}/llamacpp/resident`), replayed on every router start — boot, crash, oom-kill, restart — if the router came up empty. Loads only what was recorded, in that order, and only what fits in free GTT with `LOS_RESTORE_HEADROOM_GIB` (default 16) left for the desktop. `LOS_RESTORE=0` opts out |
+| Replay profile + resident set | `startup-profile.ini` + `los-snapshot.timer` → `los-restore`, `llama-router-restore.service` | The startup profile (`llamacpp/archlinux/startup-profile.ini`) declares the baseline set — the `thinking`, `classifier` and `summary` roles — and a minute-by-minute snapshot records what was resident (`${XDG_STATE_HOME:-~/.local/state}/llamacpp/resident`). On every router start — boot, crash, oom-kill, restart — that came up empty, los-restore loads the profile first, then the recorded ids the profile does not list, and only what fits in free GTT with `LOS_RESTORE_HEADROOM_GIB` (default 16) left for the desktop. `LOS_RESTORE=0` opts out |
 | Heal the session | `configs/pi/.pi/agent/extensions/llamacpp-discover.ts` | Before a run starts, pi checks its own model against the router and reloads it (same memory gate as picking it) instead of letting the request fail — the wait is visible, the error is not |
 
-This is deliberately *not* autoload: the replay set is what you had loaded, it is empty right
-after `los-drain`, and a router that already has something resident is left alone.
+This is deliberately *not* autoload: the replay set is the startup profile plus what you had
+loaded, `los-drain` empties the snapshot (the profile comes back on the next start anyway),
+and a router that already has something resident is left alone.
 
 ## How a request flows
 

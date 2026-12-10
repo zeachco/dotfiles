@@ -4,10 +4,11 @@
 # llamacpp/shared/_llama.sh for what it does and why it exists: the router runs
 # --no-models-autoload, so after a crash, an oom-kill or a reboot it serves a model list
 # with nothing resident and every client gets 400 "model is not loaded" until a human
-# runs los-load. This unit removes that gap. It is NOT autoload: it loads only the ids
-# los-snapshot.timer recorded as resident, in that order, and only what fits in free GTT
-# with LOS_RESTORE_HEADROOM_GIB (default 16) left over for the desktop and zram. If
-# anything is already resident it does nothing.
+# runs los-load. This unit removes that gap. It is NOT autoload: it loads the startup
+# profile (llamacpp/archlinux/startup-profile.ini -- the thinking, classifier and
+# summary roles) first, then the extra ids los-snapshot.timer recorded, in that order,
+# and only what fits in free GTT with LOS_RESTORE_HEADROOM_GIB (default 16) left over
+# for the desktop and zram. If anything is already resident it does nothing.
 #
 # PULLED IN BY THE ROUTER, not enabled by itself: llama-router.service has
 #   Wants=llama-router-restore.service
