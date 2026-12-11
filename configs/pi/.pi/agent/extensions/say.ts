@@ -2,7 +2,7 @@
  * say — Kokoro TTS tool, offered only while Kokoro is already loaded.
  *
  * Lets the model speak a short, natural English summary of what it just did, through
- * ~/dotfiles/bin/say (Kokoro TTS + pw-play, fully local).
+ * ~/dotfiles/bin/ai-say (Kokoro TTS + pw-play, fully local).
  *
  * The gate: Kokoro-82M is ~1 GiB of RAM and a few seconds of every core to load, on a box
  * whose one budget is RAM shared with the llama.cpp router. A summary is not worth that,
@@ -13,7 +13,7 @@
  *     `kokoro` row in `los`, or KOKORO_PRELOAD=1 on the unit)
  *   - when it is not loaded, the tool is withdrawn from the active set, so the model never
  *     sees it and never spends a call on it
- *   - execute() re-checks and refuses anyway, and runs bin/say with KOKORO_ALLOW_LOAD=0, so
+ *   - execute() re-checks and refuses anyway, and runs bin/ai-say with KOKORO_ALLOW_LOAD=0, so
  *     neither the daemon nor the in-process fallback can load the model for us
  *
  * State is re-probed on session_start and before every run (the socket answers in ~1 ms),
@@ -27,7 +27,7 @@ import { createConnection } from "node:net";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-const SAY_BIN = `${process.env.HOME ?? "~"}/dotfiles/bin/say`;
+const SAY_BIN = `${process.env.HOME ?? "~"}/dotfiles/bin/ai-say`;
 const MAX_CHARS = 600;
 const TOOL = "say";
 const SOCKET =

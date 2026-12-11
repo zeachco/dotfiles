@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Stream speech-to-text to stdout, utterance by utterance, as it is spoken, so you can:
 #   listen                  # print to screen
-#   listen | say            # repeat what is heard
+#   listen | ai-say           # repeat what is heard
 #   listen | cat >> notes   # append the stream to a file as it goes
 #
 # Install the runtime once with:
@@ -174,7 +174,7 @@ except KeyboardInterrupt:
     print("listen: stopped", file=err)
     raise SystemExit(130)
 except BrokenPipeError:
-    # Downstream reader exited early (e.g. `say` finished); stop quietly.
+    # Downstream reader exited early (e.g. `ai-say` finished); stop quietly.
     os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     raise SystemExit(0)
 '

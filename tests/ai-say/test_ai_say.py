@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test suite for bin/say: the gate, the daemon client, the in-process fallback, and
+"""Test suite for bin/ai-say: the gate, the daemon client, the in-process fallback, and
 the ducking state machine. Everything runs against fake `pactl` and `pw-play` on PATH
 and a fake Kokoro daemon on a Unix socket, so no sound card and no model are needed.
 
@@ -21,7 +21,7 @@ import time
 import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-SAY = os.path.join(REPO, "bin", "say")
+SAY = os.path.join(REPO, "bin", "ai-say")
 
 PCM = bytes(range(256)) * 4  # any bytes will do: pw-play is fake
 
@@ -498,7 +498,7 @@ class TestDucking(SayTest):
 # ---- the stream parser -----------------------------------------------------------------
 class TestParser(SayTest):
     def load_say_module(self):
-        # bin/say has no .py suffix; load it explicitly, without writing bytecode
+        # bin/ai-say has no .py suffix; load it explicitly, without writing bytecode
         # next to it. Its module level needs a pw-play on PATH (the fake one).
         sys.dont_write_bytecode = True
         import importlib.machinery

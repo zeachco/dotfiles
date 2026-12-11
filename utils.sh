@@ -297,7 +297,7 @@ function script_install() {
 }
 
 # Create a Python venv under ~/.local/share for a bin/ runtime that needs an
-# interpreter the OS does not ship. The local speech runtimes (`say`, `listen`)
+# interpreter the OS does not ship. The local speech runtimes (`ai-say`, `listen`)
 # pin torch==2.5.1+cpu, whose last wheels are cp312, while Arch only ever ships
 # the current Python -- so the interpreter comes from a version manager instead:
 # mise (already this user's) or uv (which can fetch its own).

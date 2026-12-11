@@ -162,8 +162,14 @@ _set oo "opencode"
 
 alias e="nvim"
 alias v="nvim"
-alias say="$DOT_DIR/bin/say"
-alias speak="$DOT_DIR/bin/say"
+alias ai-say="$DOT_DIR/bin/ai-say"
+alias speak="$DOT_DIR/bin/ai-say"
+# `say` is deprecated; `ai-say` replaces it. The warning keeps old habits visible
+# while the name still works.
+say() {
+  echo "say is deprecated, use ai-say (forwarding this call)" >&2
+  "$DOT_DIR/bin/ai-say" "$@"
+}
 alias listen="$DOT_DIR/bin/listen"
 alias converse="$DOT_DIR/bin/converse"
 alias gpu-cap="$DOT_DIR/bin/gpu-cap"

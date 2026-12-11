@@ -91,7 +91,7 @@ fi
 # Claude Code and opencode come from mise when needed (omarchy picks them up
 # on first `claude` invocation); no curl installer here.
 
-# Local text-to-speech behind `say`/`converse`. The runtime lives outside the repo
+# Local text-to-speech behind `ai-say`/`converse`. The runtime lives outside the repo
 # (~/.local/share) and pulls ~200 MB of CPU-only torch wheels, so it is installed
 # once and skipped on every later dotfiles_update. Python 3.11 specifically: torch
 # 2.5.1+cpu stops at cp312 and Arch ships only the current Python, hence mise/uv.
@@ -119,7 +119,7 @@ if kokoro_wanted && install_python_venv kokoro-tts 3.11; then
     kokoro_fresh=1
   fi
 
-  # `bin/say` exports HF_HUB_OFFLINE=1, so the Kokoro model, the af_heart voice
+  # `bin/ai-say` exports HF_HUB_OFFLINE=1, so the Kokoro model, the af_heart voice
   # and spaCy's en_core_web_sm must already be cached or the first run fails
   # offline. Warm after a fresh install or a cleared HF cache; cached is ~8 s.
   if { [ "$kokoro_fresh" = 1 ] || [ ! -d "$HOME/.cache/huggingface/hub/models--hexgrad--Kokoro-82M" ]; } &&
@@ -134,8 +134,8 @@ for _ in pipeline("ok", voice="af_heart"):
   fi
 fi
 
-# Resident Kokoro daemon (bin/kokoro-serve), so `say` costs the speech and not the model
-# load. systemd --user only: macOS keeps the in-process path (`say` falls back on its own
+# Resident Kokoro daemon (bin/kokoro-serve), so `ai-say` costs the speech and not the model
+# load. systemd --user only: macOS keeps the in-process path (`ai-say` falls back on its own
 # when the socket is absent). Same cmp-then-install shape as llamacpp/archlinux/install.sh,
 # so re-running is a no-op; an edited unit is installed but not restarted mid-speech.
 if kokoro_wanted && [[ "$(uname -s)" != Darwin ]] && command -v systemctl >/dev/null 2>&1 && [[ -x "$KOKORO_VENV/bin/python" ]]; then

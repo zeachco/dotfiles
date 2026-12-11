@@ -15,14 +15,14 @@ Two paths, same voice:
 
 It never loads the model on its own. Kokoro shares this box's one budget (RAM) with the
 llama.cpp router, and a load is ~1 GiB plus a few seconds of every core -- too expensive
-for a nicety asked for mid-turn. So `say` speaks only against a model that is ALREADY
+for a nicety asked for mid-turn. So `ai-say` speaks only against a model that is ALREADY
 loaded (asked the daemon: loaded true), and says so and exits 3 otherwise. Load it with
 `los-tts load` (or the `kokoro` row in `los`); `los-tts speak` and KOKORO_ALLOW_LOAD=1
 are the explicit opt-ins that may still load it.
 
 Rebuilt from bash in Python 2026-12-09 (complexity-pass backlog 07-language.md):
 same contract, same ducking algorithm, one language. The ducking state machine is
-covered by tests/say/ (fake pactl and pw-play on PATH).
+covered by tests/ai-say/ (fake pactl and pw-play on PATH).
 """
 import atexit
 import fcntl
@@ -50,7 +50,7 @@ KOKORO_SPEAK = os.path.join(os.path.dirname(os.path.realpath(__file__)), "kokoro
 PW_PLAY = ["pw-play", "--raw", "--rate", "24000", "--channels", "1", "--format", "f32", "-"]
 
 if not shutil.which("pw-play"):
-    print("say: pw-play is required to play speech (PipeWire on Linux)", file=sys.stderr)
+    print("ai-say: pw-play is required to play speech (PipeWire on Linux)", file=sys.stderr)
     sys.exit(1)
 
 
@@ -64,7 +64,7 @@ if not shutil.which("pw-play"):
 #
 # WirePlumber remembers the last volume set per APPLICATION, and a new stream of that
 # app starts at the remembered level. Three consequences, all handled here:
-#   - the say stream itself: if an earlier pw-play stream was left at a low level, this
+#   - the ai-say stream itself: if an earlier pw-play stream was left at a low level, this
 #     stream would start there too, so own_volume() puts every pw-play stream at
 #     SAY_OWN_VOLUME right after playback starts. This also repairs the remembered
 #     level for the next run. pw-play streams are never ducked and never snapshotted:
@@ -73,20 +73,20 @@ if not shutil.which("pw-play"):
 #     change, pause/resume) comes back under a NEW id at the ducked level, which the
 #     snapshot cannot know. After the fade-up, sweep() matches streams by app name
 #     and raises any of a ducked app's streams that sit below the saved original.
-#   - a say killed hard: its streams stay ducked and its state files stay behind. The
-#     next say prunes the dead registrations and repairs the streams from the leftover
+#   - an ai-say killed hard: its streams stay ducked and its state files stay behind. The
+#     next ai-say prunes the dead registrations and repairs the streams from the leftover
 #     snapshot (restore_stale) before taking its own.
 # Streams that START while we speak are not ducked (we do not watch the list). Opt out
 # with SAY_DUCK=0; the level is SAY_DUCK_LEVEL (percent of current, default 50); the
 # full level for speech is SAY_OWN_VOLUME (default 100). No pactl (macOS, bare PipeWire)
 # = nothing happens.
 #
-# Overlapping say instances share ONE duck. The state directory holds a snapshot file
+# Overlapping ai-say instances share ONE duck. The state directory holds a snapshot file
 # (written by the first instance, the "owner") and one registration file per running
-# instance. A second say that starts while the first ducks registers only: it does not
+# instance. A second ai-say that starts while the first ducks registers only: it does not
 # snapshot the ducked levels (that would record them as the "original" and restore to
 # them later), it does not fade anything. The owner waits for every other registration
-# to disappear before fading up, so the volumes come back only when the last say ends.
+# to disappear before fading up, so the volumes come back only when the last ai-say ends.
 DUCK = os.environ.get("SAY_DUCK", "1") == "1"
 DUCK_LEVEL = int(os.environ.get("SAY_DUCK_LEVEL", "50"))
 DUCK_FADE_DOWN = float(os.environ.get("SAY_DUCK_FADE_DOWN", "0.5"))  # seconds, other sounds go out
@@ -158,7 +158,7 @@ def fade(streams, duration, down):
 
 
 def own_volume():
-    """The say stream is created after the snapshot and pw-play streams are never
+    """The ai-say stream is created after the snapshot and pw-play streams are never
     ducked, but WirePlumber can still hand it a low remembered level. Put every
     pw-play stream at OWN_VOLUME; this also repairs the remembered level for the next
     run. With two says overlapping, both set both streams to the same value --
@@ -194,7 +194,7 @@ def raise_ducked_app(streams, current):
 
 
 def prune_instances():
-    """Delete registration files whose process is gone (a say killed hard). The file
+    """Delete registration files whose process is gone (an ai-say killed hard). The file
     name carries the pid: "instance.<pid>.<random>"."""
     for path in glob.glob(os.path.join(STATE_DIR, "instance.*")):
         try:
@@ -215,7 +215,7 @@ def prune_instances():
 def parse_snapshot(lines):
     """Snapshot lines are "<id> <original> <ducked> <app name>", the app name last so
     it may contain spaces. Kept byte-compatible with the bash original so an old and a
-    new say can share one state directory during a transition."""
+    new ai-say can share one state directory during a transition."""
     parsed = []
     for line in lines:
         parts = line.split(" ", 3)
@@ -233,7 +233,7 @@ def snapshot_path():
 
 
 def restore_stale():
-    """Repair what a say killed hard left ducked: raise any stream of a ducked app that
+    """Repair what an ai-say killed hard left ducked: raise any stream of a ducked app that
     sits below the snapshot's original (match by app name, churn included). Never
     lowers anything. Then drop the stale snapshot."""
     try:
@@ -249,7 +249,7 @@ def restore_stale():
 
 
 class Ducker:
-    """The owner/peer protocol, one instance per running say. register() answers the
+    """The owner/peer protocol, one instance per running ai-say. register() answers the
     owner question; unduck() restores everything, and runs exactly once via atexit."""
 
     def __init__(self):
@@ -298,8 +298,8 @@ class Ducker:
         if self.streams:
             return  # already ducked
         if not self.register():
-            # Another say is ducking. Register (done), keep our pw-play stream at full
-            # level, and let the owner restore everything when the last say ends.
+            # Another ai-say is ducking. Register (done), keep our pw-play stream at full
+            # level, and let the owner restore everything when the last ai-say ends.
             threading.Thread(target=own_volume, daemon=True).start()
             return
         self.is_owner = True
@@ -333,9 +333,9 @@ class Ducker:
                 if self.fade_thread is not None:
                     self.fade_thread.join()
                     self.fade_thread = None
-                # Wait for every other say to end: the volumes come back when the last
+                # Wait for every other ai-say to end: the volumes come back when the last
                 # one is done. Our own registration file stays until the very end, so
-                # a say starting during the fade-up registers instead of snapshotting
+                # an ai-say starting during the fade-up registers instead of snapshotting
                 # half-restored volumes.
                 while self.has_peers():
                     time.sleep(0.2)
@@ -391,9 +391,9 @@ def kokoro_state():
 
 
 def gate_message(state):
-    print("say: kokoro is not loaded (%s), so nothing was spoken -- say does not load it." % state, file=sys.stderr)
+    print("ai-say: kokoro is not loaded (%s), so nothing was spoken -- ai-say does not load it." % state, file=sys.stderr)
     print("  make it talk:  los-tts load        (or the 'kokoro' row in the los menu)", file=sys.stderr)
-    print("  one-off load:  KOKORO_ALLOW_LOAD=1 say TEXT", file=sys.stderr)
+    print("  one-off load:  KOKORO_ALLOW_LOAD=1 ai-say TEXT", file=sys.stderr)
 
 
 class DaemonRefusal(Exception):
@@ -452,7 +452,7 @@ def run_daemon(texts):
 
 
 def run_in_process(texts, from_argv):
-    """The venv interpreter runs bin/kokoro-speak.py, piped to pw-play -- what `say`
+    """The venv interpreter runs bin/kokoro-speak.py, piped to pw-play -- what `ai-say`
     always was, minus the embedded program. Argv text travels as KOKORO_TEXT; piped
     text is written to the child's stdin, one line per sentence."""
     if not os.access(KOKORO_PYTHON, os.X_OK):
@@ -483,7 +483,7 @@ def collect_texts():
     if len(sys.argv) > 1:
         text = " ".join(sys.argv[1:]).strip()
         if not text:
-            print('Usage: say TEXT  or  printf "TEXT" | say', file=sys.stderr)
+            print('Usage: ai-say TEXT  or  printf "TEXT" | ai-say', file=sys.stderr)
             sys.exit(2)
         return [text], True
     texts = []
@@ -492,7 +492,7 @@ def collect_texts():
         if text:
             texts.append(text)
     if not texts:
-        print('Usage: say TEXT  or  printf "TEXT" | say', file=sys.stderr)
+        print('Usage: ai-say TEXT  or  printf "TEXT" | ai-say', file=sys.stderr)
         sys.exit(2)
     return texts, False
 
@@ -529,16 +529,16 @@ def main():
         try:
             rc = run_daemon(texts)
         except DaemonRefusal as refusal:
-            print("say: %s" % refusal.error, file=sys.stderr)
+            print("ai-say: %s" % refusal.error, file=sys.stderr)
             sys.exit(3)
         except (OSError, BrokenPipeError):
             rc = 1
         if rc == 0:
             sys.exit(0)
         if not ALLOW_LOAD:
-            print("say: the daemon at %s failed, and the in-process fallback would load the model; giving up" % KOKORO_SOCKET, file=sys.stderr)
+            print("ai-say: the daemon at %s failed, and the in-process fallback would load the model; giving up" % KOKORO_SOCKET, file=sys.stderr)
             sys.exit(1)
-        print("say: daemon at %s failed; falling back to in-process Kokoro" % KOKORO_SOCKET, file=sys.stderr)
+        print("ai-say: daemon at %s failed; falling back to in-process Kokoro" % KOKORO_SOCKET, file=sys.stderr)
     else:
         # The socket was here at the probe (state was "loaded") but is gone now, or
         # there was no daemon and the caller opted into a load.

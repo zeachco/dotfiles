@@ -49,7 +49,7 @@ PROFILE_TOML="$DOT_DIR/profile.toml"
 stack_rows() {
   local v
   v="$(dotfiles_variant)"
-  printf 'kokoro\tKokoro TTS (say, converse)\tlocal text-to-speech: bin/say speaks, bin/converse is push-to-talk\n'
+  printf 'kokoro\tKokoro TTS (ai-say, converse)\tlocal text-to-speech: bin/ai-say speaks, bin/converse is push-to-talk\n'
   printf 'listen\tlocal speech-to-text (listen)\tbin/listen streams the mic to text (faster-whisper)\n'
   if ! is_nixos && ( is_ryzen_ai_max || is_apple_silicon ); then
     printf 'llamacpp\tllama.cpp router (los)\tlocal LLM serving on :7070 plus the los model menu\n'
@@ -69,7 +69,7 @@ stack_preview() {
   kokoro)
     cat <<'EOF'
 Kokoro TTS -- local text-to-speech.
-  say "hello"   speak (bin/say, through the kokoro-serve daemon)
+  ai-say "hello" speak (bin/ai-say, through the kokoro-serve daemon)
   converse      push-to-talk loop: listen -> opencode -> say
 
 Installs:

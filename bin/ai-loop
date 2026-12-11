@@ -22,11 +22,20 @@
 #      continues either way.
 #   4. Pauses 3 seconds and starts over with the same prompt.
 #
+# Every line is echoed and appended to a log file:
+#   ${XDG_STATE_HOME:-~/.local/state}/ai-loop/<repo-path-with-underscores>.log
+# Each loop logs its start time and, after pi stops, the last commit on the
+# branch (short hash + subject).
+#
+# Every 25th loop runs the refactor skill instead of the base prompt:
+#   /skill:zeachco-refactor-simplify
+#
 # Stop the loop manually with Ctrl+C (or SIGTERM).
 #
 # Knobs (environment):
-#   AI_LOOP_TIMEOUT  seconds per pi run   (default 3300 = 55 min)
-#   AI_LOOP_PAUSE    seconds between runs (default 3)
+#   AI_LOOP_TIMEOUT       seconds per pi run      (default 3300 = 55 min)
+#   AI_LOOP_PAUSE         seconds between runs    (default 3)
+#   AI_LOOP_REFACTOR_EVERY  refactor pass every N loops (default 25)
 #
 # Needs `timeout` (coreutils) for the 55-minute cap; without it the run is
 # not capped.
@@ -44,6 +53,21 @@ for arg in "$@"; do
 done
 TIMEOUT="${AI_LOOP_TIMEOUT:-3300}"
 PAUSE="${AI_LOOP_PAUSE:-3}"
+REFACTOR_EVERY="${AI_LOOP_REFACTOR_EVERY:-25}"
+
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/ai-loop"
+mkdir -p "$LOG_DIR" || exit 1
+LOG_FILE="$LOG_DIR/$(printf '%s' "$REPO" | sed 's|[/ ]|_|g; s|^_||').log"
+
+log() {
+  local line="[$(date '+%F %T')] $*"
+  echo "$line"
+  echo "$line" >>"$LOG_FILE"
+}
+
+last_commit() {
+  git log -1 --format='%h %s' 2>/dev/null || echo '(no commits)'
+}
 
 BASE_PROMPT="You have carte blanche, find something to improve and improve it, commit it with a meaning full message including the time it took in the description. Focus on technical debt first, engineering best practices and security. you can explore features as well but keep those simple unless it's an obvious improvements."
 
@@ -67,30 +91,39 @@ run=0
 while true; do
   run=$((run + 1))
   branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
-  echo "[$(date '+%F %T')] loop $run: starting pi on branch $branch"
+
+  if [ $((run % REFACTOR_EVERY)) -eq 0 ]; then
+    RUN_PROMPT="/skill:zeachco-refactor-simplify"
+    log "loop $run: starting pi on branch $branch (refactor pass #$((run / REFACTOR_EVERY)))"
+  else
+    RUN_PROMPT="$PROMPT"
+    log "loop $run: starting pi on branch $branch"
+  fi
 
   if command -v timeout >/dev/null 2>&1; then
-    timeout "$TIMEOUT" pi -p "$PROMPT"
+    timeout "$TIMEOUT" pi -p "$RUN_PROMPT"
     rc=$?
   else
-    pi -p "$PROMPT"
+    pi -p "$RUN_PROMPT"
     rc=$?
   fi
 
   case "$rc" in
-    0)   echo "[$(date '+%F %T')] loop $run: pi completed" ;;
-    124) echo "[$(date '+%F %T')] loop $run: pi timed out after ${TIMEOUT}s" ;;
-    *)   echo "[$(date '+%F %T')] loop $run: pi exited with status $rc" ;;
+    0)   log "loop $run: pi completed" ;;
+    124) log "loop $run: pi timed out after ${TIMEOUT}s" ;;
+    *)   log "loop $run: pi exited with status $rc" ;;
   esac
+
+  log "loop $run: last commit: $(last_commit)"
 
   # pi commits its own changes; the tree should be empty when it stops.
   if ! status="$(git status --porcelain 2>/dev/null)"; then
-    echo "[$(date '+%F %T')] loop $run: WARNING could not read git status"
+    log "loop $run: WARNING could not read git status"
   elif [ -n "$status" ]; then
-    echo "[$(date '+%F %T')] loop $run: WARNING uncommitted changes left behind:"
-    printf '%s\n' "$status" | sed 's/^/    /'
+    log "loop $run: WARNING uncommitted changes left behind:"
+    printf '%s\n' "$status" | sed 's/^/    /' | tee -a "$LOG_FILE"
   fi
 
-  echo "[$(date '+%F %T')] loop $run: pausing ${PAUSE}s"
+  log "loop $run: pausing ${PAUSE}s"
   sleep "$PAUSE"
 done

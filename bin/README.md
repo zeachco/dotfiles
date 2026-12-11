@@ -2,7 +2,7 @@
 
 Standalone helper scripts. They are not on PATH — profiles and setup scripts invoke them by
 absolute path (`$HOME/dotfiles/bin/…`), and a few are exposed as shell aliases
-(`say`, `listen`, `converse`, `gpu-cap`, `llamacpp-sync`, `llamacpp-audit`, `ccc`, `theme`,
+(`ai-say`, `listen`, `converse`, `gpu-cap`, `llamacpp-sync`, `llamacpp-audit`, `ccc`, `theme`,
 `btfix`). Each script's header is its manual (knobs, install steps, why it exists).
 
 | Script                 | What it does                                                                                                             | Platform        |
@@ -16,9 +16,9 @@ absolute path (`$HOME/dotfiles/bin/…`), and a few are exposed as shell aliases
 | `llamacpp-audit`       | Read-only cross-check of `~/models` vs the INI presets vs the client configs; `--remote` also parses every GGUF and compares it to HF sizes | Cross-platform |
 | `subslots`             | Answers "how many subagents can I start right now?" from the auto router's lease arbiter: total slots, leased, headroom, free, and who holds them (`pi:<pid>`, `work-agent`, `cron`…). A lease is held for as long as an agent lives, so unlike llama.cpp's `/slots` it counts agents, not requests in flight — an idle-between-calls agent still occupies its slot. `--watch` refreshes every 2 s, `--json` for scripts, `AUTOROUTER_URL` for another port. Read-only; needs `jq` | Local-LLM boxes |
 | `listen`               | Streaming speech-to-text to stdout (faster-whisper in a venv; `mock` provider for tests)                                   | Linux (pulse) / macOS |
-| `say`                  | Local text-to-speech via Kokoro TTS (`KOKORO_VOICE` knob), through the `kokoro-serve` socket. Speaks only while the model is ALREADY loaded and never loads it itself (exit 3 with `los-tts load` when it is not; `KOKORO_ALLOW_LOAD=1` opts in, and also enables the in-process fallback for boxes without the daemon) | Linux / macOS   |
+| `ai-say`               | Local text-to-speech via Kokoro TTS (`KOKORO_VOICE` knob), through the `kokoro-serve` socket. The shell function `say` still works but prints a deprecation warning. Speaks only while the model is ALREADY loaded and never loads it itself (exit 3 with `los-tts load` when it is not; `KOKORO_ALLOW_LOAD=1` opts in, and also enables the in-process fallback for boxes without the daemon) | Linux / macOS   |
 | `kokoro-serve`         | Resident Kokoro daemon behind `$XDG_RUNTIME_DIR/kokoro-tts.sock` (`kokoro-tts.service`, installed by setup). ~1 GiB loaded; unload/reload from `los` (the `kokoro` row, `los-drain`, `los-tts`) without stopping it; `KOKORO_IDLE_SECONDS` for a sleep timer | Linux (systemd) |
-| `converse`             | Push-to-talk voice loop: `listen` → opencode → `say` in one terminal                                                       | Linux / macOS   |
+| `converse`             | Push-to-talk voice loop: `listen` → opencode → `ai-say` in one terminal                                                       | Linux / macOS   |
 | `gpu-cap`              | Pin/release the iGPU shader clock (amdgpu DPM masking) via pkexec — global to the GPU, used to throttle llama.cpp         | Strix Halo only |
 | `bt-controller-refresh`| Power-cycles the MT7925 Bluetooth controller on earbud disconnect (watch mode, systemd service; `--now` = alias `btfix`) | Linux (the Framework) |
 | `llamacpp-fetch-missing` | Plans the full per-OS recipe, including heavy models, then offers every missing model in fzf. Only selected models are fetched; choices are per-run, not stored in `profile.toml`. In Herdr, `--ask --select-out` runs the picker in the visible pane and passes the exact recipe rows to the download workspace. `LOS_FETCH_YES=1` skips confirmation after selection, not the picker. | Local-LLM boxes |
@@ -28,20 +28,20 @@ absolute path (`$HOME/dotfiles/bin/…`), and a few are exposed as shell aliases
 | `ai-loop`              | Runs pi forever on one repo: each loop gets a carte-blanche improvement prompt (55-minute cap), checks the tree is clean afterwards, pauses 3 s, starts over. Optional directive steers every run. The shell function `ai-loop` calls it | Cross-platform |
 
 Voice pipeline install (one-time, per script header). `~/dotfiles/setup.sh`
-provisions the `say` runtime itself (venv, wheels, and the offline Kokoro model
+provisions the `ai-say` runtime itself (venv, wheels, and the offline Kokoro model
 cache) — the commands below are the manual equivalent when the setup cannot reach
 a version manager for Python 3.11:
 
 ```sh
 # listen
 python3.11 -m venv ~/.local/share/listen-stt && ~/.local/share/listen-stt/bin/pip install faster-whisper numpy
-# say
+# ai-say
 python3.11 -m venv ~/.local/share/kokoro-tts && ~/.local/share/kokoro-tts/bin/pip install 'torch==2.5.1+cpu' --index-url https://download.pytorch.org/whl/cpu && ~/.local/share/kokoro-tts/bin/pip install kokoro soundfile 'transformers<4.50'
 ```
 
 ## Tests
 
-`say` has a test suite: `python3 -B tests/say/test_say.py`. It runs against fake
+`ai-say` has a test suite: `python3 -B tests/ai-say/test_ai_say.py`. It runs against fake
 `pactl`/`pw-play` and a fake Kokoro daemon on a Unix socket, so no sound card and no
 model are needed; it covers the gate, both speech paths, and the ducking state machine
 (owner election, overlap, stale repair, churn sweep, SIGTERM cleanup).

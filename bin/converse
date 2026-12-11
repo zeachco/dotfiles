@@ -7,7 +7,7 @@
 # The mic is closed at every other moment, so the agent can never hear itself.
 # Ctrl+C during a reply skips the rest of it; q quits.
 #
-# Requires bin/say and bin/listen to be installed (see their headers), plus
+# Requires bin/ai-say and bin/listen to be installed (see their headers), plus
 # ffmpeg, jq and opencode.
 #
 # Knobs:
@@ -24,10 +24,10 @@ set -uo pipefail
 
 SELF_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 LISTEN_BIN="$SELF_DIR/listen"
-SAY_BIN="$SELF_DIR/say"
+SAY_BIN="$SELF_DIR/ai-say"
 
 # You started a conversation out loud: speaking back is the point, so this session may pay
-# the one-time Kokoro load. (`say` on its own -- and pi's say tool -- never loads the model.)
+# the one-time Kokoro load. (`ai-say` on its own -- and pi's say tool -- never loads the model.)
 export KOKORO_ALLOW_LOAD=1
 
 CONVERSE_TIMEOUT="${CONVERSE_TIMEOUT:-60}"

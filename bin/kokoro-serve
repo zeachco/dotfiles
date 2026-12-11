@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Resident Kokoro TTS daemon behind a Unix socket, so `say` stops paying the model load.
+"""Resident Kokoro TTS daemon behind a Unix socket, so `ai-say` stops paying the model load.
 
-Why: `say` used to start a fresh Python per call. Importing torch and deserializing
+Why: `ai-say` used to start a fresh Python per call. Importing torch and deserializing
 Kokoro-82M is 7-9 s and ~45 core-seconds on the Strix Halo box; the speech itself is
 ~0.2 s for a sentence. Keeping one process resident makes a call cost the speech only.
 The price is ~1.0 GiB of RAM while loaded (measured 2026-11-06: 352 MiB with torch
@@ -23,7 +23,7 @@ Protocol (one request per connection; the client sends ONE JSON line):
     {"op":"load"}    -> JSON line after the model is resident
     {"op":"unload"}  -> JSON line after the weights are released (refused while busy)
 A speak against an unloaded model loads it first (allow_load defaults to true), so an
-explicit `los-tts speak` always talks; unload just makes its first sentence slow. `bin/say`
+explicit `los-tts speak` always talks; unload just makes its first sentence slow. `bin/ai-say`
 sends allow_load:false, so the everyday path never pays that load: unloaded means silent,
 and the model comes back only when you ask (los-tts load, the kokoro row in `los`).
 
@@ -167,7 +167,7 @@ class Engine:
 engine = Engine()
 
 
-# Canonical reply shape: ONE JSON line. Clients (bin/say, los-tts, the los menu,
+# Canonical reply shape: ONE JSON line. Clients (bin/ai-say, los-tts, the los menu,
 # the los-status plugin, pi's say.ts) parse the first line as JSON to tell a
 # refusal from PCM -- never byte-match this line's json.dumps spacing.
 def reply(conn, obj):
@@ -208,7 +208,7 @@ def handle(conn):
         else:
             reply(conn, {"ok": False, "error": "unknown op %r" % op})
     except (BrokenPipeError, ConnectionResetError):
-        pass  # client went away mid-sentence (Ctrl-C on say): nothing to do
+        pass  # client went away mid-sentence (Ctrl-C on ai-say): nothing to do
     except Exception as e:  # noqa: BLE001 -- a bad request must not take the daemon down
         log("kokoro: request failed: %r" % e)
         try:

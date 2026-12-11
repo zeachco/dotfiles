@@ -60,7 +60,7 @@ Optional features are opt-in per machine, not decided by OS, hardware or memory 
 machine-local state, written by `bin/dotfiles-stack` and hand-editable:
 
 ```toml
-kokoro = true            # Kokoro TTS behind `say`/`converse` (~200 MB torch)
+kokoro = true            # Kokoro TTS behind `ai-say`/`converse` (~200 MB torch)
 listen = false           # local speech-to-text behind `listen` (~200 MB faster-whisper)
 llamacpp = true          # the llama.cpp router + subsystem
 bigscreen = true         # Plasma Bigscreen (TV boxes)
@@ -208,7 +208,7 @@ existed.
 Standalone helpers, invoked by absolute path from profiles, nvim, and the setup scripts (there
 is no PATH entry). Full index with knobs and platform notes: [`bin/README.md`](../bin/README.md).
 Mostly: theme switching, Herdr config patching, llama.cpp client sync/audit, and a voice
-pipeline (`listen` → `converse` → `say`).
+pipeline (`listen` → `converse` → `ai-say`).
 
 ## Themes (`themes/`)
 
