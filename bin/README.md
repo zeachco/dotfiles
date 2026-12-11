@@ -25,6 +25,7 @@ absolute path (`$HOME/dotfiles/bin/…`), and a few are exposed as shell aliases
 | `dotfiles-job`         | One step of a parallel update (`sysupdate`, `llamacpp`, `models`, `profile`), run by `setup.sh` in its own Herdr workspace when the update starts inside Herdr; writes its exit code to the rc dir the main thread polls | Cross-platform |
 | `dotfiles-stack`       | The optional-stack wizard behind `profile.toml` (machine-local opt-in, see `docs/ARCHITECTURE.md`). `setup` opens fzf with previews; `status`/`list` show the profile; `enable`/`disable <id>` edit it; `models` opens the per-run model download picker. Model choices are never saved. | Cross-platform |
 | `phone`                | Uses an Android phone over USB adb as a webcam and/or second display (wlr-randr for the Hyprland gotchas)                  | Linux (Omarchy) |
+| `ai-loop`              | Runs pi forever on one repo: each loop gets a carte-blanche improvement prompt (55-minute cap), checks the tree is clean afterwards, pauses 3 s, starts over. Optional directive steers every run. The shell function `ai-loop` calls it | Cross-platform |
 
 Voice pipeline install (one-time, per script header). `~/dotfiles/setup.sh`
 provisions the `say` runtime itself (venv, wheels, and the offline Kokoro model

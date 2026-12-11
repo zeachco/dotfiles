@@ -179,6 +179,11 @@ _set bb "cargo build --release --no-default-features"
 alias lll="los"
 alias wa="work-agent"
 alias secrets="pp"
+# Run pi forever on one repo, improving and committing on its own (bin/ai-loop).
+# Usage: ai-loop [repo_dir] [directive]
+ai-loop() {
+  "$DOT_DIR/bin/ai-loop" "$@"
+}
 # fuzzy-search all systemd services; Enter follows the logs of the selected one (Ctrl+C quits)
 deamons() {
   local svc
