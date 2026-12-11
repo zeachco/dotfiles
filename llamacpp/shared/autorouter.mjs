@@ -103,8 +103,8 @@ const SWITCH_GIB = Number(process.env.AUTOROUTER_SWITCH_GIB || 48);
 const TIERS = (() => {
   const tiers = {
     small: ["gemma-4-E2B-it-GGUF"],
-    fast: ["GLM-4.7-Flash-UD-Q4_K_XL"],
-    smart: ["qwen3.8", "DeepSeek-V4-Flash-chat-v2", "GLM-5.3-Flash"],
+    fast: ["GLM-4.7-Flash-UD-Q4_K_XL", "Qwen4-35B-A3B-Q4_K_M"],
+    smart: ["Qwen4-35B-A3B-Q4_K_M", "Qwen4-35B-A3B-Q8_0", "DeepSeek-V4-Flash-chat-v2"],
   };
   for (const [key, value] of Object.entries(process.env)) {
     const m = /^AUTOROUTER_TIER_([A-Z0-9_]+)$/.exec(key);
