@@ -30,7 +30,9 @@
 # Every 25th loop runs the refactor skill instead of the base prompt:
 #   /skill:zeachco-refactor-simplify
 #
-# Stop the loop manually with Ctrl+C (or SIGTERM).
+# Stop the loop manually with Ctrl+C (or SIGTERM). The pi run is started in
+# its own process group and the trap kills the whole group, so a pi that
+# catches or ignores SIGINT cannot keep the loop (or its children) alive.
 #
 # Knobs (environment):
 #   AI_LOOP_TIMEOUT       seconds per pi run      (default 3300 = 55 min)
@@ -85,7 +87,41 @@ git rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
   exit 1
 }
 
-trap 'echo; echo "ai-loop: stopped."; exit 0' INT TERM
+CHILD=""
+
+stop() {
+  trap - INT TERM
+  echo
+  echo "ai-loop: stopped."
+  if [ -n "$CHILD" ] && kill -0 "$CHILD" 2>/dev/null; then
+    # The child leads its own process group (setsid), so this reaches pi
+    # and everything pi spawned. Fall back to the single pid if not.
+    kill -TERM -- "-$CHILD" 2>/dev/null || kill -TERM "$CHILD" 2>/dev/null
+    sleep 1
+    kill -KILL -- "-$CHILD" 2>/dev/null || kill -KILL "$CHILD" 2>/dev/null
+  fi
+  exit 0
+}
+trap stop INT TERM
+
+# Start the pi run in the background, in its own process group, and wait for
+# it. `wait` is interruptible: a trapped signal runs `stop` at once, instead
+# of bash deferring the trap until a foreground child happens to exit (the
+# old behaviour, where a pi that survives SIGINT kept the loop alive).
+start_pi() {
+  if command -v setsid >/dev/null 2>&1; then
+    if command -v timeout >/dev/null 2>&1; then
+      setsid timeout "$TIMEOUT" pi -p "$RUN_PROMPT" &
+    else
+      setsid pi -p "$RUN_PROMPT" &
+    fi
+  elif command -v timeout >/dev/null 2>&1; then
+    timeout "$TIMEOUT" pi -p "$RUN_PROMPT" &
+  else
+    pi -p "$RUN_PROMPT" &
+  fi
+  CHILD=$!
+}
 
 run=0
 while true; do
@@ -100,13 +136,10 @@ while true; do
     log "loop $run: starting pi on branch $branch"
   fi
 
-  if command -v timeout >/dev/null 2>&1; then
-    timeout "$TIMEOUT" pi -p "$RUN_PROMPT"
-    rc=$?
-  else
-    pi -p "$RUN_PROMPT"
-    rc=$?
-  fi
+  start_pi
+  wait "$CHILD"
+  rc=$?
+  CHILD=""
 
   case "$rc" in
     0)   log "loop $run: pi completed" ;;
