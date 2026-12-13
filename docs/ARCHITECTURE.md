@@ -46,7 +46,7 @@ setup.sh
 | shared      | agnostic     | alacritty, tmux, pi, claude, codex | Base: git config, rg, fd, gh, fzf, tmux, pi, Claude Code + Codex (shared skills), herdr keymap (`configs/herdr/keys.toml`) |
 | osx         | brew         | aerospace, sketchybar, herdr, …   | Generates herdr os.toml, `option_as_alt`, launches Herdr via `$SHELL -l -i -c` |
 | archlinux   | pacman + yay | wireplumber, opencode              | AUR helpers, `pac*`/`yay*` functions, llama.cpp build sync |
-| nixos       | nix profile  | wireplumber, alacritty-archlinux, opencode | Package parity with archlinux via `nix profile` (nixpkgs attribute names; `make`→`gnumake`, `nvtop`→`nvtopPackages.full`, `vlc-cli`→`vlc`, `bitwarden-cli`…), minus ryzen / llama.cpp utilities and Arch-only bits (`yay`, split `vlc-plugin-*`); root-level state (login shell, fonts, pipewire, avahi, flatpak) is the `dotfiles.nix` module linked into `/etc/nixos`; `nix*` functions |
+| nixos       | nix profile  | wireplumber, alacritty-archlinux, opencode | Package parity with archlinux via `nix profile` (nixpkgs attribute names; `make`→`gnumake`, `nvtop`→`nvtopPackages.full`, `vlc-cli`→`vlc`…), minus ryzen / llama.cpp utilities and Arch-only bits (`yay`, split `vlc-plugin-*`); root-level state (login shell, fonts, pipewire, avahi, flatpak) is the `dotfiles.nix` module linked into `/etc/nixos`; `nix*` functions |
 | termux      | pkg          | none                               | Android; redefines `killport`/network helpers     |
 | omarchy     | pacman       | hypr, foot, alacritty-omarchy     | Setup-only overlay on archlinux (Hyprland bindings), no shell profile |
 

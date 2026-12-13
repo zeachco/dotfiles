@@ -63,7 +63,6 @@ install fd
 install fzf
 install bat
 install starship
-install bw bitwarden-cli # nixpkgs attribute is bitwarden-cli; binary is `bw`
 install avahi-browse avahi # mDNS (Chromecast discovery); service in dotfiles.nix
 install cvlc vlc # nixpkgs `vlc` ships cvlc; no separate vlc-cli
 install alacritty

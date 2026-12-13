@@ -63,7 +63,6 @@ install fd
 install fzf
 install bat
 install starship
-script_install bw "install bitwarden-cli"
 
 install avahi-browse avahi
 install cvlc vlc-cli
