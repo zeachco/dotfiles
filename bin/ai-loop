@@ -31,7 +31,15 @@
 #   /skill:zeachco-refactor-simplify
 #
 # The loop also stops by itself once 300 commits have been made on top of
-# the commit it started from (counted across all loops).
+# the commit it started from (counted across one loop). When that cap is
+# reached, the loop finalizes before stopping:
+#   1. Creates a new temp branch (ai-loop/<timestamp>) at the current HEAD
+#      and pushes it, then opens a DRAFT pull request against the branch
+#      the loop started on. Needs a remote and `gh`.
+#   2. Runs a fresh pi session that rewrites the draft PR description into
+#      a human-readable changelog of all the commits (gh CLI).
+#   3. Runs a fresh pi session with /skill:zeachco-code-review on that PR.
+#   4. Switches back to the starting branch and exits.
 #
 # Stop the loop manually with Ctrl+C (or SIGTERM). The pi run is started in
 # its own process group and the trap kills the whole group, so a pi that
@@ -91,6 +99,7 @@ git rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
   echo "ai-loop: $REPO is not a git repository" >&2
   exit 1
 }
+BASE_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
 
 CHILD=""
 
@@ -128,6 +137,74 @@ start_pi() {
   CHILD=$!
 }
 
+# Run one pi session (blocking) with the prompt in $RUN_PROMPT.
+run_pi() {
+  start_pi
+  wait "$CHILD"
+  local rc=$?
+  CHILD=""
+  case "$rc" in
+    0)   log "$1: pi completed" ;;
+    124) log "$1: pi timed out after ${TIMEOUT}s" ;;
+    *)   log "$1: pi exited with status $rc" ;;
+  esac
+}
+
+# Cap reached: open a draft PR on a temp branch, rewrite its description
+# into a changelog, then run the code-review skill on it.
+finalize_pr() {
+  local tmp_branch="ai-loop/$(date +%Y%m%d-%H%M%S)"
+
+  if ! git remote 2>/dev/null | grep -q .; then
+    log "finalize: no git remote, skipping PR"
+    return
+  fi
+  if ! command -v gh >/dev/null 2>&1; then
+    log "finalize: gh not installed, skipping PR"
+    return
+  fi
+
+  git checkout -b "$tmp_branch" >/dev/null 2>&1 || {
+    log "finalize: could not create branch $tmp_branch, skipping PR"
+    return
+  }
+  if ! git push -u origin "$tmp_branch" >>"$LOG_FILE" 2>&1; then
+    log "finalize: could not push $tmp_branch, skipping PR"
+    git checkout "$BASE_BRANCH" >/dev/null 2>&1
+    return
+  fi
+
+  if ! gh pr create --draft \
+      --base "$BASE_BRANCH" --head "$tmp_branch" \
+      --title "ai-loop: $total_commits improvement commits" \
+      --body "The loop reached $MAX_COMMITS commits on top of $BASE_BRANCH. The description is filled in by the next step."
+  then
+    log "finalize: gh pr create failed, skipping"
+    git checkout "$BASE_BRANCH" >/dev/null 2>&1
+    return
+  fi
+
+  local pr_num
+  pr_num="$(gh pr view --json number -q .number 2>/dev/null)"
+  if [ -z "$pr_num" ]; then
+    log "finalize: could not read the PR number, skipping"
+    git checkout "$BASE_BRANCH" >/dev/null 2>&1
+    return
+  fi
+  log "finalize: draft PR #$pr_num created on $tmp_branch"
+
+  RUN_PROMPT="Update the description of draft PR #$pr_num with a detailed, human-readable changelog of all $total_commits commits on this branch. Keep things simple, less is more, regroup concepts. List features first, then fixes, then security, then refactors, then everything else. Use the gh CLI to read the commit history and to update the PR description. Do not change any code."
+  log "finalize: rewriting the description of PR #$pr_num"
+  run_pi "finalize: description"
+
+  RUN_PROMPT="/skill:zeachco-code-review $pr_num"
+  log "finalize: running the code review on PR #$pr_num"
+  run_pi "finalize: review"
+
+  git checkout "$BASE_BRANCH" >/dev/null 2>&1
+  log "finalize: done, back on $BASE_BRANCH"
+}
+
 run=0
 total_commits=0
 while true; do
@@ -143,16 +220,7 @@ while true; do
     log "loop $run: starting pi on branch $branch"
   fi
 
-  start_pi
-  wait "$CHILD"
-  rc=$?
-  CHILD=""
-
-  case "$rc" in
-    0)   log "loop $run: pi completed" ;;
-    124) log "loop $run: pi timed out after ${TIMEOUT}s" ;;
-    *)   log "loop $run: pi exited with status $rc" ;;
-  esac
+  run_pi "loop $run"
 
   log "loop $run: last commit: $(last_commit)"
 
@@ -165,7 +233,9 @@ while true; do
   total_commits=$((total_commits + made))
   log "loop $run: $made new commit(s), total $total_commits/$MAX_COMMITS"
   if [ "$total_commits" -ge "$MAX_COMMITS" ]; then
-    log "loop $run: reached $MAX_COMMITS commits, stopping"
+    log "loop $run: reached $MAX_COMMITS commits, finalizing"
+    finalize_pr
+    log "loop $run: stopping"
     exit 0
   fi
 
