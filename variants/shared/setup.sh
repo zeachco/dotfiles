@@ -17,44 +17,9 @@ if [[ ! -d "$DOT_DIR/.git" ]]; then
   git -C "$DOT_DIR" reset -q --hard origin/main
 fi
 
-configureGitIdentity() {
-  echo "Email for git config: "
-  read git_email
-  echo "Full name for git config: "
-  read git_name
-  git config --global --replace-all user.email $git_email
-  git config --global --replace-all user.name $git_name
-}
-
-foundEmail=$(git config --list | grep email)
-
-if [[ $foundEmail != *"@"* ]]; then
-  configureGitIdentity
-fi
-
-git config --global --replace-all credential.helper cache
-git config --global --replace-all color.ui auto
-git config --global --replace-all alias.b "branch -a"
-git config --global --replace-all alias.aaa "add . --all && commit --amend --no-edit"
-git config --global --replace-all alias.rbi "rebase upstream/master -i"
-git config --global --replace-all alias.aa "add -A"
-git config --global --replace-all alias.d "diff"
-git config --global --replace-all alias.s "status"
-git config --global --replace-all alias.co "checkout"
-git config --global --replace-all alias.cp "cherry-pick"
-git config --global --replace-all alias.ci "commit"
-git config --global --replace-all alias.rb "rebase -i"
-git config --global --replace-all alias.p "pull"
-git config --global --replace-all alias.pp "push"
-git config --global --replace-all alias.fa "fetch --all"
-git config --global --replace-all alias.fu "fetch upstream"
-git config --global --replace-all alias.rh "reset --hard"
-git config --global --replace-all alias.mt "mergetool"
-git config --global --replace-all core.editor "nvim"
-git config --global --replace-all push.default "tracking"
-git config --global --replace-all alias.l "log --oneline --graph"
-git config --global --replace-all pull.rebase true
-git config --global --replace-all init.defaultBranch main
+# git identity + the alias set; one copy lives in utils.sh (install_git_config)
+# so the minimal variants (rpi3) get the same config without this whole script.
+install_git_config
 
 # script_install deno "curl -fsSL https://deno.land/x/install/install.sh | $SHELL"
 #script_install pyenv "curl https://pyenv.run | $SHELL"

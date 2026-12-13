@@ -1,0 +1,95 @@
+#!/bin/sh
+# Minimal shell profile for the Raspberry Pi 3 variant. It REPLACES the shared
+# profile on the board (setup.sh skips shared there), so it carries only what
+# the board uses: the git aliases, the basic network helpers, dotfiles_update.
+# No mise, no AI-tool aliases, no desktop paths -- see variants/rpi3/setup.sh.
+
+export EDITOR="nvim"
+export SUDO_EDITOR="$EDITOR"
+
+DOT_DIR="$HOME/dotfiles"
+
+# dotfiles_update: git pull + full setup. No stacks wizard here: the board
+# answers no optional stacks (no profile.toml is ever written), so --setup has
+# nothing extra to run.
+dotfiles_update() {
+  cd "$DOT_DIR" || return 1
+  git fetch
+  git reset --hard origin/main
+  cd - >/dev/null || return 1
+  "$SHELL" "$DOT_DIR/setup.sh"
+}
+
+alias update_dotfiles="dotfiles_update"
+
+gcommits() {
+  if [ -z "$1" ]; then
+    git log --format="%C(auto)%h (%s, %ad)" -n 20 | cat
+  else
+    git log --format="%H" -n "$1" | cat
+  fi
+}
+
+use() {
+  printf "\033[0;34m( %s )\033[0m\n" "$1"
+}
+
+# alias with command print
+_set() {
+  alias "$1"="use '$2' && $2"
+}
+
+_set ll "ls -al"
+_set e "nvim"
+_set v "nvim"
+
+# git aliases -- the shell-level companions of the git config aliases
+# (install_git_config in utils.sh): git s / git co / ... work everywhere, these
+# print the command they run.
+_set gba "git branch -a"
+_set gaa "git add -A"
+_set gd "git diff"
+_set gs "git status --short"
+_set gco "git checkout"
+_set gcp "git cherry-pick"
+_set gci "git commit"
+_set gcia "git commit --amend --no-edit"
+_set grb "git rebase -i"
+_set gp "git pull"
+_set gpp "git push"
+_set gfa "git fetch --all"
+_set gfu "git fetch upstream"
+_set grh "git reset --hard"
+_set rho "git fetch origin && git reset --hard origin/\$(git branch --show-current)"
+_set gl "git log --oneline --graph"
+_set gpft "git push --follow-tags"
+
+# ---- basic network helpers ---------------------------------------------------
+
+iph() {
+  echo "$(hostname).local"
+}
+
+ipp() {
+  if command -v dig &>/dev/null; then
+    dig +short myip.opendns.com @resolver1.opendns.com
+  else
+    curl -s https://api.ipify.org; echo
+  fi
+}
+
+ipl() {
+  if command -v ip &>/dev/null; then
+    ip -4 route get 1.1.1.1 2>/dev/null | grep -oP 'src \K[0-9.]+'
+  else
+    hostname -I 2>/dev/null | awk '{print $1}' || echo "Unable to determine local IP"
+  fi
+}
+
+killport() {
+  if [ -z "$1" ]; then
+    echo "Usage: killport <port_number>"
+    return 1
+  fi
+  lsof -i ":$1" | grep LISTEN | awk '{print $2}' | xargs -r kill -9
+}

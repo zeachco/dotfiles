@@ -212,6 +212,50 @@ function install_pkg() {
   _pkg_install "$pkg_name"
 }
 
+# git identity + the global alias set (git b, git aa, git gs, git gl, ...). The
+# shared setup and the minimal variants (rpi3) both call it, so every box gets
+# the same git config from one copy. Asks for name/email once, when unset.
+function install_git_config() {
+  configureGitIdentity() {
+    echo "Email for git config: "
+    read git_email
+    echo "Full name for git config: "
+    read git_name
+    git config --global --replace-all user.email $git_email
+    git config --global --replace-all user.name $git_name
+  }
+
+  foundEmail=$(git config --list | grep email)
+
+  if [[ $foundEmail != *"@"* ]]; then
+    configureGitIdentity
+  fi
+
+  git config --global --replace-all credential.helper cache
+  git config --global --replace-all color.ui auto
+  git config --global --replace-all alias.b "branch -a"
+  git config --global --replace-all alias.aaa "add . --all && commit --amend --no-edit"
+  git config --global --replace-all alias.rbi "rebase upstream/master -i"
+  git config --global --replace-all alias.aa "add -A"
+  git config --global --replace-all alias.d "diff"
+  git config --global --replace-all alias.s "status"
+  git config --global --replace-all alias.co "checkout"
+  git config --global --replace-all alias.cp "cherry-pick"
+  git config --global --replace-all alias.ci "commit"
+  git config --global --replace-all alias.rb "rebase -i"
+  git config --global --replace-all alias.p "pull"
+  git config --global --replace-all alias.pp "push"
+  git config --global --replace-all alias.fa "fetch --all"
+  git config --global --replace-all alias.fu "fetch upstream"
+  git config --global --replace-all alias.rh "reset --hard"
+  git config --global --replace-all alias.mt "mergetool"
+  git config --global --replace-all core.editor "nvim"
+  git config --global --replace-all push.default "tracking"
+  git config --global --replace-all alias.l "log --oneline --graph"
+  git config --global --replace-all pull.rebase true
+  git config --global --replace-all init.defaultBranch main
+}
+
 # ---- stacks: which optional parts of the setup this box wants ---------------
 # profile.toml (repo root; untracked, machine-local like pi's models.json)
 # answers "which stacks does this box want?": kokoro (TTS), listen (STT),

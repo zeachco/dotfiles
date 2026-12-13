@@ -44,6 +44,10 @@ Linux*)
   # Then Arch Linux
   elif [[ -f /etc/arch-release ]] || command -v pacman &>/dev/null; then
     OS_DIR=variants/archlinux
+  # Then the Raspberry Pi 3: the device-tree model is the marker (the board runs
+  # Debian, which would otherwise fall through to the shared profile alone).
+  elif grep -qi 'raspberry pi 3' /proc/device-tree/model 2>/dev/null; then
+    OS_DIR=variants/rpi3
   else
     # Other Linux (Ubuntu, Fedora, …): the shared profile alone, no OS variant.
     OS_DIR=""
@@ -58,13 +62,25 @@ if [[ -n "$TERMUX_VERSION" ]] || [[ "$PREFIX" == *"com.termux"* ]]; then
   OS_DIR=variants/termux
 fi
 
-install_profile "shared"
+# rpi3 is the deliberate minimum for the 1 GB board: its variant carries the git
+# config, the pi config and its own shell profile, so the shared stack is skipped
+# there instead of layered on top -- with it go the stacks wizard (no stack fits
+# a board), the full package set, kokoro TTS, the llama.cpp clone, the desktop
+# stows and the Framework daemon. Every other box keeps the shared profile.
+minimal_variant=0
+[[ "$(basename "${OS_DIR:-}")" == "rpi3" ]] && minimal_variant=1
 
-# Ask which optional stacks this box wants (bin/dotfiles-stack, fzf) when this is
-# the first interactive run -- profile.toml is then written and every install step
-# below checks the answer. Silent when profile.toml exists, when there is no
-# terminal, or when fzf is missing. fzf itself arrived with the shared profile.
-stack_ask_if_missing
+if [[ "$minimal_variant" == 1 ]]; then
+  echo -e "${WARN}rpi3: minimal variant -- shared profile skipped${NORM}"
+else
+  install_profile "shared"
+
+  # Ask which optional stacks this box wants (bin/dotfiles-stack, fzf) when this is
+  # the first interactive run -- profile.toml is then written and every install step
+  # below checks the answer. Silent when profile.toml exists, when there is no
+  # terminal, or when fzf is missing. fzf itself arrived with the shared profile.
+  stack_ask_if_missing
+fi
 
 # Which llama.cpp server do pi and opencode use on this box: the machine itself, or
 # another one on the LAN? Asked once, in this visible pane, and remembered in
@@ -85,7 +101,7 @@ fi
 # Install the Framework Desktop RGB monitor as the privileged
 # framework-rgb@<user> system daemon. Not on NixOS: ryzen / Framework utilities
 # are intentionally not installed there.
-if [[ "$unameOut" == Linux* ]] && ! is_nixos; then
+if [[ "$unameOut" == Linux* ]] && ! is_nixos && [[ "$minimal_variant" == 0 ]]; then
   "$SHELL" "$DOT_DIR/framework-ryzen/setup.sh"
 fi
 
