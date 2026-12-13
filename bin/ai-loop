@@ -30,6 +30,9 @@
 # Every 25th loop runs the refactor skill instead of the base prompt:
 #   /skill:zeachco-refactor-simplify
 #
+# The loop also stops by itself once 300 commits have been made on top of
+# the commit it started from (counted across all loops).
+#
 # Stop the loop manually with Ctrl+C (or SIGTERM). The pi run is started in
 # its own process group and the trap kills the whole group, so a pi that
 # catches or ignores SIGINT cannot keep the loop (or its children) alive.
@@ -38,6 +41,7 @@
 #   AI_LOOP_TIMEOUT       seconds per pi run      (default 3300 = 55 min)
 #   AI_LOOP_PAUSE         seconds between runs    (default 3)
 #   AI_LOOP_REFACTOR_EVERY  refactor pass every N loops (default 25)
+#   AI_LOOP_MAX_COMMITS     stop after this many new commits (default 300)
 #
 # Needs `timeout` (coreutils) for the 55-minute cap; without it the run is
 # not capped.
@@ -56,6 +60,7 @@ done
 TIMEOUT="${AI_LOOP_TIMEOUT:-3300}"
 PAUSE="${AI_LOOP_PAUSE:-3}"
 REFACTOR_EVERY="${AI_LOOP_REFACTOR_EVERY:-25}"
+MAX_COMMITS="${AI_LOOP_MAX_COMMITS:-300}"
 
 LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/ai-loop"
 mkdir -p "$LOG_DIR" || exit 1
@@ -124,9 +129,11 @@ start_pi() {
 }
 
 run=0
+total_commits=0
 while true; do
   run=$((run + 1))
   branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
+  before="$(git rev-parse HEAD 2>/dev/null || echo)"
 
   if [ $((run % REFACTOR_EVERY)) -eq 0 ]; then
     RUN_PROMPT="/skill:zeachco-refactor-simplify"
@@ -148,6 +155,19 @@ while true; do
   esac
 
   log "loop $run: last commit: $(last_commit)"
+
+  # Count the commits pi made during this run and stop at the cap.
+  if [ -n "$before" ]; then
+    made="$(git rev-list --count "$before"..HEAD 2>/dev/null || echo 0)"
+  else
+    made="$(git rev-list --count HEAD 2>/dev/null || echo 0)"
+  fi
+  total_commits=$((total_commits + made))
+  log "loop $run: $made new commit(s), total $total_commits/$MAX_COMMITS"
+  if [ "$total_commits" -ge "$MAX_COMMITS" ]; then
+    log "loop $run: reached $MAX_COMMITS commits, stopping"
+    exit 0
+  fi
 
   # pi commits its own changes; the tree should be empty when it stops.
   if ! status="$(git status --porcelain 2>/dev/null)"; then
