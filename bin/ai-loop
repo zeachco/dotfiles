@@ -27,10 +27,11 @@
 # Each loop logs its start time and, after pi stops, the last commit on the
 # branch (short hash + subject).
 #
-# Every 25th loop runs the refactor skill instead of the base prompt:
+# Every 20 new commits, the next run executes the refactor skill instead of
+# the base prompt:
 #   /skill:zeachco-refactor-simplify
 #
-# The loop also stops by itself once 300 commits have been made on top of
+# The loop also stops by itself once 100 commits have been made on top of
 # the commit it started from (counted across one loop). When that cap is
 # reached, the loop finalizes before stopping:
 #   1. Creates a new temp branch (ai-loop/<timestamp>) at the current HEAD
@@ -48,8 +49,8 @@
 # Knobs (environment):
 #   AI_LOOP_TIMEOUT       seconds per pi run      (default 3300 = 55 min)
 #   AI_LOOP_PAUSE         seconds between runs    (default 3)
-#   AI_LOOP_REFACTOR_EVERY  refactor pass every N loops (default 25)
-#   AI_LOOP_MAX_COMMITS     stop after this many new commits (default 300)
+#   AI_LOOP_REFACTOR_EVERY_COMMITS  refactor pass every N new commits (default 20)
+#   AI_LOOP_MAX_COMMITS             stop after this many new commits (default 100)
 #
 # Needs `timeout` (coreutils) for the 55-minute cap; without it the run is
 # not capped.
@@ -67,8 +68,8 @@ for arg in "$@"; do
 done
 TIMEOUT="${AI_LOOP_TIMEOUT:-3300}"
 PAUSE="${AI_LOOP_PAUSE:-3}"
-REFACTOR_EVERY="${AI_LOOP_REFACTOR_EVERY:-25}"
-MAX_COMMITS="${AI_LOOP_MAX_COMMITS:-300}"
+REFACTOR_COMMITS="${AI_LOOP_REFACTOR_EVERY_COMMITS:-20}"
+MAX_COMMITS="${AI_LOOP_MAX_COMMITS:-100}"
 
 LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/ai-loop"
 mkdir -p "$LOG_DIR" || exit 1
@@ -207,14 +208,16 @@ finalize_pr() {
 
 run=0
 total_commits=0
+next_refactor=$REFACTOR_COMMITS
 while true; do
   run=$((run + 1))
   branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
   before="$(git rev-parse HEAD 2>/dev/null || echo)"
 
-  if [ $((run % REFACTOR_EVERY)) -eq 0 ]; then
+  if [ "$REFACTOR_COMMITS" -gt 0 ] && [ "$total_commits" -ge "$next_refactor" ]; then
     RUN_PROMPT="/skill:zeachco-refactor-simplify"
-    log "loop $run: starting pi on branch $branch (refactor pass #$((run / REFACTOR_EVERY)))"
+    next_refactor=$(( (total_commits / REFACTOR_COMMITS + 1) * REFACTOR_COMMITS ))
+    log "loop $run: starting pi on branch $branch (refactor pass at $total_commits commits)"
   else
     RUN_PROMPT="$PROMPT"
     log "loop $run: starting pi on branch $branch"
