@@ -26,8 +26,8 @@ OpenRouter catalog; requests use `OPENROUTER_API_KEY` or the client's stored log
 ## Run
 
 Runs automatically at the end of `dotfiles_update` / `setup.sh` on the Strix Halo box
-(llamacpp/archlinux/setup.sh, after the router unit is installed), and is the
-`sync-models` action in the `los` menu. Run it by hand after adding or removing models.
+(llamacpp/archlinux/setup.sh) after the router unit is installed. Run it by hand after
+adding or removing models.
 
 pi's `llamacpp` provider no longer waits for a sync: the
 `llamacpp-discover.ts` extension (configs/pi/.pi/agent/extensions) registers the

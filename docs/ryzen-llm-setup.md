@@ -373,7 +373,7 @@ unloaded heavy model in pi gives `400 model is not loaded`; that is the tier ref
 instead of a surprise eviction — is the whole point of the tier.
 
 pi and opencode both see it as a second provider, `llamacpp-heavy`; `llamacpp-sync` refreshes
-every `llamacpp*` provider in both clients (the `sync-models` action in the `los` menu).
+every `llamacpp*` provider in both clients.
 
 ### Incident: the OOM of 2026-09-09 07:35
 
@@ -1052,8 +1052,8 @@ llamacpp/<id>` on the CLI, or a per-agent `model` override in the `agent` sectio
 routes cheap work (title generation) to the fan-out tier — worth pointing at the smallest model so it
 never wakes a big one.
 
-The `models` map is not maintained by hand: `bin/llamacpp-sync` (the `sync-models` action in the
-`los` menu) rebuilds it from `/v1/models` for every `llamacpp*` provider, which is what keeps
+The `models` map is not maintained by hand: `bin/llamacpp-sync`
+rebuilds it from `/v1/models` for every `llamacpp*` provider, which is what keeps
 `limit.context` at the per-slot truth instead of the placeholder it used to drift to. It splices
 only that one object, so the comments and the `agent`/`mcp` blocks around it survive; every other
 key of an entry it finds — `name`, `tool_call`, a hand-set `reasoning` — is left alone.

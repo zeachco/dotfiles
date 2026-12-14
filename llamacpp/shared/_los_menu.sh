@@ -270,8 +270,6 @@ def emit(display, kind, preview, tier="", port="", mid="", state=""):
     index.append("%s\t%s" % (key, display))
     meta.append("\t".join([key, kind, tier, str(port), mid, state]))
 
-idle_n = sum(1 for r in loaded if r["slots"] and r["slots"][1] == 0)
-held = sum(r["gtt"] for r in loaded if r["slots"] and r["slots"][1] == 0)
 emit("%srefresh%s           %sread the router again and redraw this menu%s" % (BOLD, OFF, DIM, OFF),
      "refresh",
      "refresh\n\n"
@@ -281,23 +279,6 @@ emit("%srefresh%s           %sread the router again and redraw this menu%s" % (B
      "  was loaded or unloaded from somewhere else (pi, los-load in a shell, sleep-idle),\n"
      "  or to get current slot counts and GPU memory figures.\n\n"
      "  Marked rows are cleared.\n")
-
-emit("%sdrain idle%s        %sunload what nobody is generating on%s" % (BOLD, OFF, DIM, OFF),
-     "drain-idle",
-     "drain idle\n\n"
-     "  Unloads every model that has NO slot currently generating, leaving the router\n"
-     "  itself up.\n\n"
-     "  Right now: %d of %d loaded model(s) are idle, holding %s of GPU memory.\n\n"
-     "  Caveat -- idle is not abandoned. An idle model still holds its slots' cached\n"
-     "  conversations; unloading discards them, and the next message from that client\n"
-     "  re-ingests the whole prompt. The per-model preview shows how many slots hold a\n"
-     "  cached context, so check before draining a model someone is parked on.\n\n"
-     "  Nothing comes back on its own: the router runs --no-models-autoload, so what\n"
-     "  you drain stays down until 'load'.\n\n"
-     "  The Kokoro TTS model (the 'kokoro' row) is drained too when it is not speaking.\n"
-     "  It does NOT come back on its own either: `ai-say` speaks only against a loaded model\n"
-     "  and never loads it, so draining it silences the agent until you 'load' it again.\n"
-     % (idle_n, len(loaded), gib(held)))
 
 emit("%sload%s              %spick from the models that are not resident%s" % (BOLD, OFF, DIM, OFF),
      "load",
@@ -333,6 +314,25 @@ emit("%slogs%s              %sfollow the router's journal%s" % (BOLD, OFF, DIM, 
      "  a Vulkan/GGML allocation error in the router's log while the client just sees a\n"
      "  400. Ctrl-C to stop following.\n")
 
+idle_n = sum(1 for r in loaded if r["slots"] and r["slots"][1] == 0)
+held = sum(r["gtt"] for r in loaded if r["slots"] and r["slots"][1] == 0)
+emit("%sdrain idle%s        %sunload what nobody is generating on%s" % (BOLD, OFF, DIM, OFF),
+     "drain-idle",
+     "drain idle\n\n"
+     "  Unloads every model that has NO slot currently generating, leaving the router\n"
+     "  itself up.\n\n"
+     "  Right now: %d of %d loaded model(s) are idle, holding %s of GPU memory.\n\n"
+     "  Caveat -- idle is not abandoned. An idle model still holds its slots' cached\n"
+     "  conversations; unloading discards them, and the next message from that client\n"
+     "  re-ingests the whole prompt. The per-model preview shows how many slots hold a\n"
+     "  cached context, so check before draining a model someone is parked on.\n\n"
+     "  Nothing comes back on its own: the router runs --no-models-autoload, so what\n"
+     "  you drain stays down until 'load'.\n\n"
+     "  The Kokoro TTS model (the 'kokoro' row) is drained too when it is not speaking.\n"
+     "  It does NOT come back on its own either: `ai-say` speaks only against a loaded model\n"
+     "  and never loads it, so draining it silences the agent until you 'load' it again.\n"
+     % (idle_n, len(loaded), gib(held)))
+
 emit("%srestart%s           %srestart the router daemon%s" % (BOLD, OFF, DIM, OFF),
      "restart",
      "restart\n\n"
@@ -345,28 +345,63 @@ emit("%srestart%s           %srestart the router daemon%s" % (BOLD, OFF, DIM, OF
      "  Same thing as `los-restart-all` in a shell, which also works when the menu\n"
      "  cannot open because no router answers.\n")
 
-emit("%ssync-models%s       %spush model catalogs into pi and opencode%s" % (BOLD, OFF, DIM, OFF),
-     "sync-models",
-     "sync-models\n\n"
-     "  Rewrites the llamacpp* and openrouter model lists for both clients from their\n"
-     "  live OpenAI-compatible /v1/models endpoints:\n\n"
-     "    pi        configs/pi/.pi/agent/models.json\n"
-     "    opencode  configs/opencode/.config/opencode/opencode.json\n\n"
-     "  The live paths are stowed symlinks, and the sync writes through to the real files,\n"
-     "  so changes are git-tracked -- `gd` after. Other providers are never touched.\n\n"
-     "  OpenRouter's catalog is filtered to text-output chat models; its public model list\n"
-     "  does not require a key. Requests use OPENROUTER_API_KEY (or Pi's /login auth).\n\n"
-     "  Refreshed: membership and endpoint metadata such as context, image input, reasoning,\n"
-     "  tool support, output limits, and pricing. Hand-tuning is preserved.\n\n"
-     "  Loads nothing: /v1/models reports unloaded local models too, so a fully idle box\n"
-     "  still syncs the complete set. pi reloads models.json on the next /model open;\n"
-     "  restart opencode after syncing.\n\n"
-     "  Same thing as `llamacpp-sync` in a shell, and what dotfiles_update runs.\n")
-
 emit("%s%s%s" % (DIM, "─" * 58, OFF), "sep", "(separator -- pick a model below, or an action above)")
 
+# Sort order, first group wins: models with slots generating (most busy first), then
+# loaded idle ones (most slots free first), then sleeping, then unloaded models that
+# fit in what is free, and last the ones too big to load. Kokoro sorts in with them:
+# loaded it sits right under the loaded models, unloaded with the loadable ones.
+def model_key(r):
+    if r["state"] == "loaded":
+        tot, busy, _ = r["slots"] if r["slots"] else (0, 0, 0)
+        return (0, -busy, -(tot - busy), r["id"])
+    if r["state"] == "sleeping":
+        return (1, 0, 0, r["id"])
+    need = measured.get(r["id"])
+    too_big = 1 if (need and free_gtt and need > free_gtt) else 0
+    return (2 + too_big, 0, 0, r["id"])
+
+# The Kokoro TTS row, emitted wherever it sorts among the models.
+def emit_tts_row(t):
+    if t.get("busy"):
+        badge, size = "%sbusy%s" % (YEL, OFF), "%s%d MiB RSS%s" % (DIM, t["rss_mb"], OFF)
+    elif t.get("loaded"):
+        badge, size = "%sloaded%s" % (GRN, OFF), "%s%d MiB RSS%s" % (DIM, t["rss_mb"], OFF)
+    else:
+        badge, size = "%sunloaded%s" % (DIM, OFF), "%s%d MiB RSS, ~1 GiB loaded%s" % (DIM, t["rss_mb"], OFF)
+    state = "loaded" if t.get("loaded") else "unloaded"
+    display = "%s%-6s%s %-*s  %-18s %s" % (DIM, "tts", OFF, wid, "kokoro", badge, size)
+    p = ["%skokoro%s  (Kokoro-82M text-to-speech, bin/kokoro-serve)" % (BOLD, OFF), ""]
+    p.append("  unit       kokoro-tts.service  (socket %s)" % TTS_SOCK)
+    p.append("  state      %s%s" % (state, "  -- %d sentence(s) being spoken" % t["busy"] if t.get("busy") else ""))
+    p.append("  resident   %d MiB RSS  (system RAM, not GTT: CPU torch)" % t["rss_mb"])
+    if t.get("load_s"):
+        p.append("  last load  %.1fs" % t["load_s"])
+    p.append("  idle       %ds%s" % (t["idle_s"], "  (unloads itself after %ds)" % t["idle_unload_s"] if t.get("idle_unload_s") else "  (never unloads on its own)"))
+    p.append("  spoken     %.0fs of audio over %d load(s) since the daemon started (%dh%02dm ago)"
+             % (t["spoken_s"], t["loads"], t["uptime_s"] // 3600, t["uptime_s"] % 3600 // 60))
+    p.append("")
+    p.append("  %sWhy it is here: `ai-say` keeps this process resident so a sentence costs ~0.2 s%s" % (DIM, OFF))
+    p.append("  %sinstead of a 7-9 s model load. Unloading frees ~700 MiB and keeps the daemon up;%s" % (DIM, OFF))
+    p.append("  %sit also makes `ai-say` silent: it speaks only while the model is loaded and never%s" % (DIM, OFF))
+    p.append("  %sloads it itself, so load it back here (or `los-tts load`) to have speech.%s" % (DIM, OFF))
+    if t.get("busy"):
+        p.append("")
+        p.append("  %sIN USE -- unload is refused until the sentence ends%s" % (YEL, OFF))
+    p.append("")
+    p.append("  %s[enter] %s the TTS model%s" % (BOLD, "unload" if state == "loaded" else "load", OFF))
+    emit(display, "tts", "\n".join(p), "tts", "", "kokoro", state)
+
+entries = [(model_key(r), "model", r) for r in rows]
+if tts is not None:
+    entries.append(((0, 0, 1, "kokoro") if tts.get("loaded") else (2, 0, 0, "kokoro"), "tts", tts))
+entries.sort(key=lambda e: e[0])
+
 wid = max([len(r["id"]) for r in rows] + [10])
-for r in sorted(rows, key=lambda r: ({"loaded": 0, "sleeping": 1}.get(r["state"], 2), r["tier"], r["id"])):
+for _key, kind, r in entries:
+    if kind == "tts":
+        emit_tts_row(r)
+        continue
     a = r["args"]
     ctx = arg(a, "--ctx-size") or r["meta"].get("n_ctx")
     par = arg(a, "--parallel") or "1"
@@ -454,37 +489,6 @@ for r in sorted(rows, key=lambda r: ({"loaded": 0, "sleeping": 1}.get(r["state"]
     p.append("")
     p.append("  %s[enter] %s this model%s" % (BOLD, "unload" if r["state"] in ("loaded", "sleeping") else "load", OFF))
     emit(display, "model", "\n".join(p), r["tier"], r["port"], r["id"], r["state"])
-
-# ---- the TTS daemon, after the models ---------------------------------------------
-if tts is not None:
-    if tts.get("busy"):
-        badge, size = "%sbusy%s" % (YEL, OFF), "%s%d MiB RSS%s" % (DIM, tts["rss_mb"], OFF)
-    elif tts.get("loaded"):
-        badge, size = "%sloaded%s" % (GRN, OFF), "%s%d MiB RSS%s" % (DIM, tts["rss_mb"], OFF)
-    else:
-        badge, size = "%sunloaded%s" % (DIM, OFF), "%s%d MiB RSS, ~1 GiB loaded%s" % (DIM, tts["rss_mb"], OFF)
-    state = "loaded" if tts.get("loaded") else "unloaded"
-    display = "%s%-6s%s %-*s  %-18s %s" % (DIM, "tts", OFF, wid, "kokoro", badge, size)
-    p = ["%skokoro%s  (Kokoro-82M text-to-speech, bin/kokoro-serve)" % (BOLD, OFF), ""]
-    p.append("  unit       kokoro-tts.service  (socket %s)" % TTS_SOCK)
-    p.append("  state      %s%s" % (state, "  -- %d sentence(s) being spoken" % tts["busy"] if tts.get("busy") else ""))
-    p.append("  resident   %d MiB RSS  (system RAM, not GTT: CPU torch)" % tts["rss_mb"])
-    if tts.get("load_s"):
-        p.append("  last load  %.1fs" % tts["load_s"])
-    p.append("  idle       %ds%s" % (tts["idle_s"], "  (unloads itself after %ds)" % tts["idle_unload_s"] if tts.get("idle_unload_s") else "  (never unloads on its own)"))
-    p.append("  spoken     %.0fs of audio over %d load(s) since the daemon started (%dh%02dm ago)"
-             % (tts["spoken_s"], tts["loads"], tts["uptime_s"] // 3600, tts["uptime_s"] % 3600 // 60))
-    p.append("")
-    p.append("  %sWhy it is here: `ai-say` keeps this process resident so a sentence costs ~0.2 s%s" % (DIM, OFF))
-    p.append("  %sinstead of a 7-9 s model load. Unloading frees ~700 MiB and keeps the daemon up;%s" % (DIM, OFF))
-    p.append("  %sit also makes `ai-say` silent: it speaks only while the model is loaded and never%s" % (DIM, OFF))
-    p.append("  %sloads it itself, so load it back here (or `los-tts load`) to have speech.%s" % (DIM, OFF))
-    if tts.get("busy"):
-        p.append("")
-        p.append("  %sIN USE -- unload is refused until the sentence ends%s" % (YEL, OFF))
-    p.append("")
-    p.append("  %s[enter] %s the TTS model%s" % (BOLD, "unload" if state == "loaded" else "load", OFF))
-    emit(display, "tts", "\n".join(p), "tts", "", "kokoro", state)
 
 open(os.path.join(outdir, "index.tsv"), "w").write("\n".join(index) + "\n")
 open(os.path.join(outdir, "meta.tsv"), "w").write("\n".join(meta) + "\n")
@@ -655,62 +659,6 @@ except Exception: print(-1)' 2>/dev/null)
   return 0
 }
 
-# Point pi's llamacpp* providers at loopback when THIS box serves the models.
-#
-# ~/models present means the router is local. The configured host names the OTHER box
-# (oli-llms.local), which from here resolves to a different machine or, as on the mac, to
-# nothing -- so pi would sync from, and then talk to, a router that is not the one running.
-#
-# `llamacpp-remote` is exempt: on the mac it is the remote box on purpose (see
-# configs/pi llamacpp-discover.ts).
-#
-# Pi has no hook that can reach the endpoint (before_provider_request carries only the
-# payload), so the URL has to be in models.json, and this is what puts it there. opencode is
-# left alone: its config is only stowed on the router box, where the name resolves to the box
-# itself. OpenRouter is not localized.
-_los_menu_localize_pi() {
-  local models_json="${1:-$HOME/.pi/agent/models.json}"
-  [[ -d "$HOME/models" ]] || return 0
-  [[ -f "$models_json" ]] || return 0
-  command -v jq >/dev/null 2>&1 || { echo "los: jq missing; left pi pointing at the remote host" >&2; return 0; }
-
-  local real tmp mode
-  # Follow the stow symlink: the file to edit is the one in ~/dotfiles, so the change is
-  # git-tracked and reviewable like the model list itself.
-  real=$(realpath "$models_json") || return 0
-  tmp=$(mktemp "${real}.los.XXXXXX") || return 0
-
-  if jq '.providers |= with_entries(
-           if (.key | startswith("llamacpp")) and .key != "llamacpp-remote"
-              and (.value.baseUrl? // "" | test("^https?://"))
-           then .value.baseUrl |= sub("^(?<s>https?://)[^:/]+"; "\(.s)127.0.0.1")
-           else . end)' "$real" >"$tmp" && [[ -s "$tmp" ]]; then
-    # stat is not portable; try BSD then GNU, and just keep the default on neither.
-    mode=$(stat -f '%Lp' "$real" 2>/dev/null || stat -c '%a' "$real" 2>/dev/null) && chmod "$mode" "$tmp"
-    mv "$tmp" "$real"
-  else
-    rm -f "$tmp"
-    echo "los: could not rewrite pi's baseUrl; left it pointing at the remote host" >&2
-  fi
-  return 0
-}
-
-# Rewrite pi's model definitions from the live router.
-#
-# The pause matters: the menu loop redraws fzf over the full terminal height the moment
-# this returns, and the list of added/removed models -- the only output worth reading --
-# would be painted over before it was read.
-_los_menu_sync_models() {
-  local sync="${DOT_DIR:-$HOME/dotfiles}/bin/llamacpp-sync"
-  [[ -x "$sync" ]] || { echo "los: no llamacpp-sync at $sync" >&2; return 1; }
-  _los_menu_localize_pi
-  "$sync" "$@"
-  local rc=$?
-  printf '\n%s' "[enter] back to the menu "
-  read -r
-  return $rc
-}
-
 # Restart the router daemon(s), reachable or not. Public (not _los_menu_*) because it is
 # the verb to reach for precisely when the menu refuses to open: `los` bails out when no
 # router answers, and a crashed router is exactly that situation.
@@ -838,7 +786,6 @@ los() {
       echo "LOS_LOAD_PARALLEL              models loaded at once by a marked batch in los (default 4)"
       echo "LOS_GPU_RATIO                  los tab: the menu's share of the width, nvtop gets"
       echo "                               the rest (default 0.6667); LOS_GPU_CMD sets what runs"
-      echo "llamacpp-sync                  the menu's sync-models action, non-interactive"
       echo "los-server                     run the router in the FOREGROUND (the daemon's"
       echo "                               journal is the menu's 'logs' action instead)"
       return 0 ;;
@@ -958,7 +905,6 @@ los() {
         ;;
       logs) _los_menu_logs ;;
       restart) _los_menu_restart_all ;;
-      sync-models) _los_menu_sync_models ;;
       model)
         case "$(_los_menu_meta "$dir" "$key" 6)" in
           loaded|sleeping) _los_menu_unload "$port" "$id" ;;
