@@ -36,7 +36,7 @@
     "npm:@mjasnikovs/pi-task",
     "npm:pi-session-summary"
   ],
-  "theme": "light/dark",
+  "theme": "light/omarchy-system",
   "lastChangelogVersion": "1.10.0",
   "editorPaddingX": 1,
   "outputPad": 1,
@@ -51,5 +51,19 @@
   "extensionChangelogVersions": {
     "{\"source\":\"npm:pi-subagents\",\"scope\":\"user\"}": "0.90.0",
     "{\"source\":\"npm:@openlines/openpi-memory\",\"scope\":\"user\"}": "0.3.14"
-  }
+  },
+  "followUpMode": "all",
+  "httpIdleTimeoutMs": 300000,
+  "hideThinkingBlock": true,
+  "markdown": {
+    "mermaid": "streaming"
+  },
+  "doubleEscapeAction": "fork",
+  "notices": {
+    "cacheMisses": true,
+    "cacheWarming": true,
+    "compactionCosts": true,
+    "reasoningDrops": true
+  },
+  "fullscreenExitOutput": "resume-hint"
 }
