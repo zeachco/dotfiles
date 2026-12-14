@@ -370,7 +370,15 @@ def emit_tts_row(t):
     else:
         badge, size = "%sunloaded%s" % (DIM, OFF), "%s%d MiB RSS, ~1 GiB loaded%s" % (DIM, t["rss_mb"], OFF)
     state = "loaded" if t.get("loaded") else "unloaded"
-    display = "%s%-6s%s %-*s  %-18s %s" % (DIM, "tts", OFF, wid, "kokoro", badge, size)
+    # Same busy/total prefix as the model rows, same convention as the herdr reporter
+    # (los-status): the daemon speaks one sentence at a time, so it owns a single slot.
+    # "tts" stays as the dim label only while nothing is resident.
+    if state == "loaded":
+        busy = 1 if t.get("busy") else 0
+        prefix = "%s%-6s%s" % (RED if busy else GRN, "%d/1" % busy, OFF)
+    else:
+        prefix = "%s%-6s%s" % (DIM, "tts", OFF)
+    display = "%s %-*s  %-18s %s" % (prefix, wid, "kokoro", badge, size)
     p = ["%skokoro%s  (Kokoro-82M text-to-speech, bin/kokoro-serve)" % (BOLD, OFF), ""]
     p.append("  unit       kokoro-tts.service  (socket %s)" % TTS_SOCK)
     p.append("  state      %s%s" % (state, "  -- %d sentence(s) being spoken" % t["busy"] if t.get("busy") else ""))
