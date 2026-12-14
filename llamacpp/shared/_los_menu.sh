@@ -639,9 +639,13 @@ _los_menu_drain_idle() {
   for spec in $(printf "%s\n" $LOS_MENU_TIERS); do
     tier="${spec%%:*}"; port="${spec#*:}"; port="${port%%:*}"
     local ids id
+    # status is a dict on the current router, a bare string on older ones: accept both,
+    # like _los_resident_ids and the los-status plugin do.
     ids=$(curl -sf -m 5 "http://127.0.0.1:$port/v1/models" 2>/dev/null | python3 -c 'import sys,json
 for m in json.load(sys.stdin).get("data",[]):
-    if ((m.get("status") or {}).get("value")) == "loaded": print(m["id"])' 2>/dev/null) || continue
+    st=m.get("status")
+    v=st.get("value") if isinstance(st,dict) else st
+    if v == "loaded": print(m["id"])' 2>/dev/null) || continue
     for id in $ids; do
       local busy
       # autoload=false: never let a liveness probe reload a model. See _los_menu_snapshot.

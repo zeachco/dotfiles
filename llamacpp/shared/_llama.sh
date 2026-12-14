@@ -194,12 +194,14 @@ _LOS_PROFILE="${LOS_PROFILE_FILE:-$LOS_CONF_DIR/startup-profile.ini}"
 
 # Resident = loaded, loading, or sleeping. Reads the /v1/models body on stdin, and prints
 # nothing for a router that is not there -- so a drained box and a dead one are not the
-# same answer to the caller.
+# same answer to the caller. `status` is a dict on the current router but has been a bare
+# string before, so accept both (the same normalization los-status and the los menu do).
 _los_resident_ids() {
   python3 -c 'import sys,json
 for m in json.load(sys.stdin).get("data",[]):
-    st=(m.get("status") or {}).get("value")
-    if st in ("loaded","loading","sleeping"): print(m["id"])' 2>/dev/null
+    st=m.get("status")
+    v=st.get("value") if isinstance(st,dict) else st
+    if v in ("loaded","loading","sleeping"): print(m["id"])' 2>/dev/null
 }
 
 los-snapshot() {
@@ -413,10 +415,8 @@ print("kokoro  %-9s rss %d MiB  idle %ds  loads %d  spoken %.0fs%s" % (st, d["rs
 # want next. The Kokoro daemon's model goes too (los-tts unload): it is the same RAM.
 los-drain() {
   local url="${1:-http://127.0.0.1:7070}" ids
-  ids=$(curl -sf -m 5 "$url/v1/models" | python3 -c 'import sys,json
-for m in json.load(sys.stdin).get("data",[]):
-    st=(m.get("status") or {}).get("value")
-    if st in ("loaded","loading","sleeping"): print(m["id"])' 2>/dev/null) || { echo "los-drain: $url unreachable" >&2; ids=; }
+  # The resident set is _los_resident_ids' job -- same list, one implementation.
+  ids=$(curl -sf -m 5 "$url/v1/models" | _los_resident_ids) || { echo "los-drain: $url unreachable" >&2; ids=; }
   [[ -z "$ids" ]] && echo "los-drain: nothing loaded on $url"
   local id; for id in $ids; do
     printf 'unload %s ... ' "$id"
