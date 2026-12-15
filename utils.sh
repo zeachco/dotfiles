@@ -299,26 +299,6 @@ function stack_enabled() {
   esac
 }
 
-# The `needs` twin for stacks: true when the stack is enabled AND its command
-# is missing. A disabled stack is never needed, so its packages stay off even
-# on a fresh box -- that is the opt-in (issue #2).
-function stack_needs() {
-  local id="$1" cmd="${2:-$1}"
-  stack_enabled "$id" || return 1
-  needs "$cmd"
-}
-
-# The `install` twin for stacks: install the package only when the stack is on
-# and the command is missing.
-function stack_install() {
-  local id="$1" name="$2" pkg_name="${3:-$name}"
-  if stack_needs "$id" "$name"; then
-    echo -e "${WARN}installing ${NORM}$pkg_name..."
-    sleep 1
-    _pkg_install "$pkg_name"
-  fi
-}
-
 # Ask which stacks this box wants, but only while the answer does not exist:
 # profile.toml is the state, and once written it is never re-asked on its own
 # (re-ask on purpose with `dotfiles_update --setup`).
