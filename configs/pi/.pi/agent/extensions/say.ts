@@ -30,9 +30,19 @@ import { Type } from "typebox";
 const SAY_BIN = `${process.env.HOME ?? "~"}/dotfiles/bin/ai-say`;
 const MAX_CHARS = 600;
 const TOOL = "say";
-const SOCKET =
-	process.env.KOKORO_SOCKET ||
-	`${process.env.XDG_RUNTIME_DIR || "/tmp"}/kokoro-tts.sock`;
+/**
+ * Mirror of the canonical socket path rule (bin/kokoro-serve _socket_path):
+ * KOKORO_SOCKET wins; else $XDG_RUNTIME_DIR/kokoro-tts.sock; else
+ * /tmp/kokoro-tts-<uid>.sock -- the uid suffix keeps the /tmp fallback from
+ * colliding with another user's daemon in world-writable /tmp.
+ */
+function kokoroSocket(): string {
+	if (process.env.KOKORO_SOCKET) return process.env.KOKORO_SOCKET;
+	const xdg = process.env.XDG_RUNTIME_DIR;
+	if (xdg) return `${xdg}/kokoro-tts.sock`;
+	return `/tmp/kokoro-tts-${process.getuid()}.sock`;
+}
+const SOCKET = kokoroSocket();
 /** Status probe timeout: a socket that does not answer is treated as no daemon. */
 const PROBE_MS = 1000;
 /** Two probes in the same breath (session_start then the first run) are one probe. */

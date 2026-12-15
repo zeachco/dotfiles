@@ -440,10 +440,20 @@ PY
 #   los-tts load       make it resident now, so the next say is instant
 #   los-tts unload     release the weights (refused while a sentence is being spoken)
 #   los-tts speak TEXT speak through the daemon, bypassing bin/ai-say's fallback
-# Mirror of the canonical socket path (bin/kokoro-serve SOCKET). The los menu and the
-# los-status plugin carry their own copies; if the daemon's fallback ever changes, all
-# mirrors must follow.
-_los_tts_socket() { echo "${KOKORO_SOCKET:-${XDG_RUNTIME_DIR:-/tmp}/kokoro-tts.sock}"; }
+# Mirror of the canonical socket path rule (bin/kokoro-serve _socket_path): KOKORO_SOCKET
+# wins; else $XDG_RUNTIME_DIR/kokoro-tts.sock; else /tmp/kokoro-tts-<uid>.sock -- the uid
+# suffix keeps the /tmp fallback from colliding with another user's daemon. The los menu
+# and the los-status plugin carry their own copies; if the rule ever changes, all mirrors
+# must follow.
+_los_tts_socket() {
+  if [ -n "${KOKORO_SOCKET:-}" ]; then
+    echo "$KOKORO_SOCKET"
+  elif [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+    echo "${XDG_RUNTIME_DIR}/kokoro-tts.sock"
+  else
+    echo "/tmp/kokoro-tts-$(id -u).sock"
+  fi
+}
 # One JSON request in, one JSON line out. Prints nothing and returns 1 when the daemon is
 # not there, so callers can tell "no daemon" from "daemon said no".
 _los_tts_rpc() {  # $1=op

@@ -28,7 +28,8 @@ sends allow_load:false, so the everyday path never pays that load: unloaded mean
 and the model comes back only when you ask (los-tts load, the kokoro row in `los`).
 
 Env:
-    KOKORO_SOCKET         socket path (default $XDG_RUNTIME_DIR/kokoro-tts.sock)
+    KOKORO_SOCKET         socket path (default $XDG_RUNTIME_DIR/kokoro-tts.sock,
+                          else /tmp/kokoro-tts-<uid>.sock -- see _socket_path below)
     KOKORO_PRELOAD        1 (default) loads at start -- "ready service"; 0 waits for use
     KOKORO_IDLE_SECONDS   unload after this much silence; 0 (default) = only via los
     KOKORO_VOICE          default voice when a speak request names none (af_heart)
@@ -49,8 +50,22 @@ warnings.filterwarnings("ignore", message="dropout option adds dropout after all
 warnings.filterwarnings("ignore", message="`torch.nn.utils.weight_norm` is deprecated.*")
 warnings.filterwarnings("ignore", category=FutureWarning)
 
-SOCKET = os.environ.get("KOKORO_SOCKET") or os.path.join(
-    os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "kokoro-tts.sock" if os.environ.get("XDG_RUNTIME_DIR") else "kokoro-tts-%d.sock" % os.getuid())
+def _socket_path():
+    """Canonical socket path rule. Every client mirror (bin/ai-say, the los-status
+    plugin, _los_menu.sh, _llama.sh, pi's say.ts) computes the same path; if this
+    rule ever changes, all mirrors must follow. KOKORO_SOCKET wins; else
+    $XDG_RUNTIME_DIR/kokoro-tts.sock; else /tmp/kokoro-tts-<uid>.sock -- the uid
+    suffix keeps the /tmp fallback from colliding with another user's daemon
+    (/tmp is world-writable, and the uid is public)."""
+    if os.environ.get("KOKORO_SOCKET"):
+        return os.environ["KOKORO_SOCKET"]
+    xdg = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg:
+        return os.path.join(xdg, "kokoro-tts.sock")
+    return "/tmp/kokoro-tts-%d.sock" % os.getuid()
+
+
+SOCKET = _socket_path()
 PRELOAD = os.environ.get("KOKORO_PRELOAD", "1") != "0"
 IDLE_SECONDS = int(os.environ.get("KOKORO_IDLE_SECONDS") or 0)
 DEFAULT_VOICE = os.environ.get("KOKORO_VOICE") or "af_heart"

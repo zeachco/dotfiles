@@ -43,7 +43,22 @@ import time
 HOME = os.path.expanduser("~")
 KOKORO_PYTHON = os.environ.get("KOKORO_PYTHON") or os.path.join(HOME, ".local/share/kokoro-tts/bin/python")
 VOICE = os.environ.get("KOKORO_VOICE") or "af_heart"
-KOKORO_SOCKET = os.environ.get("KOKORO_SOCKET") or os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "kokoro-tts.sock")
+
+
+def _kokoro_socket():
+    """Mirror of the canonical socket path rule (bin/kokoro-serve _socket_path):
+    KOKORO_SOCKET wins; else $XDG_RUNTIME_DIR/kokoro-tts.sock; else
+    /tmp/kokoro-tts-<uid>.sock -- the uid suffix keeps the /tmp fallback from
+    colliding with another user's daemon."""
+    if os.environ.get("KOKORO_SOCKET"):
+        return os.environ["KOKORO_SOCKET"]
+    xdg = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg:
+        return os.path.join(xdg, "kokoro-tts.sock")
+    return "/tmp/kokoro-tts-%d.sock" % os.getuid()
+
+
+KOKORO_SOCKET = _kokoro_socket()
 ALLOW_LOAD = os.environ.get("KOKORO_ALLOW_LOAD", "0") == "1"
 KOKORO_SPEAK = os.path.join(os.path.dirname(os.path.realpath(__file__)), "kokoro-speak.py")
 

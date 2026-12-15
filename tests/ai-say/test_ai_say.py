@@ -544,5 +544,101 @@ class TestParser(SayTest):
         self.assertEqual(self.with_fake_pactl_env(module), [("7", "64", "Firefox Nightly")])
 
 
+# ---- the socket path rule -----------------------------------------------------------------
+class TestSocketPathRule(SayTest):
+    """bin/ai-say must compute the daemon socket exactly the way bin/kokoro-serve binds
+    it: KOKORO_SOCKET wins; else $XDG_RUNTIME_DIR/kokoro-tts.sock; else
+    /tmp/kokoro-tts-<uid>.sock. The uid suffix is load-bearing: the daemon binds it
+    whenever XDG_RUNTIME_DIR is unset, while the client mirrors used to look for
+    /tmp/kokoro-tts.sock -- on any box without a systemd user session the clients could
+    never find the daemon (and the unsuffixed name is guessable in world-writable /tmp).
+    """
+
+    def socket_for(self, **env):
+        """Import bin/ai-say with `env` patched into os.environ (a None value removes
+        the key) and return the KOKORO_SOCKET it computed at import time."""
+        sys.dont_write_bytecode = True
+        import importlib.machinery
+        import importlib.util
+        keys = ("KOKORO_SOCKET", "XDG_RUNTIME_DIR", "PATH")
+        saved = {k: os.environ.get(k) for k in keys}
+        os.environ["PATH"] = self.fakebin + os.pathsep + (saved["PATH"] or "")
+        for k, v in env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        try:
+            loader = importlib.machinery.SourceFileLoader("say_socket_probe", SAY)
+            spec = importlib.util.spec_from_loader("say_socket_probe", loader)
+            module = importlib.util.module_from_spec(spec)
+            loader.exec_module(module)
+            return module.KOKORO_SOCKET
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_kokoro_socket_wins(self):
+        self.assertEqual(
+            self.socket_for(KOKORO_SOCKET="/custom/k.sock", XDG_RUNTIME_DIR="/xdg"),
+            "/custom/k.sock")
+
+    def test_xdg_used_when_no_override(self):
+        self.assertEqual(
+            self.socket_for(KOKORO_SOCKET=None, XDG_RUNTIME_DIR="/some/xdg"),
+            os.path.join("/some/xdg", "kokoro-tts.sock"))
+
+    def test_tmp_fallback_has_uid_suffix(self):
+        self.assertEqual(
+            self.socket_for(KOKORO_SOCKET=None, XDG_RUNTIME_DIR=None),
+            "/tmp/kokoro-tts-%d.sock" % os.getuid())
+
+    def test_empty_xdg_falls_back_to_uid_suffix(self):
+        self.assertEqual(
+            self.socket_for(KOKORO_SOCKET=None, XDG_RUNTIME_DIR=""),
+            "/tmp/kokoro-tts-%d.sock" % os.getuid())
+
+    def test_fallback_end_to_end(self):
+        """With no XDG_RUNTIME_DIR, ai-say must reach a daemon bound at the
+        uid-suffixed /tmp path -- the exact divergence this rule fixes."""
+        path = "/tmp/kokoro-tts-%d.sock" % os.getuid()
+        if os.path.exists(path):
+            self.skipTest("a daemon already holds %s" % path)
+        self.addCleanup(lambda: os.path.exists(path) and os.unlink(path))
+        with FakeDaemon(path) as daemon:
+            env = self.env(SAY_DUCK=0)
+            env.pop("KOKORO_SOCKET")
+            env.pop("XDG_RUNTIME_DIR", None)
+            proc = self.run_say(["hello"], env=env)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+        speaks = [r for r in daemon.requests if r["op"] == "speak"]
+        self.assertEqual(len(speaks), 1)
+        self.assertEqual(speaks[0]["text"], "hello")
+
+    def test_los_tts_socket_mirror_follows_the_rule(self):
+        """llamacpp/shared/_llama.sh carries the same rule for los-tts; source it and
+        check all three branches."""
+        llama = os.path.join(REPO, "llamacpp", "shared", "_llama.sh")
+
+        def sock(env):
+            proc = subprocess.run(
+                ["bash", "-c", 'source "$1"; _los_tts_socket', "bash", llama],
+                env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return proc.stdout.strip()
+
+        base = dict(os.environ)
+        base.pop("KOKORO_SOCKET", None)
+        base["XDG_RUNTIME_DIR"] = "/some/xdg"
+        self.assertEqual(sock(base), "/some/xdg/kokoro-tts.sock")
+        base.pop("XDG_RUNTIME_DIR")
+        self.assertEqual(sock(base), "/tmp/kokoro-tts-%d.sock" % os.getuid())
+        base["KOKORO_SOCKET"] = "/custom/k.sock"
+        self.assertEqual(sock(base), "/custom/k.sock")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
