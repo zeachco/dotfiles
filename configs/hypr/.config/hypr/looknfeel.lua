@@ -2,7 +2,7 @@
 -- should use the full screen width, not be capped by a max ratio.
 hl.config({
 	general = {
-		gaps_in = 2,
+		gaps_in = 0,
 		gaps_out = 2,
 		-- layout = "scrolling",
 	},
@@ -30,5 +30,5 @@ o.window({ class = ".*" }, { opacity = "1.0 0.95" })
 -- instead of multiplying the one above. Class comes from the launcher:
 -- plasma-bigscreen-webapp --name Netflix -> bigscreen-webapp-netflix.
 o.window("bigscreen-webapp-netflix", {
-  opacity = "1.0 override 1.0 override 1.0 override",
+	opacity = "1.0 override 1.0 override 1.0 override",
 })
