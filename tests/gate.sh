@@ -8,7 +8,7 @@
 #
 # Usage:
 #   bash tests/gate.sh          syntax gate only (a few seconds)
-#   bash tests/gate.sh --tests  syntax gate + the five test suites (about 40 s)
+#   bash tests/gate.sh --tests  syntax gate + the six test suites (about 40 s)
 #
 # Every failure prints a "<LANG> FAIL: <path>" line. Exit 0 = green, 1 = failures.
 set -u
@@ -107,6 +107,8 @@ if [ "${1:-}" = "--tests" ]; then
   node --test tests/autorouter/ || fails=$((fails + 1))
   echo "== tests/llamacpp-sync (JSONC splice + context maths + both-client sync; fake router, no network) =="
   python3 -B tests/llamacpp-sync/test_sync.py || fails=$((fails + 1))
+  echo "== tests/audit (llamacpp-audit: local-router filter, preset cascade, context maths; temp trees only) =="
+  python3 -B tests/audit/test_audit.py || fails=$((fails + 1))
 fi
 
 if [ "$fails" -gt 0 ]; then
