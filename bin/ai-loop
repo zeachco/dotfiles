@@ -13,6 +13,12 @@
 #   ai-loop "focus on the test suite"      # current dir + directive
 #   ai-loop ~/dev/myrepo "focus on the test suite"
 #
+# Once at startup, the loop lists the open GitHub issues of this repo that
+# the user owns or approved: author or assignee is the user, or the issue
+# carries the `todo` label (`gh`). These are the only approved issues: the
+# list goes into the prompt of every pi run, and pi is told to work on no
+# other issue. No remote, no `gh`, or no auth means no issue list.
+#
 # Every iteration:
 #   1. Checks the working tree. If files are uncommitted and the previous
 #      run timed out, it tries to commit them (message: "ai-loop: leftover
@@ -88,13 +94,20 @@ last_commit() {
 
 BASE_PROMPT="You have carte blanche, find something to improve and improve it, commit it with a meaning full message including the time it took in the description. Simplicity is better: always try to group concepts, simplify concepts, DRY, KISS, as long as it does not reduce performance, reduce usability or break the logic. Focus on technical debt first, engineering best practices and security. you can explore features as well but keep those simple unless it's an obvious improvement."
 
-if [ -n "$DIRECTIVE" ]; then
-  PROMPT="Special directive for this run: $DIRECTIVE
-
-$BASE_PROMPT"
-else
-  PROMPT="$BASE_PROMPT"
-fi
+# Trusted issues: open issues of this repo the user owns or approved —
+# author or assignee is the user, or the `todo` label. Fetched once at
+# startup; everyone else's issues are never part of the loop.
+fetch_trusted_issues() {
+  command -v gh >/dev/null 2>&1 || return 0
+  git remote 2>/dev/null | grep -q . || return 0
+  local me
+  me="$(gh api user -q .login 2>/dev/null)" || return 0
+  [ -n "$me" ] || return 0
+  gh issue list --state open --limit 200 \
+      --json number,title,author,assignees,labels \
+      --jq ".[] | select(.author.login == \"$me\" or any(.assignees[]?; .login == \"$me\") or any(.labels[]?; .name == \"todo\")) | \"#\(.number) \(.title)\"" \
+      2>/dev/null
+}
 
 cd "$REPO" || exit 1
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
@@ -102,6 +115,29 @@ git rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
   exit 1
 }
 BASE_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
+
+# Fetch the trusted issues once, from inside the repo.
+TRUSTED_ISSUES="$(fetch_trusted_issues)"
+ISSUE_BLOCK=""
+if [ -n "$TRUSTED_ISSUES" ]; then
+  log "startup: trusted open issues (author, assignee, or todo label):"
+  printf '%s\n' "$TRUSTED_ISSUES" | sed 's/^/    /' | tee -a "$LOG_FILE"
+  ISSUE_BLOCK="Consider these open issues as part of your work. Take each issue as a markdown spec. One pass of the loop can complete an issue, so only pick one that fits in a single pass; if it is too large, drop it and work on something else. When you finish an issue, comment on it with the gh CLI and close it. Do not work on any other issue.
+
+$TRUSTED_ISSUES
+
+"
+else
+  log "startup: no trusted open issues (author, assignee, or todo label)"
+fi
+
+if [ -n "$DIRECTIVE" ]; then
+  PROMPT="${ISSUE_BLOCK}Special directive for this run: $DIRECTIVE
+
+$BASE_PROMPT"
+else
+  PROMPT="${ISSUE_BLOCK}$BASE_PROMPT"
+fi
 
 CHILD=""
 
