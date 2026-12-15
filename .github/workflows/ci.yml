@@ -1,0 +1,40 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# One run per ref at a time; a new push cancels the older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      # tests/discover type-strips TypeScript (node --test on .mts copies),
+      # which needs a modern node; 26 matches the box the repo is developed on.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      # The Lua syntax gate needs luac; ubuntu-latest ships none.
+      - name: Install lua (luac)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.4
+          sudo ln -sf /usr/bin/luac5.4 /usr/local/bin/luac
+
+      # Syntax gate over every language in the repo + the three test suites.
+      # The script is the same one a human runs locally: tests/gate.sh.
+      - name: Gate (syntax + tests)
+        run: bash tests/gate.sh --tests

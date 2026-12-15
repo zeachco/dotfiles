@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# The repo's verification gate, in one place.
+#
+# Syntax-checks every language this repo ships, and optionally runs the test
+# suites. Every complexity pass ran these checks by hand; CI
+# (.github/workflows/ci.yml) calls this script, so local and CI verify the
+# same thing.
+#
+# Usage:
+#   bash tests/gate.sh          syntax gate only (a few seconds)
+#   bash tests/gate.sh --tests  syntax gate + tests/ai-say, tests/discover, tests/gwshare
+#
+# Every failure prints a "<LANG> FAIL: <path>" line. Exit 0 = green, 1 = failures.
+set -u
+cd "$(dirname "$0")/.." || exit 1
+
+# Fail closed: a missing checker is a gate failure, not a silent skip.
+for tool in bash luac node python3; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "GATE FAIL: $tool not found"; exit 1; }
+done
+
+fails=0
+
+# --- shell ---------------------------------------------------------------
+# Shebang-based, not extension-based: bin/kokoro-serve, bin/llamacpp-* and
+# friends are Python without a .py suffix, and bash -n chokes on them. Sourced
+# partials (_*.sh, variants/*/profile.sh) carry no shebang but are still bash,
+# so they join the sweep by extension. Symlinks (the skills dirs) are skipped:
+# reading them follows the link into another package.
+while IFS= read -r f; do
+  [ -L "$f" ] && continue
+  [ -f "$f" ] || continue
+  case "$f" in
+    *.sh) ;;
+    *) head -c 80 "$f" | grep -qE '^#!.*/(env )?(ba|z)?sh' || continue ;;
+  esac
+  bash -n "$f" 2>/dev/null || { echo "SH FAIL: $f"; fails=$((fails + 1)); }
+done < <(git ls-files)
+
+# --- lua -----------------------------------------------------------------
+while IFS= read -r f; do
+  luac -p "$f" 2>/dev/null || { echo "LUA FAIL: $f"; fails=$((fails + 1)); }
+done < <(git ls-files '*.lua')
+
+# --- node ----------------------------------------------------------------
+# .js/.mjs check in place. .ts cannot (node --check parses .ts as plain JS and
+# trips on `import type`), so it goes through a .mts copy: node 26 strips the
+# types, then checks. Same trick tests/discover uses.
+while IFS= read -r f; do
+  node --check "$f" 2>/dev/null || { echo "NODE FAIL: $f"; fails=$((fails + 1)); }
+done < <(git ls-files '*.js' '*.mjs')
+while IFS= read -r f; do
+  tmp="$(mktemp --suffix=.mts)"
+  if cp "$f" "$tmp"; then
+    node --check "$tmp" 2>/dev/null || { echo "NODE FAIL: $f"; fails=$((fails + 1)); }
+  else
+    echo "NODE FAIL: $f (could not copy to .mts)"; fails=$((fails + 1))
+  fi
+  rm -f "$tmp"
+done < <(git ls-files '*.ts')
+
+# --- python --------------------------------------------------------------
+# py_compile writes a .pyc next to the source by default; point it at one
+# throwaway file so the working tree stays clean (no __pycache__).
+while IFS= read -r f; do
+  python3 -c 'import py_compile, sys; py_compile.compile(sys.argv[1], cfile="/tmp/gate-pyc-check", doraise=True)' "$f" 2>/dev/null || { echo "PY FAIL: $f"; fails=$((fails + 1)); }
+done < <(git ls-files '*.py')
+
+# --- test suites (opt-in) ------------------------------------------------
+if [ "${1:-}" = "--tests" ]; then
+  echo "== tests/ai-say (fake pactl/pw-play + fake Kokoro daemon; no sound card needed) =="
+  python3 -B tests/ai-say/test_ai_say.py || fails=$((fails + 1))
+  echo "== tests/discover (llamacpp-discover.ts sanitisation; node type stripping) =="
+  node --test tests/discover/ || fails=$((fails + 1))
+  echo "== tests/gwshare (ARP takeover wire format) =="
+  python3 -B tests/gwshare/test_arp_takeover.py || fails=$((fails + 1))
+fi
+
+if [ "$fails" -gt 0 ]; then
+  echo "gate: $fails failure(s)"
+  exit 1
+fi
+echo "gate: green"
