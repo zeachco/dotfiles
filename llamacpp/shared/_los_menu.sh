@@ -31,6 +31,11 @@ LOS_LOAD_PARALLEL="${LOS_LOAD_PARALLEL:-4}"
 # The Herdr reporter started beside the menu when `los` runs in a Herdr pane (see los()).
 LOS_STATUS_BIN="${LOS_STATUS_BIN:-${DOT_DIR:-$HOME/dotfiles}/configs/herdr/plugins/los-status/los-status}"
 
+# The one reader of the router's model list (profile.sh sources _llama.sh first, which
+# pulls this in; sourcing it here keeps the menu self-contained when run on its own).
+[[ -f "${DOT_DIR:-$HOME/dotfiles}/llamacpp/shared/_models.sh" ]] &&
+  source "${DOT_DIR:-$HOME/dotfiles}/llamacpp/shared/_models.sh"
+
 # The los tab is menu + GPU monitor: this is how much of the width the menu keeps, and what
 # goes in the rest. The menu's own preview window is `right:58%` of THAT, so at the default
 # the tab reads menu ~28% / preview ~39% / nvtop 33% -- the same shape as a hand-split tab.
@@ -651,13 +656,9 @@ _los_menu_drain_idle() {
   for spec in $(printf "%s\n" $LOS_MENU_TIERS); do
     tier="${spec%%:*}"; port="${spec#*:}"; port="${port%%:*}"
     local ids id
-    # status is a dict on the current router, a bare string on older ones: accept both,
-    # like _los_resident_ids and the los-status plugin do.
-    ids=$(curl -sf -m 5 "http://127.0.0.1:$port/v1/models" 2>/dev/null | python3 -c 'import sys,json
-for m in json.load(sys.stdin).get("data",[]):
-    st=m.get("status")
-    v=st.get("value") if isinstance(st,dict) else st
-    if v == "loaded": print(m["id"])' 2>/dev/null) || continue
+    # "loaded" only: a /slots probe on a sleeping model would RELOAD it (see
+    # _los_menu_snapshot). The dict-or-string status normalization lives in _models.sh.
+    ids=$(_los_model_ids "http://127.0.0.1:$port" loaded) || continue
     for id in $ids; do
       local busy
       # autoload=false: never let a liveness probe reload a model. See _los_menu_snapshot.

@@ -1,3 +1,9 @@
+# The router's model list is read through the one shared reader
+# (llamacpp/shared/_models.sh): los-models, the resident-id filter behind
+# los-snapshot / los-restore / los-drain and the los-load listing all go through it.
+[[ -f "${DOT_DIR:-$HOME/dotfiles}/llamacpp/shared/_models.sh" ]] &&
+  source "${DOT_DIR:-$HOME/dotfiles}/llamacpp/shared/_models.sh"
+
 LLAMA_CPP_BUILD="$HOME/dev/llama.cpp/build"
 
 ensure_llama_cpp() {
@@ -134,17 +140,19 @@ los-server-light() { los-server "$@"; }
 los-load() {
   local url="${LOS_URL:-http://127.0.0.1:7070}" model="${1:-}"
   if [[ -z "$model" ]]; then
-    curl -sf -m 5 "$url/v1/models" | python3 -c 'import sys,json
-for m in json.load(sys.stdin).get("data",[]):
-    st=m.get("status"); print(f"  {m["id"]:40s} {st.get("value") if isinstance(st,dict) else st}")'
-    return
+    local listing
+    listing=$(_los_model_ids "$url" status) || {
+      echo "los-load: $url did not answer /v1/models (los-load with no args lists them)" >&2
+      return 1
+    }
+    if [[ -n "$listing" ]]; then
+      printf '%s\n' "$listing" | awk -F'\t' '{printf "  %-40s %s\n", $1, $2}'
+    fi
+    return 0
   fi
   local i st
   _los_status() {
-    curl -sf -m 5 "$url/v1/models" | python3 -c 'import sys,json
-for m in json.load(sys.stdin).get("data",[]):
-    if m["id"]==sys.argv[1]:
-        s=m.get("status"); print(s.get("value") if isinstance(s,dict) else s)' "$1" 2>/dev/null
+    _los_model_ids "$url" status | awk -F'\t' -v m="$1" '$1 == m { print $2 }'
   }
   st=$(_los_status "$model")
   [[ -z "$st" ]] && { echo "los-load: no model '$model' on $url (los-load with no args lists them)" >&2; return 1; }
@@ -174,12 +182,9 @@ for m in json.load(sys.stdin).get("data",[]):
 # Every id the router will accept -- the AUTHORITATIVE list. For a model in a
 # subdirectory the id is the DIRECTORY name, not the .gguf stem.
 los-models() {
-  local url="${LOS_URL:-http://127.0.0.1:7070}" body
-  body=$(curl -fs -m 5 "$url/v1/models") || {
+  local url="${LOS_URL:-http://127.0.0.1:7070}"
+  _los_model_ids "$url" || {
     echo "los-models: $url did not answer /v1/models" >&2; return 1; }
-  printf '%s' "$body" | python3 -c 'import sys,json
-for m in json.load(sys.stdin).get("data", []):
-    if isinstance(m.get("id"), str): print(m["id"])'
 }
 
 # Section names of a preset ini, one per line, sorted. [*] is excluded: it is the base
@@ -263,24 +268,13 @@ los-check() {
 _LOS_STATE="${LOS_STATE_FILE:-${XDG_STATE_HOME:-$HOME/.local/state}/llamacpp/resident}"
 _LOS_PROFILE="${LOS_PROFILE_FILE:-$LOS_CONF_DIR/startup-profile.ini}"
 
-# Resident = loaded, loading, or sleeping. Reads the /v1/models body on stdin, and prints
-# nothing for a router that is not there -- so a drained box and a dead one are not the
-# same answer to the caller. `status` is a dict on the current router but has been a bare
-# string before, so accept both (the same normalization los-status and the los menu do).
-_los_resident_ids() {
-  python3 -c 'import sys,json
-for m in json.load(sys.stdin).get("data",[]):
-    st=m.get("status")
-    v=st.get("value") if isinstance(st,dict) else st
-    if v in ("loaded","loading","sleeping"): print(m["id"])' 2>/dev/null
-}
-
 los-snapshot() {
-  local url="${LOS_URL:-http://127.0.0.1:7070}" body ids tmp
+  local url="${LOS_URL:-http://127.0.0.1:7070}" ids tmp
   # A router that does not ANSWER is not a router that was drained: writing an empty
   # file through a kill or a restart window would erase the very thing to resume.
-  body=$(curl -sf -m 5 "$url/v1/models" 2>/dev/null) || return 0
-  ids=$(printf '%s' "$body" | _los_resident_ids) || return 0
+  # The shared reader exits non-zero for that case and for a body that does not parse
+  # -- both mean "leave the snapshot alone".
+  ids=$(_los_model_ids "$url" resident) || return 0
   # A restore in progress means an empty (or half-filled) router is a TRANSIENT state --
   # recording it would erase the very set the restore is replaying, and leave nothing to
   # replay if the router dies again before it finishes.
@@ -301,19 +295,22 @@ los-snapshot() {
 # what killed the router in the first place. Stops at the first FAILED load rather than
 # piling more onto a box that is out of memory.
 los-restore() {
-  local url="${LOS_URL:-http://127.0.0.1:7070}" body plan verb id note i rc=0
+  local url="${LOS_URL:-http://127.0.0.1:7070}" ids up= plan verb id note i rc=0
   [[ "${LOS_RESTORE:-1}" == 1 ]] || { echo "los-restore: disabled (LOS_RESTORE=0)"; return 0; }
   if [[ ! -f "$_LOS_STATE" && ! -f "$_LOS_PROFILE" ]]; then
     echo "los-restore: neither the snapshot ($_LOS_STATE) nor the profile ($_LOS_PROFILE) exists -- nothing to resume"
     return 0
   fi
-  # At login this unit races the router's own start; give it a minute.
+  # At login this unit races the router's own start; give it a minute. The rc tells
+  # "never answered" (every attempt failed) from "answered with nothing resident"
+  # (rc 0, empty ids) -- the two need opposite reactions below.
   for i in $(seq 1 20); do
-    body=$(curl -sf -m 5 "$url/v1/models" 2>/dev/null) && break
+    if ids=$(_los_model_ids "$url" resident); then up=1; break; fi
+    ids=
     sleep 3
   done
-  [[ -n "$body" ]] || { echo "los-restore: $url never answered -- giving up" >&2; return 1; }
-  if [[ -n "$(printf '%s' "$body" | _los_resident_ids)" ]]; then
+  [[ -n "$up" ]] || { echo "los-restore: $url never answered -- giving up" >&2; return 1; }
+  if [[ -n "$ids" ]]; then
     echo "los-restore: the router already has models resident -- leaving them alone"
     return 0
   fi
@@ -496,8 +493,9 @@ print("kokoro  %-9s rss %d MiB  idle %ds  loads %d  spoken %.0fs%s" % (st, d["rs
 # want next. The Kokoro daemon's model goes too (los-tts unload): it is the same RAM.
 los-drain() {
   local url="${1:-http://127.0.0.1:7070}" ids
-  # The resident set is _los_resident_ids' job -- same list, one implementation.
-  ids=$(curl -sf -m 5 "$url/v1/models" | _los_resident_ids) || { echo "los-drain: $url unreachable" >&2; ids=; }
+  # Resident = loaded, loading or sleeping: the shared reader's resident mode, so a
+  # drained box and a dead one stay different answers (rc vs empty ids).
+  ids=$(_los_model_ids "$url" resident) || { echo "los-drain: $url unreachable" >&2; ids=; }
   [[ -z "$ids" ]] && echo "los-drain: nothing loaded on $url"
   local id; for id in $ids; do
     printf 'unload %s ... ' "$id"

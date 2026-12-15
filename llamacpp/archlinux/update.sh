@@ -58,6 +58,7 @@ good() { echo -e "${PASS}llama.cpp:${NORM} $*"; }
 # server that happens to share the silicon.
 . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd)/../shared/_hw-gate.sh"
 . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd)/../shared/_herdr-changelog.sh"
+. "$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd)/../shared/_models.sh"
 
 is_strix_halo_omarchy() {
   [[ -d /usr/share/omarchy ]] || return 1
@@ -234,19 +235,6 @@ good "built $(git rev-parse --short "$HEAD_SHA")"
 # The unit name is explicit, not a glob: it has to match install.sh, and a glob would
 # also catch a foreground los-server run that is not a unit at all.
 
-# The router's resident models, one id per line; no output means an empty router.
-# Returns non-zero when the router (or python3) cannot be read, so an unreachable router
-# is never mistaken for an idle one. Counts "sleeping" as resident: that child is up and
-# would have to reload its weights, and a /slots call on it would WAKE it anyway.
-_resident_models() {
-  command -v python3 >/dev/null 2>&1 || return 1
-  curl -sf -m 3 "http://127.0.0.1:7070/v1/models" 2>/dev/null | python3 -c '
-import sys, json
-for m in json.load(sys.stdin).get("data", []):
-    if ((m.get("status") or {}).get("value")) in ("loaded", "loading", "sleeping"):
-        print(m["id"])' 2>/dev/null
-}
-
 UNIT=llama-router.service
 systemctl --user is-active --quiet "$UNIT" 2>/dev/null || exit 0
 
@@ -261,7 +249,11 @@ case "${LLAMACPP_RESTART:-}" in
     warn "not restarted (LLAMACPP_RESTART=0) -- when idle:"
     warn "  systemctl --user restart $UNIT" ;;
   *)
-    resident=$(_resident_models) || restart=n
+    # A router this script cannot read counts as loaded, never as idle: the shared
+    # reader (_models.sh) exits non-zero when the router does not answer or the body
+    # does not parse. "resident" = loaded, loading or sleeping -- a sleeping child is
+    # up and would have to reload its weights, and a /slots call on it would WAKE it.
+    resident=$(_los_model_ids "http://127.0.0.1:7070" resident 3) || restart=n
     if [[ -z "$restart" ]]; then
       if [[ -z "$resident" ]]; then
         restart=y

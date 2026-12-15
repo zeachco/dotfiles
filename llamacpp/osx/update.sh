@@ -64,6 +64,7 @@ good() { echo -e "${PASS}llama.cpp:${NORM} $*"; }
 # inside a devbox shell, and those are auto-entered on cd.
 . "$SCRIPT_DIR/../shared/_hw-gate.sh"
 . "$SCRIPT_DIR/../shared/_herdr-changelog.sh"
+. "$SCRIPT_DIR/../shared/_models.sh"
 
 if ! is_apple_silicon; then
   # Silent, like the Arch gate: a warning on every dotfiles_update on every other
@@ -270,19 +271,6 @@ good "built $(git rev-parse --short "$HEAD_SHA")"
 #   LLAMACPP_RESTART=1   restart regardless            LLAMACPP_RESTART=0   never restart
 # bash 3.2: no arrays needed, no `read -i`, no ${var,,}.
 
-# The router's resident models, one id per line; no output means an empty router.
-# Returns non-zero when the router (or python3) cannot be read, so an unreachable router
-# is never mistaken for an idle one. Counts "sleeping" as resident: that child is up and
-# would have to reload its weights.
-_resident_models() {
-  command -v python3 >/dev/null 2>&1 || return 1
-  curl -sf -m 3 "http://127.0.0.1:7070/v1/models" 2>/dev/null | python3 -c '
-import sys, json
-for m in json.load(sys.stdin).get("data", []):
-    if ((m.get("status") or {}).get("value")) in ("loaded", "loading", "sleeping"):
-        print(m["id"])' 2>/dev/null
-}
-
 LOS_TARGET="gui/$(id -u)/com.zeachco.llama-router"
 launchctl print "$LOS_TARGET" >/dev/null 2>&1 || exit 0
 
@@ -296,7 +284,11 @@ case "${LLAMACPP_RESTART:-}" in
   0|n|no)
     warn "not restarted (LLAMACPP_RESTART=0) -- when idle: los-restart" ;;
   *)
-    resident=$(_resident_models) || restart=n
+    # A router this script cannot read counts as loaded, never as idle: the shared
+    # reader (_models.sh) exits non-zero when the router does not answer or the body
+    # does not parse. "resident" = loaded, loading or sleeping -- a sleeping child is
+    # up and would have to reload its weights.
+    resident=$(_los_model_ids "http://127.0.0.1:7070" resident 3) || restart=n
     if [[ -z "$restart" ]]; then
       if [[ -z "$resident" ]]; then
         restart=y
