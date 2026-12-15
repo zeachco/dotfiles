@@ -30,8 +30,10 @@ import configparser
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
+import urllib.parse
 import urllib.request
 
 HOME = os.path.expanduser("~")
@@ -222,9 +224,44 @@ def client_models():
     return rows
 
 
+def serves_local_router(base):
+    """True when a client row's baseURL points at a llama.cpp router on THIS
+    machine's :7070 -- the only rows the disk and context checks can judge.
+
+    Cloud providers (openrouter) serve remote model ids that were never meant
+    to be in ~/models, and the auto alias provider (:7080) serves router
+    aliases (auto, auto-small, ...), not files. Checking those flagged every
+    cloud model as "missing" and buried real drift under hundreds of false
+    positives. The match is hostname-based (loopback, this machine's name and
+    its .local alias); a row pointing at the router by LAN IP is skipped --
+    a missed check, never a false alarm.
+    """
+    try:
+        p = urllib.parse.urlparse(base or "")
+        port = p.port  # raises ValueError on a malformed port or IPv6 literal
+        host = (p.hostname or "").lower()
+    except ValueError:
+        return False
+    if port != 7070:
+        return False
+    names = {"127.0.0.1", "::1", "localhost"}
+    try:
+        short = socket.gethostname().split(".")[0].lower()
+        names.add(short)
+        names.add(short + ".local")
+    except OSError:
+        pass
+    return host in names
+
+
+def local_router_rows(rows):
+    """The subset of client rows whose provider is this machine's :7070 router."""
+    return [r for r in rows if serves_local_router(r[2])]
+
+
 def check_clients(rows):
     on_disk = served_models()
-    for client, pname, base, mid, _ctx in rows:
+    for client, pname, base, mid, _ctx in local_router_rows(rows):
         if mid not in on_disk:
             finding("client", f"{client}/{pname} advertises '{mid}' but no such model "
                               f"exists in ~/models")
@@ -267,7 +304,7 @@ def check_context(rows):
         v = per_slot(keys)
         if v is not None:
             eff.setdefault(sec, v)
-    for client, pname, base, mid, ctx in rows:
+    for client, pname, base, mid, ctx in local_router_rows(rows):
         if not ctx or mid not in eff:
             continue
         if ctx > eff[mid]:
