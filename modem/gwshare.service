@@ -10,5 +10,24 @@ ExecStart=/usr/local/sbin/gwshare/run.sh
 ExecStopPost=/usr/local/sbin/gwshare/teardown.sh
 Restart=no
 
+# Hardening -- partial, and that is deliberate. This unit configures the kernel's
+# network stack: ip addr/route, iptables nat/forward rules, and an AF_PACKET raw
+# socket for the ARP takeover. What is safe here was checked against the three scripts
+# in modem/bin: NoNewPrivileges (no setuid anywhere in them), PrivateTmp (the state
+# file and the dnsmasq config live in /run/gwshare, never /tmp), ProtectSystem=full
+# (the scripts run from /usr/local/sbin, read-only is enough; /etc stays readable),
+# ProtectKernelTunables (network configuration goes through netlink, never through
+# /proc/sys writes), ProtectControlGroups.
+#
+# ProtectKernelModules is left out on purpose: on a cold boot the iptables and
+# raw-socket setup can implicitly pull kernel modules in, and this unit cannot be
+# tested from an unprivileged session -- applying the change needs root, and
+# restarting it while it runs would cut the Helix gateway's internet.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+
 [Install]
 WantedBy=multi-user.target

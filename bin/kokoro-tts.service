@@ -29,5 +29,19 @@ RestartSec=3
 CPUQuota=400%
 Environment=OMP_NUM_THREADS=4
 
+# Hardening. The daemon reads the Kokoro model from $HOME/.cache/huggingface
+# (HF_HUB_OFFLINE=1), serves $XDG_RUNTIME_DIR/kokoro-tts.sock, and writes nothing else
+# to disk. No setuid, no module loads, no /proc/sys writes (it only reads
+# /proc/self/statm), no cgroup management. ProtectHome is left out on purpose: the
+# model and the venv live under $HOME. The socket lives in $XDG_RUNTIME_DIR, which
+# systemd always sets for user units, so the private /tmp never stands between the
+# daemon and its clients.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+
 [Install]
 WantedBy=default.target

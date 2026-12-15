@@ -41,5 +41,17 @@ ExecStart=@NODE@ %h/dotfiles/llamacpp/shared/autorouter.mjs
 Restart=on-failure
 RestartSec=2
 
+# Hardening. A stateless HTTP proxy: it reads GTT and load figures from /sys/class/drm
+# and /proc/loadavg (read-only), proxies to 127.0.0.1:7070, and writes nothing to disk
+# (slot leases are in-process memory). No setuid, no module loads, no /proc/sys writes,
+# no cgroup management. ProtectHome is left out on purpose: the script and the model
+# preset live under $HOME.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+
 [Install]
 WantedBy=default.target

@@ -40,3 +40,14 @@ Environment=LOS_RESTORE_HEADROOM_GIB=16
 # No login shell on purpose: the helper is self-contained, and a unit must not inherit
 # whatever ~/.zshrc does to PATH or to the router's URL.
 ExecStart=/usr/bin/env bash -c '. "%h/dotfiles/llamacpp/shared/_llama.sh"; los-restore'
+
+# Hardening. The helper queries the router over HTTP and posts loads; it reads the
+# startup profile and the snapshot state under $HOME and writes nothing else. No setuid,
+# no module loads, no /proc/sys writes, no cgroup management. ProtectHome is left out on
+# purpose (profile and state file live under $HOME).
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes

@@ -19,3 +19,14 @@ After=llama-router.service
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/env bash -c '. "%h/dotfiles/llamacpp/shared/_llama.sh"; los-snapshot'
+
+# Hardening. curl to the router, python3 to parse the body, and systemctl --user
+# is-active (an AF_UNIX socket under $XDG_RUNTIME_DIR). The only write is the state
+# file under ~/.local/state. No setuid, no module loads, no /proc/sys writes, no
+# cgroup management. ProtectHome is left out on purpose (the state file is under $HOME).
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes

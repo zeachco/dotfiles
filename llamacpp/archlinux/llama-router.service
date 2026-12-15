@@ -103,5 +103,19 @@ CPUQuota=@CPU_QUOTA@%
 ManagedOOMPreference=omit
 OOMPolicy=continue
 
+# Hardening. The router reads models from ~/models/llama and the pinned cache under
+# $HOME, reads VRAM and memory info from /proc and /sys, and binds 0.0.0.0:7070. It
+# never writes outside $HOME, never escalates privileges, never loads kernel modules,
+# never writes /proc/sys, and never manages cgroups (CPUQuota and ManagedOOM are set
+# by systemd itself, not by the unit's processes). ProtectHome is left out on purpose:
+# the model dir, the cache and the preset live under $HOME. PrivateTmp gives the unit
+# and its model children a private /tmp; nothing outside shares /tmp state with them.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+
 [Install]
 WantedBy=default.target
