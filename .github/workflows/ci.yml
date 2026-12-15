@@ -34,7 +34,7 @@ jobs:
           sudo apt-get install -y lua5.4
           sudo ln -sf /usr/bin/luac5.4 /usr/local/bin/luac
 
-      # Syntax gate over every language in the repo + the three test suites.
+      # Syntax gate over every language in the repo + the five test suites.
       # The script is the same one a human runs locally: tests/gate.sh.
       - name: Gate (syntax + tests)
         run: bash tests/gate.sh --tests
