@@ -701,7 +701,7 @@ class App:
         elif key == 27:  # Esc clears the input line
             self.input = ""
         elif key == curses.KEY_RESIZE:
-            curses.resizeterm(0, 0)
+            self.handle_resize()
         elif key == curses.KEY_PPAGE:
             self.chat.scroll += 10
         elif key == curses.KEY_NPAGE:
@@ -714,6 +714,25 @@ class App:
             self.input = self.input[:-1]
         elif 32 <= key < 127 and len(self.input) < 500:
             self.input += chr(key)
+
+    def handle_resize(self):
+        """Re-read the terminal size; a failed resize must never crash the loop.
+
+        resizeterm(0, 0) can return ERR on some ncurses/Python builds when the
+        size cannot be read that way, so read the size explicitly and fall
+        back to just refreshing the line/column counters.
+        """
+        try:
+            size = os.get_terminal_size()
+        except OSError:
+            return
+        try:
+            curses.resizeterm(size.lines, size.columns)
+        except curses.error:
+            try:
+                curses.update_lines_cols()
+            except Exception:
+                pass
 
     # ---- main loop ---------------------------------------------------------
     def install_signals(self):
@@ -730,7 +749,10 @@ class App:
         while True:
             key = self.scr.getch()
             if key != -1:
-                self.handle_key(key)
+                try:
+                    self.handle_key(key)
+                except curses.error:
+                    pass  # a stray terminal error must not kill the loop
             self.drain_output()
             self.step()
             self.render()
