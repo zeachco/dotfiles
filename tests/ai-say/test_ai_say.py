@@ -474,11 +474,14 @@ class TestDucking(SayTest):
 
     def test_sigterm_restores(self):
         # say.ts aborts with SIGTERM: the volumes come back and the state dir is
-        # cleaned even though the speech never finished.
+        # cleaned even though the speech never finished. Wait for the duck to land
+        # (the snapshot marker appears BEFORE the first volume set, so killing on the
+        # marker raced the duck and lost on a loaded box: nothing was ducked yet,
+        # nothing to restore, and the 40% assertion failed).
         with FakeDaemon(self.socket_path, speak_delay=2.0):
             proc = self.start_say(["hello"])
-            self.wait_for(lambda: os.path.exists(os.path.join(self.state_dir, "snapshot")),
-                         what="the snapshot")
+            self.wait_for(lambda: ("5", "40%") in self.volume_sets(5),
+                         what="the ducked volume")
             proc.send_signal(15)  # SIGTERM
             rc = proc.wait(timeout=20)
         self.assertEqual(rc, 143)
