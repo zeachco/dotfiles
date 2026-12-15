@@ -65,6 +65,13 @@ _set rho "git fetch origin && git reset --hard origin/\$(git branch --show-curre
 _set gl "git log --oneline --graph"
 _set gpft "git push --follow-tags"
 
+# Power-user dev aliases -- the same names the shared profile uses, so the
+# board and the workstations answer to the same chords.
+_set lt "eza --tree --level=2 --long --icons --git --git-ignore --ignore-glob='.git'"
+_set lg "lazygit"
+# Debian ships fd as fdfind; keep the name the other machines use.
+command -v fdfind &>/dev/null && _set fd "fdfind"
+
 # AI-tool aliases -- the board stows pi, opencode and herdr (variants/rpi3/setup.sh).
 _set oo "opencode"
 

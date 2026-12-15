@@ -2,12 +2,13 @@
 # Minimal variant for the Raspberry Pi 3 (Debian, 1 GB RAM, aarch64).
 #
 # The board is a terminal, not a workstation. This variant REPLACES the shared
-# profile instead of layering on top of it (setup.sh skips `install_profile
-# shared` when it detects the board): the full shared stack -- kokoro TTS, the
-# llama.cpp clone, the desktop stows, the Framework daemon -- is too much for a
+# profile instead of layering on top of it (setup.sh skipped `install_profile
+# shared` when it detected the board): the full shared stack -- kokoro TTS, the
+# llama.cpp clone, the desktop stows, the Framework daemon -- is too heavy for a
 # 1 GB card. What the board actually uses lives here, in the same shape as the
-# termux variant: a small package set, the git config, and the agent configs
-# (pi, opencode, herdr) pointed at the LLM box on the LAN.
+# termux variant: a small package set, the git config, the editor/terminal
+# configs, and the agent configs (pi, opencode, herdr) pointed at the LLM box on
+# the LAN. The board never serves llama.cpp itself; it reaches the LLM box.
 source "$HOME/dotfiles/utils.sh"
 
 echo "Setting up Raspberry Pi 3 environment..."
@@ -29,6 +30,15 @@ install fzf
 # re-run on every dotfiles_update.
 install nvim neovim
 install tmux
+
+# Power-user dev tools for SSH debug sessions: lazygit for the git TUI, gh for
+# pull requests, fd and eza for fast find and tree views. Same set the shared
+# profile installs, minus the desktop-only pieces (alacritty, glab, ngrep).
+install lazygit
+install gh
+install_pkg fd-find # the Debian package is fd-find, the binary fdfind; the
+# profile aliases `fd` to it
+install eza
 
 # git identity + the alias set (git b, git aa, git gs, ...) -- the same function
 # the shared setup calls, so both paths stay in sync.
@@ -60,6 +70,29 @@ git -C "$DOT_DIR" config filter.pi-settings.clean "jq 'del(.defaultProvider, .de
 "$DOT_DIR/configs/pi/setup.sh"
 
 stow_link tmux
+# The LazyVim/NVChad config from configs/nvim (the same stow the archlinux, osx
+# and omarchy setups use). lazy.nvim bootstraps the plugins on first launch.
+#
+# LazyVim requires nvim >= 0.11.2 and Debian 13 ships only 0.10.4, so when the
+# system binary is too old, install the pinned official arm64 tarball into
+# ~/.local/nvim and link it into ~/.local/bin (Debian's ~/.profile puts that on
+# PATH). The system package stays as the fallback. Bump NVIM_PIN_VER and
+# re-run setup.sh to update; delete ~/.local/nvim to go back to the system one.
+NVIM_MIN_VER=0.11.2
+NVIM_PIN_VER=0.13.0
+nvim_cur="$(command -v nvim &>/dev/null && nvim --version 2>/dev/null | head -n1 | awk '{print $2}' | sed 's/^v//')"
+# Install when the resolved nvim is older than the minimum (head -1 of the two
+# versions is the minimum itself only when it is the older-or-equal one).
+if [[ "$(printf '%s\n%s\n' "$nvim_cur" "$NVIM_MIN_VER" | sort -V | head -n1)" != "$NVIM_MIN_VER" || -z "$nvim_cur" ]]; then
+  if [[ ! -x "$HOME/.local/nvim-linux-arm64/bin/nvim" ]]; then
+    echo -e "${WARN}installing ${NORM}nvim $NVIM_PIN_VER to ~/.local/nvim (system ships ${nvim_cur:-none})..."
+    curl -fsSL "https://github.com/neovim/neovim/releases/download/v$NVIM_PIN_VER/nvim-linux-arm64.tar.gz" |
+      tar -xz -C "$HOME/.local" || echo -e "${FAIL}nvim tarball download failed${NORM}"
+  fi
+  mkdir -p "$HOME/.local/bin"
+  ln -sf "$HOME/.local/nvim-linux-arm64/bin/nvim" "$HOME/.local/bin/nvim"
+fi
+stow_link nvim
 
 # opencode: same seed-then-stow shape as pi. The seed's llamacpp provider already
 # points at the LLM box (oli-llms.local:7070), and the llm-source apply step in
@@ -88,6 +121,8 @@ stow_link herdr
 # ensure-keys copies its [keys] table into the live config.
 if command -v herdr &>/dev/null; then
   "$DOT_DIR/bin/herdr-config" ensure-keys
+  "$DOT_DIR/bin/herdr-config" sync-theme
+  "$DOT_DIR/bin/herdr-config" ensure-los-status
 fi
 
 # The board has no local router: pi opens on the LLM box's qwen3.8 through the
