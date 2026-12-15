@@ -65,5 +65,10 @@
     "compactionCosts": true,
     "reasoningDrops": true
   },
-  "fullscreenExitOutput": "resume-hint"
+  "fullscreenExitOutput": "resume-hint",
+  "warnings": {
+    "anthropicExtraUsage": true
+  },
+  "cacheWarming": "off",
+  "showHardwareCursor": true
 }
