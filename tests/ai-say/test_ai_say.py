@@ -309,7 +309,8 @@ class TestDaemonPath(SayTest):
         self.assertEqual(proc.returncode, 3)
         self.assertIn("model not loaded", proc.stderr.decode())
         # pw-play ran (say starts it before the first speak) but received no audio.
-        self.assertEqual(open(self.play_log, "rb").read(), b"")
+        with open(self.play_log, "rb") as f:
+            self.assertEqual(f.read(), b"")
 
     def test_audio_starting_with_brace_is_audio(self):
         # The refusal check parses the first line as JSON; PCM that happens to start
@@ -502,15 +503,24 @@ class TestDucking(SayTest):
 class TestParser(SayTest):
     def load_say_module(self):
         # bin/ai-say has no .py suffix; load it explicitly, without writing bytecode
-        # next to it. Its module level needs a pw-play on PATH (the fake one).
+        # next to it. Its module level needs a pw-play on PATH (the fake one): put
+        # fakebin first so the check passes on a host with no PipeWire (CI runners).
         sys.dont_write_bytecode = True
-        import importlib.machinery
-        import importlib.util
-        loader = importlib.machinery.SourceFileLoader("say_under_test", SAY)
-        spec = importlib.util.spec_from_loader("say_under_test", loader)
-        module = importlib.util.module_from_spec(spec)
-        loader.exec_module(module)
-        return module
+        saved_path = os.environ.get("PATH")
+        os.environ["PATH"] = self.fakebin + os.pathsep + (saved_path or "")
+        try:
+            import importlib.machinery
+            import importlib.util
+            loader = importlib.machinery.SourceFileLoader("say_under_test", SAY)
+            spec = importlib.util.spec_from_loader("say_under_test", loader)
+            module = importlib.util.module_from_spec(spec)
+            loader.exec_module(module)
+            return module
+        finally:
+            if saved_path is None:
+                os.environ.pop("PATH", None)
+            else:
+                os.environ["PATH"] = saved_path
 
     def with_fake_pactl_env(self, module):
         """Run module.list_streams() against the fake pactl, restoring os.environ."""
