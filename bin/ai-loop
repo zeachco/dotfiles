@@ -710,6 +710,8 @@ class App:
             self.chat.scroll = 10 ** 6
         elif key == curses.KEY_END:
             self.chat.scroll = 0
+        elif key in (curses.KEY_BACKSPACE, 8, 127):  # Backspace, ^H, DEL
+            self.input = self.input[:-1]
         elif 32 <= key < 127 and len(self.input) < 500:
             self.input += chr(key)
 
