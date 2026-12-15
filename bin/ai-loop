@@ -1,314 +1,813 @@
-#!/usr/bin/env bash
-#
-# ai-loop — run pi forever on one repository, improving it. The terminal
-# function `ai-loop` (variants/shared/profile.sh) calls this script.
-#
-# Usage: ai-loop [repo_dir] [directive]    (repo_dir defaults to the current one)
-#
-# Arguments are told apart by shape: an existing directory is the repo, any
-# other text is the directive. The directive is a short instruction passed to
-# every pi session of the loop, ahead of the base prompt, to steer the outcome.
-# Examples:
-#   ai-loop                                # current dir, no directive
-#   ai-loop "focus on the test suite"      # current dir + directive
-#   ai-loop ~/dev/myrepo "focus on the test suite"
-#
-# Once at startup, the loop lists the open GitHub issues of this repo that
-# the user owns or approved: author or assignee is the user, or the issue
-# carries the `todo` label (`gh`). These are the only approved issues: the
-# list goes into the prompt of every pi run, and pi is told to work on no
-# other issue. No remote, no `gh`, or no auth means no issue list.
-#
-# Every iteration:
-#   1. Checks the working tree. If files are uncommitted and the previous
-#      run timed out, it tries to commit them (message: "ai-loop: leftover
-#      changes from the timed-out run"). If changes remain after that, or
-#      the previous run did not time out, the loop stops.
-#   2. Starts a fresh pi session (pi -p) with a carte-blanche improvement
-#      prompt, on the current branch of the repo.
-#   3. Stops the run when pi completes or after 55 minutes (whichever first).
-#   4. Pauses 3 seconds and starts over with the same prompt.
-#
-# Every line is echoed and appended to a log file:
-#   ${XDG_STATE_HOME:-~/.local/state}/ai-loop/<repo-path-with-underscores>.log
-# Each loop logs its start time and, after pi stops, the last commit on the
-# branch (short hash + subject).
-#
-# Every 20 new commits, the next run executes the refactor skill instead of
-# the base prompt:
-#   /skill:zeachco-refactor-simplify
-#
-# The loop also stops by itself once 100 commits have been made on top of
-# the commit it started from (counted across one loop). When that cap is
-# reached, the loop finalizes before stopping:
-#   1. Creates a new temp branch (ai-loop/<timestamp>) at the current HEAD
-#      and pushes it, then opens a DRAFT pull request against the branch
-#      the loop started on. Needs a remote and `gh`.
-#   2. Runs a fresh pi session that rewrites the draft PR description into
-#      a human-readable changelog of all the commits (gh CLI).
-#   3. Runs a fresh pi session with /skill:zeachco-code-review on that PR.
-#   4. Switches back to the starting branch and exits.
-#
-# Stop the loop manually with Ctrl+C (or SIGTERM). The pi run is started in
-# its own process group and the trap kills the whole group, so a pi that
-# catches or ignores SIGINT cannot keep the loop (or its children) alive.
-#
-# Knobs (environment):
-#   AI_LOOP_TIMEOUT       seconds per pi run      (default 3300 = 55 min)
-#   AI_LOOP_PAUSE         seconds between runs    (default 3)
-#   AI_LOOP_REFACTOR_EVERY_COMMITS  refactor pass every N new commits (default 20)
-#   AI_LOOP_MAX_COMMITS             stop after this many new commits (default 100)
-#
-# Needs `timeout` (coreutils) for the 55-minute cap; without it the run is
-# not capped.
+#!/usr/bin/env python3
+"""ai-loop — run pi forever on one repository, improving it, in a TUI.
 
-set -uo pipefail
+Usage: ai-loop [repo_dir] [directive]    (repo_dir defaults to the current one)
 
-REPO="$PWD"
-DIRECTIVE=""
-for arg in "$@"; do
-  if [ -d "$arg" ]; then
-    REPO="$arg"
-  else
-    DIRECTIVE="$arg"
-  fi
-done
-TIMEOUT="${AI_LOOP_TIMEOUT:-3300}"
-PAUSE="${AI_LOOP_PAUSE:-3}"
-REFACTOR_COMMITS="${AI_LOOP_REFACTOR_EVERY_COMMITS:-20}"
-MAX_COMMITS="${AI_LOOP_MAX_COMMITS:-100}"
+Arguments are told apart by shape: an existing directory is the repo, any
+other text is the directive. The directive is a short instruction passed to
+every pi session of the loop, ahead of the base prompt, to steer the outcome.
 
-LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/ai-loop"
-mkdir -p "$LOG_DIR" || exit 1
-LOG_FILE="$LOG_DIR/$(printf '%s' "$REPO" | sed 's|[/ ]|_|g; s|^_||').log"
+The TUI has three zones:
 
-log() {
-  local line="[$(date '+%F %T')] $*"
-  echo "$line"
-  echo "$line" >>"$LOG_FILE"
-}
+  * a progress line: run number, branch, commits made / cap, next refactor
+    pass, state of the current pi run and its timer, queued notes,
+  * a chat log: everything the loop logs, the tail of the pi output, and
+    every note you send,
+  * an input line at the bottom. Type a note and press Enter at any time,
+    also while pi is running. The note is queued for the next pi run.
 
-last_commit() {
-  git log -1 --format='%h %s' 2>/dev/null || echo '(no commits)'
-}
+Steering the loop with notes:
 
-BASE_PROMPT="You have carte blanche, find something to improve and improve it, commit it with a meaning full message including the time it took in the description. Simplicity is better: always try to group concepts, simplify concepts, DRY, KISS, as long as it does not reduce performance, reduce usability or break the logic. Focus on technical debt first, engineering best practices and security. you can explore features as well but keep those simple unless it's an obvious improvement."
+  * A note can tag a past commit with `@<hash>` (7 to 40 hex chars, reachable
+    from HEAD). Before the run starts, each tag is resolved to
+    `@<short> (<subject>)`; an unknown hash is flagged in the chat log.
+  * One queued note is injected into the next prompt as:
+      Before you start on something new, the user wants you to focus on this
+      <USER>...the note...</USER>
+  * Two or more queued notes switch the run to plan mode: each note is
+    written as a plan file `specs/todo/<timestamp>-<slug>.md` in the repo and
+    all of them are committed as one spec commit ("specs: N queued user
+    notes"). The next prompt points the agent at `specs/todo/` instead of
+    injecting notes inline. The loop also makes sure the repo's AGENTS.md
+    (and CLAUDE.md when present) documents the `specs/todo/` folder, so the
+    agent knows the files are approved work and deletes them once handled.
 
-# Trusted issues: open issues of this repo the user owns or approved —
-# author or assignee is the user, or the `todo` label. Fetched once at
-# startup; everyone else's issues are never part of the loop.
-fetch_trusted_issues() {
-  command -v gh >/dev/null 2>&1 || return 0
-  git remote 2>/dev/null | grep -q . || return 0
-  local me
-  me="$(gh api user -q .login 2>/dev/null)" || return 0
-  [ -n "$me" ] || return 0
-  gh issue list --state open --limit 200 \
-      --json number,title,author,assignees,labels \
-      --jq ".[] | select(.author.login == \"$me\" or any(.assignees[]?; .login == \"$me\") or any(.labels[]?; .name == \"todo\")) | \"#\(.number) \(.title)\"" \
-      2>/dev/null
-}
+Once at startup, the loop lists the open GitHub issues of this repo that the
+user owns or approved (author or assignee is the user, or the `todo` label,
+via `gh`). These go into the prompt of every pi run; no other issue is
+worked on. No remote, no `gh`, or no auth means no issue list.
 
-cd "$REPO" || exit 1
-git rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
-  echo "ai-loop: $REPO is not a git repository" >&2
-  exit 1
-}
-BASE_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
+Every iteration:
+  1. Checks the working tree. If files are uncommitted and the previous run
+     timed out, it tries to commit them ("ai-loop: leftover changes from the
+     timed-out run"). If changes remain after that, or the previous run did
+     not time out, the loop stops.
+  2. Builds the prompt (issues + queued notes + directive + base prompt, or
+     the refactor skill every REFACTOR_COMMITS commits) and starts a fresh
+     pi session (pi -p) on the current branch, in its own process group.
+  3. Stops the run when pi completes or after AI_LOOP_TIMEOUT (default
+     55 minutes), whichever first.
+  4. Pauses AI_LOOP_PAUSE seconds (default 3) and starts over.
 
-# Fetch the trusted issues once, from inside the repo.
-TRUSTED_ISSUES="$(fetch_trusted_issues)"
-ISSUE_BLOCK=""
-if [ -n "$TRUSTED_ISSUES" ]; then
-  log "startup: trusted open issues (author, assignee, or todo label):"
-  printf '%s\n' "$TRUSTED_ISSUES" | sed 's/^/    /' | tee -a "$LOG_FILE"
-  ISSUE_BLOCK="Consider these open issues as part of your work. Take each issue as a markdown spec. One pass of the loop can complete an issue, so only pick one that fits in a single pass; if it is too large, drop it and work on something else. When you finish an issue, comment on it with the gh CLI and close it. Do not work on any other issue.
+The loop stops by itself once AI_LOOP_MAX_COMMITS (default 100) commits were
+made on top of the commit it started from. Then it finalizes:
+  1. Creates a temp branch (ai-loop/<timestamp>) at HEAD, pushes it, opens a
+     DRAFT pull request against the branch the loop started on (needs a
+     remote and `gh`).
+  2. Runs a pi session that rewrites the draft PR description into a
+     human-readable changelog of all the commits.
+  3. Runs a pi session with /skill:zeachco-code-review on that PR.
+  4. Switches back to the starting branch and exits.
 
-$TRUSTED_ISSUES
+Stop the loop with Ctrl+C (or SIGTERM). The pi run gets its own process
+group, so the whole group is killed and a pi that ignores SIGINT cannot keep
+the loop alive.
 
-"
-else
-  log "startup: no trusted open issues (author, assignee, or todo label)"
-fi
+Without a TTY (piped output, cron) the loop falls back to plain logging on
+stdout and the log file; notes and the TUI are off. AI_LOOP_PLAIN=1 forces
+plain mode.
 
-if [ -n "$DIRECTIVE" ]; then
-  PROMPT="${ISSUE_BLOCK}Special directive for this run: $DIRECTIVE
+Knobs (environment):
+  AI_LOOP_TIMEOUT                seconds per pi run        (default 3300)
+  AI_LOOP_PAUSE                  seconds between runs      (default 3)
+  AI_LOOP_REFACTOR_EVERY_COMMITS refactor pass every N commits (default 20)
+  AI_LOOP_MAX_COMMITS            stop after N new commits  (default 100)
+  AI_LOOP_PLAIN                  1 = no TUI, log to stdout only
 
-$BASE_PROMPT"
-else
-  PROMPT="${ISSUE_BLOCK}$BASE_PROMPT"
-fi
+Every log line is appended to:
+  ${XDG_STATE_HOME:-~/.local/state}/ai-loop/<repo-path-with-underscores>.log
+"""
 
-CHILD=""
+import curses
+import os
+import queue
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from shutil import which
 
-stop() {
-  trap - INT TERM
-  echo
-  echo "ai-loop: stopped."
-  if [ -n "$CHILD" ] && kill -0 "$CHILD" 2>/dev/null; then
-    # The child leads its own process group (setsid), so this reaches pi
-    # and everything pi spawned. Fall back to the single pid if not.
-    kill -TERM -- "-$CHILD" 2>/dev/null || kill -TERM "$CHILD" 2>/dev/null
-    sleep 1
-    kill -KILL -- "-$CHILD" 2>/dev/null || kill -KILL "$CHILD" 2>/dev/null
-  fi
-  exit 0
-}
-trap stop INT TERM
+TIMEOUT = int(os.environ.get("AI_LOOP_TIMEOUT", "3300"))
+PAUSE = float(os.environ.get("AI_LOOP_PAUSE", "3"))
+REFACTOR_COMMITS = int(os.environ.get("AI_LOOP_REFACTOR_EVERY_COMMITS", "20"))
+MAX_COMMITS = int(os.environ.get("AI_LOOP_MAX_COMMITS", "100"))
+PLAIN = os.environ.get("AI_LOOP_PLAIN", "0") == "1" or not sys.stdout.isatty()
 
-# Start the pi run in the background, in its own process group, and wait for
-# it. `wait` is interruptible: a trapped signal runs `stop` at once, instead
-# of bash deferring the trap until a foreground child happens to exit (the
-# old behaviour, where a pi that survives SIGINT kept the loop alive).
-start_pi() {
-  if command -v setsid >/dev/null 2>&1; then
-    if command -v timeout >/dev/null 2>&1; then
-      setsid timeout "$TIMEOUT" pi -p "$RUN_PROMPT" &
-    else
-      setsid pi -p "$RUN_PROMPT" &
-    fi
-  elif command -v timeout >/dev/null 2>&1; then
-    timeout "$TIMEOUT" pi -p "$RUN_PROMPT" &
-  else
-    pi -p "$RUN_PROMPT" &
-  fi
-  CHILD=$!
-}
+BASE_PROMPT = (
+    "You have carte blanche, find something to improve and improve it, "
+    "commit it with a meaning full message including the time it took in the "
+    "description. Simplicity is better: always try to group concepts, "
+    "simplify concepts, DRY, KISS, as long as it does not reduce performance, "
+    "reduce usability or break the logic. Focus on technical debt first, "
+    "engineering best practices and security. you can explore features as "
+    "well but keep those simple unless it's an obvious improvement."
+)
 
-# Run one pi session (blocking) with the prompt in $RUN_PROMPT.
-# Sets LAST_TIMED_OUT: 1 when the run hit the timeout cap, 0 otherwise.
-LAST_TIMED_OUT=0
-run_pi() {
-  start_pi
-  wait "$CHILD"
-  local rc=$?
-  CHILD=""
-  case "$rc" in
-    0)   LAST_TIMED_OUT=0; log "$1: pi completed" ;;
-    124) LAST_TIMED_OUT=1; log "$1: pi timed out after ${TIMEOUT}s" ;;
-    *)   LAST_TIMED_OUT=0; log "$1: pi exited with status $rc" ;;
-  esac
-}
+AGENTS_MARKER = "<!-- ai-loop:specs-todo -->"
+AGENTS_SECTION = """
+<!-- ai-loop:specs-todo -->
+## specs/todo — queued user plans (ai-loop)
 
-# Cap reached: open a draft PR on a temp branch, rewrite its description
-# into a changelog, then run the code-review skill on it.
-finalize_pr() {
-  local tmp_branch="ai-loop/$(date +%Y%m%d-%H%M%S)"
+Plan files in `specs/todo/` are tasks the user queued for the ai-loop agent
+while it was running. Rules:
 
-  if ! git remote 2>/dev/null | grep -q .; then
-    log "finalize: no git remote, skipping PR"
-    return
-  fi
-  if ! command -v gh >/dev/null 2>&1; then
-    log "finalize: gh not installed, skipping PR"
-    return
-  fi
+- At the start of a pass, list `specs/todo/*.md`. If files are there, work
+  on them before starting new work: pick the ones that fit in one pass.
+- Treat each file as an approved specification. Do not widen its scope.
+- When a plan file is fully handled, delete it and commit the deletion
+  together with the work it described (or as its own `specs:` commit).
+- Keep the folder clean: when no plan is pending, it holds no files.
+"""
 
-  git checkout -b "$tmp_branch" >/dev/null 2>&1 || {
-    log "finalize: could not create branch $tmp_branch, skipping PR"
-    return
-  }
-  if ! git push -u origin "$tmp_branch" >>"$LOG_FILE" 2>&1; then
-    log "finalize: could not push $tmp_branch, skipping PR"
-    git checkout "$BASE_BRANCH" >/dev/null 2>&1
-    return
-  fi
+REF_RE = re.compile(r"@([0-9a-fA-F]{7,40})\b")
 
-  if ! gh pr create --draft \
-      --base "$BASE_BRANCH" --head "$tmp_branch" \
-      --title "ai-loop: $total_commits improvement commits" \
-      --body "The loop reached $MAX_COMMITS commits on top of $BASE_BRANCH. The description is filled in by the next step."
-  then
-    log "finalize: gh pr create failed, skipping"
-    git checkout "$BASE_BRANCH" >/dev/null 2>&1
-    return
-  fi
+REPO = os.getcwd()
 
-  local pr_num
-  pr_num="$(gh pr view --json number -q .number 2>/dev/null)"
-  if [ -z "$pr_num" ]; then
-    log "finalize: could not read the PR number, skipping"
-    git checkout "$BASE_BRANCH" >/dev/null 2>&1
-    return
-  fi
-  log "finalize: draft PR #$pr_num created on $tmp_branch"
 
-  RUN_PROMPT="Update the description of draft PR #$pr_num with a detailed, human-readable changelog of all $total_commits commits on this branch. Keep things simple, less is more, regroup concepts. List features first, then fixes, then security, then refactors, then everything else. Use the gh CLI to read the commit history and to update the PR description. Do not change any code."
-  log "finalize: rewriting the description of PR #$pr_num"
-  run_pi "finalize: description"
+def git(*args):
+    """Run a git command in the repo; return (rc, stdout-stripped)."""
+    proc = subprocess.run(
+        ["git", *args], cwd=REPO, capture_output=True, text=True
+    )
+    return proc.returncode, proc.stdout.strip()
 
-  RUN_PROMPT="/skill:zeachco-code-review $pr_num"
-  log "finalize: running the code review on PR #$pr_num"
-  run_pi "finalize: review"
 
-  git checkout "$BASE_BRANCH" >/dev/null 2>&1
-  log "finalize: done, back on $BASE_BRANCH"
-}
+def fetch_trusted_issues():
+    """Open issues of this repo the user owns or approved (todo label)."""
+    if which("gh") is None:
+        return ""
+    _, remotes = git("remote")
+    if not remotes:
+        return ""
+    proc = subprocess.run(["gh", "api", "user", "-q", ".login"],
+                          capture_output=True, text=True)
+    me = proc.stdout.strip()
+    if not me:
+        return ""
+    proc = subprocess.run(
+        [
+            "gh", "issue", "list", "--state", "open", "--limit", "200",
+            "--json", "number,title,author,assignees,labels",
+            "--jq",
+            f'.[] | select(.author.login == "{me}" '
+            f'or any(.assignees[]?; .login == "{me}") '
+            f'or any(.labels[]?; .name == "todo")) | "#\\(.number) \\(.title)"',
+        ],
+        capture_output=True, text=True, cwd=REPO,
+    )
+    return proc.stdout.strip()
 
-run=0
-total_commits=0
-next_refactor=$REFACTOR_COMMITS
-while true; do
-  # A dirty tree at the start of a run means the previous run left work
-  # behind. If it timed out, commit what is there and continue; otherwise
-  # stop, so the loop never builds on changes it cannot explain.
-  if status="$(git status --porcelain 2>/dev/null)" && [ -n "$status" ]; then
-    if [ "$LAST_TIMED_OUT" -eq 1 ]; then
-      log "loop $((run + 1)): previous run timed out, committing leftover changes"
-      git add -A
-      if git commit -m "ai-loop: leftover changes from the timed-out run" >>"$LOG_FILE" 2>&1; then
-        log "loop $((run + 1)): leftover changes committed"
-      else
-        log "loop $((run + 1)): could not commit leftover changes"
-      fi
-    fi
-    if status="$(git status --porcelain 2>/dev/null)" && [ -n "$status" ]; then
-      log "loop $((run + 1)): uncommitted changes present, stopping"
-      printf '%s\n' "$status" | sed 's/^/    /' | tee -a "$LOG_FILE"
-      exit 1
-    fi
-  fi
 
-  run=$((run + 1))
-  branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
-  before="$(git rev-parse HEAD 2>/dev/null || echo)"
+def slugify(text, limit=40):
+    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return slug[:limit].rstrip("-") or "note"
 
-  if [ "$REFACTOR_COMMITS" -gt 0 ] && [ "$total_commits" -ge "$next_refactor" ]; then
-    RUN_PROMPT="/skill:zeachco-refactor-simplify"
-    next_refactor=$(( (total_commits / REFACTOR_COMMITS + 1) * REFACTOR_COMMITS ))
-    log "loop $run: starting pi on branch $branch (refactor pass at $total_commits commits)"
-  else
-    RUN_PROMPT="$PROMPT"
-    log "loop $run: starting pi on branch $branch"
-  fi
 
-  run_pi "loop $run"
+class Chat:
+    """Scrolling chat log: entries are (kind, timestamp, text)."""
 
-  log "loop $run: last commit: $(last_commit)"
+    MAX_ENTRIES = 4000
 
-  # Count the commits pi made during this run and stop at the cap.
-  if [ -n "$before" ]; then
-    made="$(git rev-list --count "$before"..HEAD 2>/dev/null || echo 0)"
-  else
-    made="$(git rev-list --count HEAD 2>/dev/null || echo 0)"
-  fi
-  total_commits=$((total_commits + made))
-  log "loop $run: $made new commit(s), total $total_commits/$MAX_COMMITS"
-  if [ "$total_commits" -ge "$MAX_COMMITS" ]; then
-    log "loop $run: reached $MAX_COMMITS commits, finalizing"
-    finalize_pr
-    log "loop $run: stopping"
-    exit 0
-  fi
+    def __init__(self):
+        self.entries = []
+        self.scroll = 0  # lines from the bottom; 0 = follow
 
-  # pi commits its own changes. Leftover files are checked and handled at
-  # the start of the next loop (committed if the run timed out, else stop).
-  if ! status="$(git status --porcelain 2>/dev/null)"; then
-    log "loop $run: WARNING could not read git status"
-  elif [ -n "$status" ]; then
-    log "loop $run: uncommitted changes left behind, will handle before the next run"
-  fi
+    def add(self, kind, text):
+        ts = time.strftime("%H:%M:%S")
+        for line in (text.splitlines() or [""]):
+            self.entries.append((kind, ts, line))
+        if len(self.entries) > self.MAX_ENTRIES:
+            del self.entries[: len(self.entries) - self.MAX_ENTRIES]
+        self.scroll = 0
 
-  log "loop $run: pausing ${PAUSE}s"
-  sleep "$PAUSE"
-done
+    def wrapped_lines(self, width):
+        out = []
+        for kind, ts, text in self.entries:
+            prefix = f"{ts} "
+            cont = " " * len(prefix)
+            full = prefix + text
+            avail = max(10, width - len(cont))
+            lines = [full[:width]]
+            rest = full[width:]
+            while rest:
+                lines.append((cont + rest)[:width])
+                rest = rest[avail:]
+            out.extend((kind, line) for line in lines)
+        return out
+
+
+class App:
+    # states
+    S_TREE, S_BUILD, S_START, S_RUNNING, S_PAUSE = range(5)
+    S_FINALIZE, S_DONE = 6, 7
+
+    def __init__(self, stdscr, repo, directive):
+        global REPO
+        REPO = str(repo)
+        self.scr = stdscr
+        self.directive = directive
+        self.chat = Chat()
+        self.notes = []          # queued user notes
+        self.input = ""
+        self.state = self.S_TREE
+        self.run = 0
+        self.total_commits = 0
+        self.next_refactor = REFACTOR_COMMITS
+        self.timed_out = False   # result of the last pi run (tree check)
+        self.proc_timed_out = False
+        self.proc = None
+        self.proc_label = ""
+        self.proc_start = 0.0
+        self.before_head = ""
+        self.pause_until = 0.0
+        self.stop_requested = False
+        self.out_q = queue.Queue()
+        self.issue_block = ""
+        self.base_branch = "?"
+        self.run_prompt = ""
+        self.in_finalize = False
+        self.fin_steps = []
+        self.fin_index = 0
+        self.fin_pr = ""
+        self.tmp_branch = ""
+        self.log_file = self._open_log()
+
+    # ---- logging -------------------------------------------------------
+    def _open_log(self):
+        log_dir = (Path(os.environ.get("XDG_STATE_HOME", "~/.local/state"))
+                   .expanduser() / "ai-loop")
+        try:
+            log_dir.mkdir(parents=True, exist_ok=True)
+            name = re.sub(r"[/ ]", "_", str(REPO)).lstrip("_") + ".log"
+            return open(log_dir / name, "a", buffering=1)
+        except OSError:
+            return None
+
+    def log(self, text):
+        self.chat.add("log", text)
+        if self.log_file:
+            self.log_file.write(f"[{datetime.now():%F %T}] {text}\n")
+
+    def error(self, text):
+        self.chat.add("err", text)
+        if self.log_file:
+            self.log_file.write(f"[{datetime.now():%F %T}] {text}\n")
+
+    # ---- startup -------------------------------------------------------
+    def setup(self):
+        rc, _ = git("rev-parse", "--is-inside-work-tree")
+        if rc != 0:
+            raise SystemExit(f"ai-loop: {REPO} is not a git repository")
+        self.base_branch = git("rev-parse", "--abbrev-ref", "HEAD")[1] or "?"
+        issues = fetch_trusted_issues()
+        if issues:
+            self.log("startup: trusted open issues (author, assignee, or todo label):")
+            for line in issues.splitlines():
+                self.log("    " + line)
+            self.issue_block = (
+                "Consider these open issues as part of your work. Take each issue as a "
+                "markdown spec. One pass of the loop can complete an issue, so only pick "
+                "one that fits in a single pass; if it is too large, drop it and work on "
+                "something else. When you finish an issue, comment on it with the gh CLI "
+                "and close it. Do not work on any other issue.\n\n" + issues + "\n\n"
+            )
+        else:
+            self.log("startup: no trusted open issues (author, assignee, or todo label)")
+        if self.directive:
+            self.log(f"startup: directive: {self.directive}")
+        self.log(f"startup: loop on {self.base_branch} in {REPO}")
+        self.log("hint: type a note and press Enter to steer the next run; "
+                 "@<hash> tags a past commit; PageUp/PageDown scroll the log; "
+                 "Ctrl+C stops the loop")
+
+    # ---- notes ---------------------------------------------------------
+    def send_note(self):
+        text = self.input.strip()
+        self.input = ""
+        if not text:
+            return
+        self.notes.append(text)
+        self.chat.add("user", f"note queued for the next run: {text}")
+        self.log(f"note queued ({len(self.notes)} total)")
+
+    def resolve_refs(self, text):
+        def repl(match):
+            h = match.group(1)
+            rc, _ = git("cat-file", "-e", f"{h}^{{commit}}")
+            if rc != 0:
+                self.log(f"note: @{h} is not a known commit, left as-is")
+                return match.group(0)
+            rc, _ = git("merge-base", "--is-ancestor", h, "HEAD")
+            if rc != 0:
+                self.log(f"note: @{h} is not reachable from HEAD, left as-is")
+                return match.group(0)
+            _, short = git("log", "-1", "--format=%h", h)
+            _, subject = git("log", "-1", "--format=%s", h)
+            return f"@{short} ({subject})"
+
+        return REF_RE.sub(repl, text)
+
+    def ensure_agents_docs(self):
+        """Make the repo's agent docs mention specs/todo; return changed files."""
+        touched = []
+        for name in ("AGENTS.md", "CLAUDE.md"):
+            path = Path(REPO) / name
+            if name == "CLAUDE.md" and not path.exists():
+                continue
+            text = path.read_text() if path.exists() else ""
+            if AGENTS_MARKER in text:
+                continue
+            if text and not text.endswith("\n"):
+                text += "\n"
+            path.write_text(text + AGENTS_SECTION)
+            touched.append(name)
+        return touched
+
+    def write_plans(self, notes):
+        """Drop each note as a plan file in specs/todo/; one spec commit."""
+        todo = Path(REPO) / "specs" / "todo"
+        todo.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        written = []
+        for i, note in enumerate(notes):
+            note = self.resolve_refs(note)
+            name = f"{stamp}-{i + 1:02d}-{slugify(note)}.md"
+            body = (
+                f"# Queued user note ({datetime.now():%F %T})\n\n"
+                f"{note}\n\n"
+                "This note was queued for the ai-loop agent by the user. "
+                "Treat it as an approved task and focus on it before new work.\n"
+            )
+            (todo / name).write_text(body)
+            written.append(name)
+        touched = self.ensure_agents_docs()
+        git("add", "specs/todo")
+        for name in touched:
+            git("add", name)
+        rc, out = git(
+            "commit", "-m",
+            f"specs: {len(notes)} queued user note(s)\n\n"
+            + "\n".join(f"- {n}" for n in written),
+        )
+        if rc != 0:
+            self.error(f"spec commit failed: {out}")
+            return False
+        docs = f", docs updated: {', '.join(touched)}" if touched else ""
+        self.log(f"spec commit created: {len(notes)} plan file(s) in specs/todo/{docs}")
+        return True
+
+    def build_user_block(self):
+        """Turn queued notes into a prompt block; '' when none are queued."""
+        notes, self.notes = self.notes, []
+        if not notes:
+            return ""
+        if len(notes) == 1:
+            note = self.resolve_refs(notes[0])
+            return (
+                "Before you start on something new, the user wants you to focus "
+                f"on this <USER>\n{note}\n</USER>\n\n"
+            )
+        if self.write_plans(notes):
+            return (
+                "Before you start on something new, the user queued notes while "
+                "the loop was running. Each note is now a plan file in "
+                "specs/todo/ in this repository. Read every .md file in "
+                "specs/todo/, treat each as an approved task the user wants you "
+                "to focus on, and delete a plan file once it is fully handled "
+                "(the rules are in the specs/todo section of AGENTS.md).\n\n"
+            )
+        # The spec commit failed: inject the notes inline so nothing is lost.
+        blocks = [self.resolve_refs(n) for n in notes]
+        return (
+            "Before you start on something new, the user wants you to focus on "
+            "these <USER>\n" + "\n---\n".join(blocks) + "\n</USER>\n\n"
+        )
+
+    # ---- pi runs -------------------------------------------------------
+    def start_pi(self, prompt, label):
+        self.run_prompt = prompt
+        self.proc_label = label
+        self.proc_start = time.monotonic()
+        self.proc_timed_out = False
+        _, self.before_head = git("rev-parse", "HEAD")
+        branch = git("rev-parse", "--abbrev-ref", "HEAD")[1]
+        self.log(f"{label}: starting pi on branch {branch}")
+        self.proc = subprocess.Popen(
+            ["pi", "-p", prompt],
+            cwd=REPO,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+            start_new_session=True,
+        )
+        for stream in (self.proc.stdout, self.proc.stderr):
+            threading.Thread(target=self._pump, args=(stream,), daemon=True).start()
+        self.state = self.S_RUNNING
+
+    def _pump(self, stream):
+        try:
+            for line in iter(stream.readline, ""):
+                self.out_q.put(line.rstrip("\n"))
+        except Exception:
+            pass
+
+    def kill_pi(self):
+        if self.proc is None or self.proc.poll() is not None:
+            return
+        try:
+            os.killpg(os.getpgid(self.proc.pid), signal.SIGTERM)
+            time.sleep(1)
+            if self.proc.poll() is None:
+                os.killpg(os.getpgid(self.proc.pid), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    def drain_output(self):
+        while True:
+            try:
+                line = self.out_q.get_nowait()
+            except queue.Empty:
+                return
+            if line.strip():
+                self.chat.add("pi", line)
+
+    def finish_pi(self):
+        rc = self.proc.poll()
+        self.proc = None
+        elapsed = int(time.monotonic() - self.proc_start)
+        made = "0"
+        if self.before_head:
+            _, made = git("rev-list", "--count", f"{self.before_head}..HEAD")
+            made = made or "0"
+        if rc == 0:
+            self.timed_out = False
+            self.log(f"{self.proc_label}: pi completed after {elapsed}s")
+        elif self.proc_timed_out or rc in (-15, -9, 137, 143):
+            self.timed_out = True
+            self.log(f"{self.proc_label}: pi timed out after {elapsed}s")
+        else:
+            self.timed_out = False
+            self.log(f"{self.proc_label}: pi exited with status {rc}")
+        _, last = git("log", "-1", "--format=%h %s")
+        self.log(f"{self.proc_label}: last commit: {last or '(no commits)'}")
+        self.total_commits += int(made) if made.isdigit() else 0
+        self.log(f"{self.proc_label}: {made} new commit(s), "
+                 f"total {self.total_commits}/{MAX_COMMITS}")
+
+    # ---- state machine ---------------------------------------------------
+    def step(self):
+        if self.state == self.S_TREE:
+            rc, status = git("status", "--porcelain")
+            if rc == 0 and status:
+                if self.timed_out:
+                    self.log(f"loop {self.run + 1}: previous run timed out, "
+                             "committing leftover changes")
+                    git("add", "-A")
+                    rc2, out2 = git("commit", "-m",
+                                    "ai-loop: leftover changes from the timed-out run")
+                    if rc2 == 0:
+                        self.log(f"loop {self.run + 1}: leftover changes committed")
+                    else:
+                        self.error(f"loop {self.run + 1}: could not commit leftover "
+                                   f"changes: {out2}")
+                rc, status = git("status", "--porcelain")
+                if rc == 0 and status:
+                    self.error(f"loop {self.run + 1}: uncommitted changes present, stopping")
+                    for line in status.splitlines():
+                        self.log("    " + line)
+                    self.state = self.S_DONE
+                    return
+            self.state = self.S_BUILD
+
+        elif self.state == self.S_BUILD:
+            self.run += 1
+            user_block = self.build_user_block()
+            if REFACTOR_COMMITS > 0 and self.total_commits >= self.next_refactor:
+                prompt = "/skill:zeachco-refactor-simplify"
+                if user_block:
+                    prompt += "\n\n" + user_block
+                self.next_refactor = (
+                    self.total_commits // REFACTOR_COMMITS + 1) * REFACTOR_COMMITS
+                self.log(f"loop {self.run}: refactor pass at {self.total_commits} commits")
+            else:
+                directive = (f"Special directive for this run: {self.directive}\n\n"
+                             if self.directive else "")
+                prompt = self.issue_block + user_block + directive + BASE_PROMPT
+            self.start_pi(prompt, f"loop {self.run}")
+
+        elif self.state == self.S_RUNNING:
+            self.drain_output()
+            if self.proc.poll() is not None:
+                self.finish_pi()
+                if self.in_finalize:
+                    self.advance_finalize()
+                elif self.total_commits >= MAX_COMMITS:
+                    self.log(f"loop {self.run}: reached {MAX_COMMITS} commits, finalizing")
+                    self.begin_finalize()
+                else:
+                    rc, status = git("status", "--porcelain")
+                    if rc != 0:
+                        self.log(f"loop {self.run}: WARNING could not read git status")
+                    elif status:
+                        self.log(f"loop {self.run}: uncommitted changes left behind, "
+                                 "will handle before the next run")
+                    self.log(f"loop {self.run}: pausing {PAUSE:g}s")
+                    self.pause_until = time.monotonic() + PAUSE
+                    self.state = self.S_PAUSE
+            elif time.monotonic() - self.proc_start > TIMEOUT:
+                self.proc_timed_out = True
+                self.log(f"{self.proc_label}: killing pi after {TIMEOUT}s timeout")
+                self.kill_pi()
+
+        elif self.state == self.S_PAUSE:
+            if time.monotonic() >= self.pause_until:
+                self.state = self.S_TREE
+
+        elif self.state == self.S_FINALIZE:
+            self.drain_output()
+            self.advance_finalize()
+
+    # ---- finalize --------------------------------------------------------
+    # Each step returns "next" (keep going), "stop" (done) or "pi" (a pi run
+    # was started; advance_finalize is called again when it finishes).
+    def begin_finalize(self):
+        self.tmp_branch = f"ai-loop/{datetime.now():%Y%m%d-%H%M%S}"
+        self.fin_pr = ""
+        self.fin_index = 0
+        self.in_finalize = True
+        rc, remotes = git("remote")
+        if rc != 0 or not remotes:
+            self.log("finalize: no git remote, skipping PR")
+            self.state = self.S_DONE
+            return
+        if which("gh") is None:
+            self.log("finalize: gh not installed, skipping PR")
+            self.state = self.S_DONE
+            return
+        self.fin_steps = [
+            self.fin_branch,
+            self.fin_push,
+            self.fin_create_pr,
+            lambda: self.fin_run_pi(
+                "finalize: description",
+                f"Update the description of draft PR #{self.fin_pr} with a "
+                f"detailed, human-readable changelog of all {self.total_commits} "
+                "commits on this branch. Keep things simple, less is more, regroup "
+                "concepts. List features first, then fixes, then security, then "
+                "refactors, then everything else. Use the gh CLI to read the commit "
+                "history and to update the PR description. Do not change any code.",
+            ),
+            lambda: self.fin_run_pi("finalize: review",
+                                    f"/skill:zeachco-code-review {self.fin_pr}"),
+            self.fin_checkout_base,
+        ]
+        self.state = self.S_FINALIZE
+
+    def advance_finalize(self):
+        while self.fin_index < len(self.fin_steps):
+            step = self.fin_steps[self.fin_index]
+            self.fin_index += 1
+            result = step()
+            if result == "pi":
+                return  # parked in S_RUNNING; in_finalize stays True
+            if result == "stop":
+                self.in_finalize = False
+                self.state = self.S_DONE
+                return
+        self.in_finalize = False
+        self.state = self.S_DONE
+
+    def fin_branch(self):
+        rc, _ = git("checkout", "-b", self.tmp_branch)
+        if rc != 0:
+            self.log(f"finalize: could not create branch {self.tmp_branch}, skipping PR")
+            return "stop"
+        return "next"
+
+    def fin_push(self):
+        proc = subprocess.run(["git", "push", "-u", "origin", self.tmp_branch],
+                              cwd=REPO, capture_output=True, text=True)
+        if proc.returncode != 0:
+            self.log(f"finalize: could not push {self.tmp_branch}, skipping PR")
+            git("checkout", self.base_branch)
+            return "stop"
+        return "next"
+
+    def fin_create_pr(self):
+        proc = subprocess.run(
+            ["gh", "pr", "create", "--draft",
+             "--base", self.base_branch, "--head", self.tmp_branch,
+             "--title", f"ai-loop: {self.total_commits} improvement commits",
+             "--body", f"The loop reached {MAX_COMMITS} commits on top of "
+                       f"{self.base_branch}. The description is filled in by the "
+                       "next step."],
+            cwd=REPO, capture_output=True, text=True,
+        )
+        if proc.returncode != 0:
+            self.log("finalize: gh pr create failed, skipping")
+            git("checkout", self.base_branch)
+            return "stop"
+        proc = subprocess.run(["gh", "pr", "view", "--json", "number", "-q", ".number"],
+                              cwd=REPO, capture_output=True, text=True)
+        self.fin_pr = proc.stdout.strip()
+        if not self.fin_pr:
+            self.log("finalize: could not read the PR number, skipping")
+            git("checkout", self.base_branch)
+            return "stop"
+        self.log(f"finalize: draft PR #{self.fin_pr} created on {self.tmp_branch}")
+        return "next"
+
+    def fin_run_pi(self, label, prompt):
+        self.start_pi(prompt, label)
+        return "pi"
+
+    def fin_checkout_base(self):
+        git("checkout", self.base_branch)
+        self.log(f"finalize: done, back on {self.base_branch}")
+        return "stop"
+
+    # ---- rendering -------------------------------------------------------
+    def init_curses(self):
+        curses.curs_set(0)
+        curses.start_color()
+        curses.use_default_colors()
+        curses.init_pair(1, curses.COLOR_GREEN, -1)
+        curses.init_pair(2, curses.COLOR_CYAN, -1)
+        curses.init_pair(3, curses.COLOR_RED, -1)
+        self.c_log = curses.color_pair(0) | curses.A_DIM
+        self.c_user = curses.color_pair(2) | curses.A_BOLD
+        self.c_err = curses.color_pair(3) | curses.A_BOLD
+        self.c_head = curses.color_pair(1) | curses.A_BOLD
+        self.c_plain = curses.color_pair(0)
+
+    def render(self):
+        self.scr.erase()
+        h, w = self.scr.getmaxyx()
+        if h < 5 or w < 20:
+            self.scr.addnstr(0, 0, "terminal too small", w - 1)
+            self.scr.refresh()
+            return
+
+        state_txt = {
+            self.S_TREE: "checking tree",
+            self.S_BUILD: "building prompt",
+            self.S_RUNNING: f"pi running ({int(time.monotonic() - self.proc_start)}s)",
+            self.S_PAUSE: "pausing",
+            self.S_FINALIZE: "finalizing",
+            self.S_DONE: "stopped",
+        }.get(self.state, "?")
+        head = (f" ai-loop  run #{self.run}  branch {self.base_branch}  "
+                f"commits {self.total_commits}/{MAX_COMMITS}  "
+                f"refactor at {self.next_refactor}  state: {state_txt}")
+        if self.notes:
+            head += f"  notes queued: {len(self.notes)}"
+        self.scr.addnstr(0, 0, head[: w - 1], w - 1, self.c_head)
+        self.scr.addnstr(1, 0, ("-" * (w - 1))[: w - 1], w - 1, self.c_head)
+
+        # input line at the bottom
+        input_txt = ("note> " + self.input)[: w - 1]
+        self.scr.addnstr(h - 1, 0, input_txt, w - 1, curses.A_BOLD | curses.A_REVERSE)
+
+        # chat area between the header and the input line
+        top, bottom = 2, h - 1  # bottom exclusive
+        lines = self.chat.wrapped_lines(w)
+        visible = max(1, bottom - top)
+        end = max(0, len(lines) - self.chat.scroll)
+        start = max(0, end - visible)
+        row = top
+        for kind, text in lines[start:end]:
+            if row >= bottom:
+                break
+            color = {
+                "log": self.c_log,
+                "user": self.c_user,
+                "err": self.c_err,
+            }.get(kind, self.c_plain)
+            self.scr.addnstr(row, 0, text, w - 1, color)
+            row += 1
+        self.scr.refresh()
+
+    # ---- input -----------------------------------------------------------
+    def handle_key(self, key):
+        if key == 3:  # Ctrl+C
+            self.stop_requested = True
+        elif key in (10, 13):  # Enter
+            self.send_note()
+        elif key == 27:  # Esc clears the input line
+            self.input = ""
+        elif key == curses.KEY_RESIZE:
+            curses.resizeterm(0, 0)
+        elif key == curses.KEY_PPAGE:
+            self.chat.scroll += 10
+        elif key == curses.KEY_NPAGE:
+            self.chat.scroll = max(0, self.chat.scroll - 10)
+        elif key == curses.KEY_HOME:
+            self.chat.scroll = 10 ** 6
+        elif key == curses.KEY_END:
+            self.chat.scroll = 0
+        elif 32 <= key < 127 and len(self.input) < 500:
+            self.input += chr(key)
+
+    # ---- main loop ---------------------------------------------------------
+    def install_signals(self):
+        def on_signal(signum, frame):
+            self.stop_requested = True
+        signal.signal(signal.SIGINT, on_signal)
+        signal.signal(signal.SIGTERM, on_signal)
+
+    def run_loop(self):
+        self.install_signals()
+        self.setup()
+        self.init_curses()
+        self.scr.nodelay(True)
+        while True:
+            key = self.scr.getch()
+            if key != -1:
+                self.handle_key(key)
+            self.drain_output()
+            self.step()
+            self.render()
+            if self.stop_requested:
+                self.kill_pi()
+                self.log("ai-loop: stopped.")
+                return
+            if self.state == self.S_DONE:
+                self.log("ai-loop: stopped.")
+                return
+            time.sleep(0.05)
+
+
+class PlainApp(App):
+    """No-TTY fallback: log to stdout and the log file, no notes, no TUI."""
+
+    def log(self, text):
+        line = f"[{datetime.now():%F %T}] {text}"
+        print(line, flush=True)
+        if self.log_file:
+            self.log_file.write(line + "\n")
+
+    def error(self, text):
+        print(f"ai-loop: {text}", file=sys.stderr, flush=True)
+        if self.log_file:
+            self.log_file.write(f"[{datetime.now():%F %T}] {text}\n")
+
+    def drain_output(self):
+        while True:
+            try:
+                line = self.out_q.get_nowait()
+            except queue.Empty:
+                return
+            if line.strip():
+                print(line, flush=True)
+
+    def send_note(self):
+        pass  # plain mode has no input
+
+    def render(self):
+        pass
+
+    def run_loop(self):
+        self.install_signals()
+        self.setup()
+        while True:
+            self.drain_output()
+            self.step()
+            if self.stop_requested:
+                self.kill_pi()
+                self.log("ai-loop: stopped.")
+                return
+            if self.state == self.S_DONE:
+                self.log("ai-loop: stopped.")
+                return
+            time.sleep(0.2)
+
+
+def main():
+    repo = os.getcwd()
+    directive = ""
+    for arg in sys.argv[1:]:
+        if os.path.isdir(arg):
+            repo = arg
+        else:
+            directive = arg
+
+    if PLAIN:
+        PlainApp(None, repo, directive).run_loop()
+        return
+
+    def _curses_main(stdscr):
+        App(stdscr, repo, directive).run_loop()
+
+    try:
+        curses.wrapper(_curses_main)
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

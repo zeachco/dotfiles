@@ -194,6 +194,8 @@ alias lll="los"
 alias wa="work-agent"
 alias secrets="pp"
 # Run pi forever on one repo, improving and committing on its own (bin/ai-loop).
+# TUI: progress line, chat log, and a note input to steer the next run
+# (@<hash> tags a past commit; 2+ queued notes become specs/todo/ plans).
 # Usage: ai-loop [repo_dir] [directive]
 ai-loop() {
   "$DOT_DIR/bin/ai-loop" "$@"
