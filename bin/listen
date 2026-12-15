@@ -221,7 +221,7 @@ except KeyboardInterrupt:
     out.flush()
     raise SystemExit(130)
 except BrokenPipeError:
-    os.dup2(os.open(os.devnow, os.O_WRONLY), sys.stdout.fileno())
+    os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     raise SystemExit(0)
 '
     ;;

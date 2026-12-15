@@ -143,7 +143,6 @@ _set gmt "git mergetool"
 _set gl "git log --oneline --graph"
 _set shipit "npm run deploy"
 _set gpft "git push --follow-tags"
-_set npmv "npm version $1 && git push --follow-tags && npm publish"
 _set gif "$HOME/scripts/gif"
 _set hosts "sudo vim /etc/hosts && sudo /etc/init.d/dns-clean restart && sudo /etc/init.d/networking restart"
 _set amisafe "ps auxwww | grep sshd"
@@ -158,6 +157,15 @@ _set lt "eza --tree --level=2 --long --icons --git --git-ignore --ignore-glob='.
 _set lg "lazygit"
 _set ld "lazydocker"
 _set oo "opencode"
+
+# npmv takes an argument (patch|minor|major), so it is a function, not a _set alias:
+# an alias cannot receive arguments, and "$1" inside the alias body expanded at
+# definition time (empty), dropping the version bump.
+npmv() {
+  use "npm version $1 && git push --follow-tags && npm publish"
+  npm version "$1" && git push --follow-tags && npm publish
+}
+
 # pr / prs / opr live in _worktrees.sh: they pick gh or glab per repo
 
 alias e="nvim"
@@ -250,8 +258,6 @@ node_admin() {
   echo "fs.inotify.max_user_watches=524288" | sudo tee -a /etc/sysctl.conf
 }
 
-alias clone="bun ~/dotfiles/advanced/clone.ts"
-
 # List my github + gitlab repos in fzf, cd into ~/dev/<repo> or clone it there first.
 # GitLab goes through glab (`glab auth login` once); --member covers projects I
 # belong to, not just the ones I own. Pages past 100 are fetched until one
@@ -266,14 +272,6 @@ _gitlab_repos() {
     [ "$(printf '%s\n' "$out" | wc -l)" -lt 100 ] && return
     page=$((page + 1))
   done
-}
-
-repos() {
-  local url="https://gitlab.com/api/v4/projects?membership=true&simple=true&per_page=100&order_by=last_activity_at"
-  local auth=()
-  [ -n "$GITLAB_TOKEN" ] && auth=(-H "PRIVATE-TOKEN: $GITLAB_TOKEN")
-  [ -z "$GITLAB_TOKEN" ] && url="https://gitlab.com/api/v4/users/zeachco/projects?simple=true&per_page=100"
-  curl -sf --max-time 10 "${auth[@]}" "$url" | jq -r '.[] | "gitlab.com/\(.path_with_namespace)"'
 }
 
 repos() {
