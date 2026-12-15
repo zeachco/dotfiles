@@ -69,7 +69,10 @@ _set gl "git log --oneline --graph"
 _set gpft "git push --follow-tags"
 _set v "nvim"
 _set e "nvim"
-_set pr "gh pr checkout $1"
+# No $1 in the body: it would expand at definition time (empty), and a stale
+# $1 in the shell would corrupt the call. `pr 123` appends to the expansion,
+# so gh pr checkout receives 123 -- same shape as the shared pr alias.
+_set pr "gh pr checkout"
 _set lg "lazygit"
 
 # Termux-specific aliases
