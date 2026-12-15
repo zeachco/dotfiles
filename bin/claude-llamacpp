@@ -5,14 +5,17 @@
 # needs a base URL, a model id and that model's context window. This script never
 # loads a model: if nothing is loaded, it stops and tells you.
 #
-#   claude-llamacpp [claude args...]     the alias `ccc` runs this
+#   claude-llamacpp [claude args...]        the alias `ccc` runs this
+#   claude-llamacpp --pick [claude args...] choose the model with fzf first
 #
-# Which model:
+# Which model (without --pick):
 #   1. the auto router (:7080, llamacpp/shared/autorouter.mjs) answers -> its current
 #      target, the same model `auto` gives pi. The context window is the per-slot
 #      window the auto router reports for it.
 #   2. no auto router (the Mac, a remote box) -> the loaded model with the most
 #      parameters on the router, with the window the server reports (meta.n_ctx).
+# With --pick, an fzf list of every model the router knows (loaded or not) is shown
+# instead. It needs fzf and a terminal.
 #
 # The model is fixed for the session: the auto router routes `auto` only on the OpenAI
 # endpoints, so Claude Code gets the concrete id and talks to the router directly.
@@ -25,7 +28,7 @@
 #   CLAUDE_LLAMACPP_MODEL   use this loaded model id and skip the pick
 #   AUTOROUTER_URL          auto router root (default http://127.0.0.1:7080)
 #
-# Needs curl and jq. bash 3.2 safe (it runs on the Mac too).
+# Needs curl and jq (--pick also needs fzf). bash 3.2 safe (it runs on the Mac too).
 set -euo pipefail
 
 LLM_SOURCE_FILE="${LLM_SOURCE_FILE:-$HOME/.pi/agent/llm-source.conf}"
@@ -56,38 +59,58 @@ loaded_models() {
            | sort_by(-(.meta.n_params // 0)) | .[] | "\(.id)\t\(.meta.n_ctx // "")"'
 }
 
-for tool in curl jq; do
-
-# Prints "id<TAB>context window" for all models (loaded or not), with status.
+# Prints "id<TAB>context window<TAB>status" for every model the router knows,
+# loaded or not. The --pick list.
 all_models() {
   curl -fsS --max-time 5 "$1/v1/models" |
-    jq -r '.data[] | "\(.id)	\(.meta.n_ctx // "")	\(.status.value // "loaded")"' 2>/dev/null
+    jq -r '.data[] | "\(.id)\t\(.meta.n_ctx // "")\t\(.status.value // "loaded")"'
 }
 
-# Select a model via fzf.
-select_model() {
-  local models output
-  models=$(all_models "$root")
+# Interactive pick over every model the router knows. Prints the chosen
+# "id<TAB>context" so the caller looks the window up like the automatic pick.
+# Needs fzf; returns 1 when the user cancels or the router serves nothing.
+pick_model() {
+  local models row
+  models="$(all_models "$root")" || models=""
   if [ -z "$models" ]; then
-    models=$(loaded_models "$root")
+    echo "claude-llamacpp: no model served by $root" >&2
+    return 1
   fi
-
-  # fzf prompt with description of source
-  output=$(printf '%s' "$models" | fzf --height 40% --reverse     --prompt="Select llama.cpp model> "     --header="Space to toggle loaded, Tab to select"     --bind="space:toggle-preview"     --preview='echo "Model: {2}"; echo "Context: {3}"; echo "Status: {4}"; curl -s "$root/v1/models" | jq ".data[] | select(.id==\"{1}\") | .status.value // \"loaded\""' 2>/dev/null)
-
-  if [ -z "$output" ]; then
+  # {1}/{2}/{3} are the id, context and status of the selected line (fzf counts
+  # fields from 1); the delimiter keeps a space inside an id from splitting it.
+  row="$(printf '%s\n' "$models" |
+    fzf --height 40% --reverse \
+        --prompt="Select llama.cpp model> " \
+        --header="Enter selects, Space toggles the preview" \
+        --delimiter=$'\t' \
+        --bind="space:toggle-preview" \
+        --preview='printf "model:   {1}\ncontext: {2}\nstatus:  {3}\n"')" || row=""
+  if [ -z "$row" ]; then
     echo "claude-llamacpp: no model selected" >&2
-    exit 1
+    return 1
   fi
-
-  printf '%s' "$output" | cut -f 1
+  printf '%s\n' "$row" | cut -f 1,2
 }
+
+for tool in curl jq; do
   command -v "$tool" >/dev/null 2>&1 || { echo "claude-llamacpp: $tool is missing" >&2; exit 1; }
 done
 
 root="$(router_root)"
 model="${CLAUDE_LLAMACPP_MODEL:-}"
 models=""
+source_name=""
+
+# --pick: choose the model with fzf instead of the automatic pick below. Stripped
+# from the args so claude never sees it.
+PICK=0
+claude_args=()
+for arg in "$@"; do
+  case "$arg" in
+    --pick) PICK=1 ;;
+    *) claude_args+=("$arg") ;;
+  esac
+done
 
 # Step 1: the auto router, only for this machine's router and only when it has a target.
 if [ -z "$model" ] && [ "$root" = "http://127.0.0.1:7070" ]; then
@@ -105,11 +128,20 @@ if [ -z "$models" ]; then
   }
 fi
 
-if [ -z "$model" ]; then
-  model="$(select_model)"
-  source_name="fzf selection"
-else
+if [ -n "$model" ]; then
   source_name="CLAUDE_LLAMACPP_MODEL"
+elif [ "$PICK" = 1 ]; then
+  command -v fzf >/dev/null 2>&1 || { echo "claude-llamacpp: --pick needs fzf" >&2; exit 1; }
+  picked="$(pick_model)" || exit 1
+  model="$(printf '%s\n' "$picked" | cut -f 1)"
+  models="$picked" # the context lookup below reads this row
+  source_name="picker"
+else
+  model="$(printf '%s\n' "$models" | head -n 1 | cut -f 1)"
+  if [ -z "$model" ]; then
+    echo "claude-llamacpp: no model is loaded on $root. Load one first (los)." >&2
+    exit 1
+  fi
 fi
 
 # The window the server gives one request. Without it, Claude Code assumes 1M tokens
@@ -137,4 +169,5 @@ export CLAUDE_CODE_MODEL_CAPABILITIES="-mid_conv_system,-mid_conv_tool_change"
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 unset ANTHROPIC_API_KEY
 
-exec claude --permission-mode auto "$@"
+# ${claude_args[@]+...} keeps an empty arg list safe under set -u on bash 3.2.
+exec claude --permission-mode auto ${claude_args[@]+"${claude_args[@]}"}
