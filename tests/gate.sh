@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # The repo's verification gate, in one place.
 #
-# Syntax-checks every language this repo ships, and optionally runs the test
-# suites. Every complexity pass ran these checks by hand; CI
-# (.github/workflows/ci.yml) calls this script, so local and CI verify the
-# same thing.
+# Syntax-checks every language this repo ships, plus the JSON/TOML config
+# files it stows, and optionally runs the test suites. Every complexity pass
+# ran these checks by hand; CI (.github/workflows/ci.yml) calls this script,
+# so local and CI verify the same thing.
 #
 # Usage:
 #   bash tests/gate.sh          syntax gate only (a few seconds)
@@ -18,6 +18,8 @@ cd "$(dirname "$0")/.." || exit 1
 for tool in bash luac node python3; do
   command -v "$tool" >/dev/null 2>&1 || { echo "GATE FAIL: $tool not found"; exit 1; }
 done
+# The TOML sweep needs tomllib (python 3.11+); same fail-closed rule.
+python3 -c 'import tomllib' 2>/dev/null || { echo "GATE FAIL: python3 has no tomllib (need 3.11+)"; exit 1; }
 
 fails=0
 
@@ -60,11 +62,38 @@ while IFS= read -r f; do
 done < <(git ls-files '*.ts')
 
 # --- python --------------------------------------------------------------
+# Shebang-based like the shell sweep, not extension-based: bin/ai-say,
+# bin/kokoro-serve, bin/llamacpp-audit, bin/llamacpp-sync and the los-status
+# plugin are Python without a .py suffix, and an extension-only sweep would
+# never see them. *.py files join by extension even without a shebang.
 # py_compile writes a .pyc next to the source by default; point it at one
-# throwaway file so the working tree stays clean (no __pycache__).
+# throwaway file so the working tree stays clear (no __pycache__).
 while IFS= read -r f; do
+  [ -L "$f" ] && continue
+  [ -f "$f" ] || continue
+  case "$f" in
+    *.py) ;;
+    *) head -c 80 "$f" | grep -qE '^#!.*python' || continue ;;
+  esac
   python3 -c 'import py_compile, sys; py_compile.compile(sys.argv[1], cfile="/tmp/gate-pyc-check", doraise=True)' "$f" 2>/dev/null || { echo "PY FAIL: $f"; fails=$((fails + 1)); }
-done < <(git ls-files '*.py')
+done < <(git ls-files)
+
+# --- json / toml ----------------------------------------------------------
+# The stowed configs are data the apps parse at startup: a syntax error here
+# passes every check above and only surfaces when an app fails to load (pi's
+# model list is seeded from models.seed.json before stow, so a broken seed
+# leaves pi with no providers at all). Parse every tracked file with the
+# stdlib so the gate catches it at commit time instead.
+while IFS= read -r f; do
+  [ -L "$f" ] && continue
+  [ -f "$f" ] || continue
+  python3 -c 'import json, sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$f" 2>/dev/null || { echo "JSON FAIL: $f"; fails=$((fails + 1)); }
+done < <(git ls-files '*.json')
+while IFS= read -r f; do
+  [ -L "$f" ] && continue
+  [ -f "$f" ] || continue
+  python3 -c 'import tomllib, sys; tomllib.load(open(sys.argv[1], "rb"))' "$f" 2>/dev/null || { echo "TOML FAIL: $f"; fails=$((fails + 1)); }
+done < <(git ls-files '*.toml')
 
 # --- test suites (opt-in) ------------------------------------------------
 if [ "${1:-}" = "--tests" ]; then
