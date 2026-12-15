@@ -140,12 +140,55 @@ interface LiveModel {
 	architecture?: { input_modalities?: string[]; output_modalities?: string[] };
 }
 
+/** A plain (non-array, non-null) object, or undefined. */
+function asPlainObject(value: unknown): Record<string, unknown> | undefined {
+	return value !== null && typeof value === "object" && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined;
+}
+
+function asPositiveInt(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+/**
+ * One models.json entry, validated field by field. models.json is machine state that
+ * setup, llamacpp-sync and hand edits all write, so a corrupt known field must not
+ * reach pi's model registry: a known field with the wrong type is dropped (the code
+ * downstream falls back to its default), and an entry without a usable id is dropped
+ * whole. Unknown fields pass through untouched — they are pi's own config surface and
+ * pi validates what it registers.
+ */
+function sanitizeModel(value: unknown): ModelDef | undefined {
+	const raw = asPlainObject(value);
+	if (!raw || typeof raw.id !== "string" || !raw.id) return undefined;
+	const model: ModelDef = { ...raw };
+	// A known field that is present but has the wrong type is deleted; downstream
+	// code falls back to its default. Absent fields are left absent.
+	if ("name" in raw && typeof raw.name !== "string") delete model.name;
+	if ("contextWindow" in raw && asPositiveInt(raw.contextWindow) === undefined) delete model.contextWindow;
+	if ("maxTokens" in raw && asPositiveInt(raw.maxTokens) === undefined) delete model.maxTokens;
+	if ("reasoning" in raw && typeof raw.reasoning !== "boolean") delete model.reasoning;
+	for (const key of KEPT_TUNING) {
+		if (key in raw && !asPlainObject(raw[key])) delete model[key];
+	}
+	// input must be a non-empty array of strings; anything else is dropped.
+	if (
+		"input" in raw &&
+		(!Array.isArray(raw.input) || !raw.input.length || !raw.input.every((x) => typeof x === "string"))
+	) {
+		delete model.input;
+	}
+	return model;
+}
+
 function readStaticModels(provider: string): ModelDef[] {
 	const path = join(getAgentDir(), "models.json");
 	try {
 		const parsed = JSON.parse(readFileSync(path, "utf-8"));
 		const models = parsed?.providers?.[provider]?.models;
-		return Array.isArray(models) ? models.filter((m) => m && typeof m.id === "string") : [];
+		if (!Array.isArray(models)) return [];
+		return models.map(sanitizeModel).filter((m): m is ModelDef => !!m);
 	} catch {
 		return [];
 	}
