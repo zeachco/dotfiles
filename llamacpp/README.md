@@ -175,6 +175,7 @@ and fail mid-conversation. `bin/llamacpp-audit` enforces this invariant.
 fetch          llamacpp/<os>/fetch-models*.sh        resumable HF downloads into ~/models/llama (plus non-router models such as `~/models/laya`)
 fetch missing  bin/llamacpp-fetch-missing            plans the full recipe, including heavy models, then offers all missing models in fzf. Only selected models are fetched, and choices are per-run. In Herdr, `--ask --select-out` runs the picker in the visible pane and passes the selected recipe rows to the download workspace.
 verify         llamacpp/shared/verify-models.sh      SHA-256 vs the HF sidecar recorded at fetch
+check          los-check (llamacpp/shared/_llama.sh) the preset ini's sections vs the router's live ids: a dead section (ini declares a model the router does not serve) fails, a served model with no section is informational
 serve          router serves --models-dir            loads on request only (Arch); LLAMA_CACHE pinned so the cache cannot add models
 sync clients   bin/llamacpp-sync  rebuilds pi/opencode model defs from /v1/models (incl. the `auto` alias from :7080)
 alias          llama-autorouter.service (:7080)  resolves `auto` per request to a resident model ([The auto router](#the-auto-router))

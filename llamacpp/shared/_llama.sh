@@ -35,6 +35,17 @@ else
   LOS_CONF_DIR="${LOS_CONF_DIR:-$HOME/dotfiles/llamacpp/archlinux}"
 fi
 
+# The preset ini each box's router runs with: the daemon units (llama-router.service,
+# the launchd agent) and the foreground launcher below all point --models-preset here.
+# One decision, shared by _los_router and los-check.
+_los_preset_ini() {
+  if _los_is_mac; then
+    echo "$LOS_CONF_DIR/osx.ini"
+  else
+    echo "$LOS_CONF_DIR/models.ini"
+  fi
+}
+
 # nproc is GNU coreutils and does NOT exist on macOS: `$(( $(nproc) / 2 ))` is a math
 # error there, not a fallback. /usr/sbin is absent from PATH inside a devbox shell (and
 # those are auto-entered on cd), so sysctl gets its absolute path first.
@@ -58,11 +69,10 @@ _los_router() {
   local max="$1"; shift
   local ini models_dir cache ncpu half_cores
 
+  ini="$(_los_preset_ini)"
   if _los_is_mac; then
-    ini="$LOS_CONF_DIR/osx.ini"
     models_dir="$HOME/models"
   else
-    ini="$LOS_CONF_DIR/models.ini"
     models_dir="$HOME/models/llama"
   fi
   # The SAME cache as the daemon, on purpose: pinning LLAMA_CACHE is what makes
@@ -157,6 +167,67 @@ for m in json.load(sys.stdin).get("data",[]):
     sleep 5
   done
   echo "los-load: timed out waiting for $model" >&2; return 1
+}
+
+# ---- inspect: what the router serves, and what the ini declares --------------------
+
+# Every id the router will accept -- the AUTHORITATIVE list. For a model in a
+# subdirectory the id is the DIRECTORY name, not the .gguf stem.
+los-models() {
+  local url="${LOS_URL:-http://127.0.0.1:7070}" body
+  body=$(curl -fs -m 5 "$url/v1/models") || {
+    echo "los-models: $url did not answer /v1/models" >&2; return 1; }
+  printf '%s' "$body" | python3 -c 'import sys,json
+for m in json.load(sys.stdin).get("data", []):
+    if isinstance(m.get("id"), str): print(m["id"])'
+}
+
+# Section names of a preset ini, one per line, sorted. [*] is excluded: it is the base
+# block every sectionless model inherits, not a model of its own.
+_los_ini_sections() { sed -n 's/^\[\([^*][^]]*\)\]$/\1/p' "$1" | sort -u; }
+
+# The lines of $1 that are absent from $2 (both newline-separated lists).
+_los_set_difference() {
+  comm -23 <(printf '%s\n' "$1" | sed '/^$/d' | sort -u) \
+           <(printf '%s\n' "$2" | sed '/^$/d' | sort -u)
+}
+
+# Diff the preset ini's sections against the ids the router actually serves. A section
+# matching no id is ignored with NO warning and the model falls back to [*] or to a
+# 4096-token default -- the highest-probability silent failure in this setup, hence a
+# dedicated verb. Mac-only in variants/osx/profile.sh until 2026-12-14; the router, the
+# ini and this verb all live in llamacpp/ on both OSes now, so one implementation
+# serves both.
+#   dead sections = the ini declares a model the router does not serve -> FAILS (rc 1)
+#   sectionless   = a served model with no ini section, on [*] defaults -> informational
+# The split is deliberate: on the Arch box the small legacy models (Qwen3-4B,
+# qwen2.5-coder, Ministral) are kept on disk without presets on purpose, and
+# LLAMA_CACHE enumerates models the ini never mentions -- failing on those would make
+# the check permanently red and teach everyone to ignore it.
+los-check() {
+  local url="${LOS_URL:-http://127.0.0.1:7070}" ini rc=0
+  ini="${LOS_INI:-$(_los_preset_ini)}"
+  [[ -f "$ini" ]] || { echo "los-check: no preset ini at $ini" >&2; return 1; }
+  local ids sections dead sectionless
+  ids=$(los-models) || { echo "los-check: $url did not answer /v1/models" >&2; return 1; }
+  sections=$(_los_ini_sections "$ini")
+  dead=$(_los_set_difference "$sections" "$ids")
+  sectionless=$(_los_set_difference "$ids" "$sections")
+  if [[ -z "$dead" && -z "$sectionless" ]]; then
+    echo "los-check: the sections in $ini match the router's model ids"
+    return 0
+  fi
+  if [[ -n "$dead" ]]; then
+    echo "los-check: ini sections the router does not serve (ignored -- fix the name," >&2
+    echo "           add the model, or drop the section):" >&2
+    printf '%s\n' "$dead" | sed 's/^/  /' >&2
+    rc=1
+  fi
+  if [[ -n "$sectionless" ]]; then
+    echo "los-check: served models with no section in $ini (running on [*] defaults):"
+    printf '%s\n' "$sectionless" | sed 's/^/  /'
+  fi
+  return $rc
 }
 
 # ---- resume: put back what was resident after a router restart ---------------------

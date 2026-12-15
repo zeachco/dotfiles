@@ -44,7 +44,8 @@ docker() {
 LOS_LABEL="com.zeachco.llama-router"
 LOS_URL="http://127.0.0.1:7070"
 LOS_LOG="$HOME/Library/Logs/llama-router/router.log"
-LOS_INI="$HOME/dotfiles/llamacpp/osx/osx.ini"
+# los-models and los-check moved to llamacpp/shared/_llama.sh (2026-12-14): both OSes
+# run the same router shape now, and the shared file picks osx.ini here on its own.
 
 _los_target() { echo "gui/$(id -u)/$LOS_LABEL"; }
 
@@ -67,20 +68,6 @@ los-restart() {
 # stdout and stderr share one file on purpose: a failed model load interleaves banners
 # (stdout) with the actual error (stderr), and split files lose the ordering.
 los-logs() { tail -n "${1:-80}" -f "$LOS_LOG"; }
-
-# Every id the router will accept -- the AUTHORITATIVE list. For a model in a
-# subdirectory the id is the DIRECTORY name, not the .gguf stem.
-los-models() { curl -fsS "$LOS_URL/v1/models" | jq -r '.data[].id'; }
-
-# Diff osx.ini's section names against reality. A section matching no id is ignored
-# with NO warning and the model falls back to [*] or to a 4096-token default, which is
-# the highest-probability silent failure in this setup -- hence a dedicated command.
-# Left-only lines are dead sections; right-only lines are models on [*] defaults.
-los-check() {
-  diff <(sed -n 's/^\[\([^*][^]]*\)\]$/\1/p' "$LOS_INI" | sort) \
-       <(los-models | sort) &&
-    echo "osx.ini sections match the router's model ids"
-}
 
 # Which ids are currently RESIDENT. --models-max is 4 and only three models exist, so
 # the router never evicts (eviction is by model COUNT, never bytes): los-unload is the

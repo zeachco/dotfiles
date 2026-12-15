@@ -99,7 +99,9 @@ priority short of a root helper. See `bin/gpu-cap` for why clocks are the wrong 
   rebuilds it on every `dotfiles_update`; see "Keeping the build current" below.
 - `llamacpp/shared/_llama.sh` defines the foreground **server** launcher `los-server` over the
   `_los_router` helper, plus the verbs `los-load` / `los-drain`, which talk to a router that is
-  already running. The original fzf launcher over the old inference
+  already running, and `los-models` / `los-check`, which list the served ids and diff the
+  preset ini's sections against them (dead sections fail; sectionless models are
+  informational). The original fzf launcher over the old inference
   daemon's model list was deleted along with that daemon — see "Retiring the old inference
   daemon".
 - `llamacpp/shared/_los_menu.sh` defines **`los`**, one fzf menu over the router: drain
