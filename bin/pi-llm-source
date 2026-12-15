@@ -11,6 +11,9 @@
 #            `llamacpp` provider at the same box, and both get the model list the
 #            box serves now (GET {url}/models). The local providers are removed so
 #            /model does not offer dead models.
+#   both     this machine AND another one: the local providers stay, and the remote
+#            box is added beside them (pi: `llamacpp-remote`, opencode: a second
+#            provider `llamacpp-remote`). The startup model is never changed.
 #
 # The answer is machine state, in ~/.pi/agent/llm-source.conf (plain key=value, no
 # jq needed to read it). setup.sh asks once, in the visible pane, before Herdr opens
@@ -25,6 +28,7 @@
 #   pi-llm-source show            print the saved choice
 #   pi-llm-source local           choose this machine now
 #   pi-llm-source remote HOST     choose HOST[:PORT] now (default port 7070)
+#   pi-llm-source both HOST       local and HOST[:PORT] together
 #
 # Env:
 #   PI_LLM_TIMEOUT   seconds to wait for the router (default 5)
@@ -177,20 +181,22 @@ JQ_PI_REMOTE='
     baseUrl: $url,
     models: ($shown | map(pi_model($old[.id])))
   })
-| .providers |= with_entries(select((.key | startswith("llamacpp") | not) or .key == "llamacpp-remote"))
 '
 
 JQ_PI_REMOTE_OFFLINE='
 .providers["llamacpp-remote"] //= $seed[0].providers["llamacpp-remote"]
 | .providers["llamacpp-remote"].baseUrl = $url
+'
+# Appended in remote mode only: hide the local providers. Both mode keeps them.
+JQ_PI_HIDE_LOCAL='
 | .providers |= with_entries(select((.key | startswith("llamacpp") | not) or .key == "llamacpp-remote"))
 '
 
-JQ_PI_LOCAL='
+JQ_PI_ENSURE_LOCAL='
 .providers["llamacpp"] //= $seed[0].providers["llamacpp"]
 | .providers["llamacpp-auto"] //= $seed[0].providers["llamacpp-auto"]
-| del(.providers["llamacpp-remote"])
 '
+JQ_PI_LOCAL="${JQ_PI_ENSURE_LOCAL}"'| del(.providers["llamacpp-remote"])'
 
 JQ_OC_MODEL='
 def oc_model($live; $old):
@@ -209,21 +215,23 @@ def oc_model($live; $old):
 JQ_OC_REMOTE='
 ($live[0].data // []) as $raw
 | ($raw | chat_models) as $chat
-| (.provider["llamacpp"] // $seed[0].provider["llamacpp"]) as $cur
+| (.provider[$prov] // $seed[0].provider["llamacpp"]) as $cur
 | (($cur.models // {})) as $old
-| .provider["llamacpp"] = ($cur + {
+| .provider[$prov] = ($cur + {
     options: (($cur.options // {}) + { baseURL: $url }),
     models: (reduce $chat[] as $m ({}; .[$m.id] = oc_model($m; $old[$m.id])))
   })
 | if $drop_auto == "1" then .provider |= with_entries(select((.key | startswith("llamacpp") | not) or .key == "llamacpp")) else . end
-| (.model // "") as $m
-| if valid_model(.; $m) then .
-  else .model = $pick_ref | .small_model = $pick_ref end
+| if $prov != "llamacpp" then .
+  else (.model // "") as $m
+    | if valid_model(.; $m) then .
+      else .model = $pick_ref | .small_model = $pick_ref end
+  end
 '
 
 JQ_OC_BASE_ONLY='
-.provider["llamacpp"] //= $seed[0].provider["llamacpp"]
-| .provider["llamacpp"].options = ((.provider["llamacpp"].options // {}) + { baseURL: $url })
+.provider[$prov] //= $seed[0].provider["llamacpp"]
+| .provider[$prov].options = ((.provider[$prov].options // {}) + { baseURL: $url })
 | if $drop_auto == "1" then .provider |= with_entries(select((.key | startswith("llamacpp") | not) or .key == "llamacpp")) else . end
 '
 
@@ -259,14 +267,20 @@ jq_into() {
 
 # ---- apply -----------------------------------------------------------------------
 apply_pi_remote() {
-  local url="$1" live_file="$2" have_live="$3"
+  # $4 = both (1 keeps the local providers and leaves the startup model alone)
+  local url="$1" live_file="$2" have_live="$3" both="${4:-0}" hide="$JQ_PI_HIDE_LOCAL"
+  [ "$both" = 1 ] && hide=""
   [ -f "$PI_MODELS" ] || { say_warn "no pi models.json at $PI_MODELS; skipping pi"; return 0; }
   if [ "$have_live" = 1 ]; then
-    jq_into "$PI_MODELS" "$PI_MODELS" "${JQ_COMMON}${JQ_PI_MODEL}${JQ_PI_REMOTE}" \
+    jq_into "$PI_MODELS" "$PI_MODELS" "${JQ_COMMON}${JQ_PI_MODEL}${JQ_PI_REMOTE}${hide}" \
       --arg url "$url" --slurpfile live "$live_file" --slurpfile seed "$PI_SEED" || return 1
   else
-    jq_into "$PI_MODELS" "$PI_MODELS" "$JQ_PI_REMOTE_OFFLINE" \
+    jq_into "$PI_MODELS" "$PI_MODELS" "${JQ_PI_REMOTE_OFFLINE}${hide}" \
       --arg url "$url" --slurpfile seed "$PI_SEED" || return 1
+  fi
+  if [ "$both" = 1 ]; then
+    say_info "pi: llamacpp-remote -> $url, local providers kept"
+    return 0
   fi
 
   local ids pick curp curm
@@ -312,8 +326,9 @@ apply_pi_local() {
 }
 
 apply_oc() {
-  # $1 = url, $2 = drop_auto (1 when remote), $3 = live_file, $4 = have_live
-  local url="$1" drop_auto="$2" live_file="$3" have_live="$4" pick="" pick_ref=""
+  # $1 = url, $2 = drop_auto (1 when remote), $3 = live_file, $4 = have_live,
+  # $5 = provider name (llamacpp-remote in both mode, else llamacpp)
+  local url="$1" drop_auto="$2" live_file="$3" have_live="$4" prov="${5:-llamacpp}" pick="" pick_ref=""
   [ -f "$OC_CONFIG" ] || { say_warn "no opencode.json at $OC_CONFIG; skipping opencode"; return 0; }
   if ! jq empty "$OC_CONFIG" >/dev/null 2>&1; then
     say_warn "opencode.json has comments or invalid JSON; left untouched (edit provider.llamacpp.options.baseURL to $url)"
@@ -327,15 +342,15 @@ apply_oc() {
     if [ "$drop_auto" = 0 ] && local_auto_available; then pick_ref="llamacpp-auto/auto"; fi
     if [ -n "$pick" ] &&
       jq_into "$OC_CONFIG" "$OC_CONFIG" "${JQ_COMMON}${JQ_OC_MODEL}${JQ_OC_REMOTE}" \
-        --arg url "$url" --arg drop_auto "$drop_auto" --arg pick_ref "$pick_ref" \
+        --arg url "$url" --arg drop_auto "$drop_auto" --arg pick_ref "$pick_ref" --arg prov "$prov" \
         --slurpfile live "$live_file" --slurpfile seed "$OC_SEED"; then
-      say_info "opencode: llamacpp -> $url"
+      say_info "opencode: $prov -> $url"
       return 0
     fi
   fi
   jq_into "$OC_CONFIG" "$OC_CONFIG" "$JQ_OC_BASE_ONLY" \
-    --arg url "$url" --arg drop_auto "$drop_auto" --slurpfile seed "$OC_SEED" || return 1
-  say_info "opencode: llamacpp -> $url"
+    --arg url "$url" --arg drop_auto "$drop_auto" --arg prov "$prov" --slurpfile seed "$OC_SEED" || return 1
+  say_info "opencode: $prov -> $url"
 }
 
 apply_now() {
@@ -343,9 +358,9 @@ apply_now() {
   mode="$(state_mode)"
   case "$mode" in
   "") return 0 ;;
-  remote)
+  remote | both)
     url="$(state_url)"
-    [ -n "$url" ] || { say_fail "remote selected but no url= in $LLM_SOURCE_FILE"; return 1; }
+    [ -n "$url" ] || { say_fail "$mode selected but no url= in $LLM_SOURCE_FILE"; return 1; }
     ;;
   local)
     url="$LOCAL_ROUTER_URL"
@@ -358,11 +373,21 @@ apply_now() {
   live_file="$(mktemp)" || return 1
   if fetch_models "$url" >"$live_file" && jq -e '(.data // [] | length) > 0' "$live_file" >/dev/null 2>&1; then
     have_live=1
-  elif [ "$mode" = remote ]; then
+  elif [ "$mode" != local ]; then
     say_warn "$url did not answer or served no models; keeping the existing list"
   fi
 
-  if [ "$mode" = remote ]; then
+  if [ "$mode" = both ]; then
+    # Local providers stay as they are (ensure they exist), the remote box is added.
+    jq_into "$PI_MODELS" "$PI_MODELS" "$JQ_PI_ENSURE_LOCAL" --slurpfile seed "$PI_SEED" || rc=1
+    apply_pi_remote "$url" "$live_file" "$have_live" 1 || rc=1
+    apply_oc "$LOCAL_ROUTER_URL" 0 /dev/null 0 llamacpp || rc=1
+    if [ "$have_live" = 1 ]; then
+      apply_oc "$url" 0 "$live_file" 1 llamacpp-remote || rc=1
+    else
+      say_warn "opencode: $url did not answer; llamacpp-remote not updated"
+    fi
+  elif [ "$mode" = remote ]; then
     apply_pi_remote "$url" "$live_file" "$have_live" || rc=1
     apply_oc "$url" 1 "$live_file" "$have_live" || rc=1
   else
@@ -407,13 +432,19 @@ ask_now() {
   echo -e "${INFO}llm${NORM} which llama.cpp server should pi and opencode use?"
   echo "  1) this machine  (local router, 127.0.0.1:7070)"
   echo "  2) another machine on the network (remote)"
-  printf '  choice [1/2] (default 1): '
+  echo "  3) both: this machine and another machine on the network"
+  printf '  choice [1/2/3] (default 1): '
   IFS= read -r answer || answer=""
   case "$answer" in
   2 | r | R | remote | REMOTE)
     url="$(ask_remote_url)" || { echo "  cancelled; nothing written"; return 0; }
     write_state remote "$url" || { say_fail "could not write $LLM_SOURCE_FILE"; return 1; }
     say_info "saved remote $url"
+    ;;
+  3 | b | B | both | BOTH)
+    url="$(ask_remote_url)" || { echo "  cancelled; nothing written"; return 0; }
+    write_state both "$url" || { say_fail "could not write $LLM_SOURCE_FILE"; return 1; }
+    say_info "saved both: local and $url"
     ;;
   *)
     write_state local "" || { say_fail "could not write $LLM_SOURCE_FILE"; return 1; }
@@ -447,6 +478,7 @@ show_state() {
   case "$mode" in
   remote) echo "pi/opencode use the remote llama.cpp box: $url" ;;
   local) echo "pi/opencode use this machine's llama.cpp (127.0.0.1:7070)" ;;
+  both) echo "pi/opencode use this machine (127.0.0.1:7070) and the remote box: $url" ;;
   *) echo "unknown mode '$mode' in $LLM_SOURCE_FILE" ;;
   esac
 }
@@ -464,8 +496,13 @@ remote)
   url="$(normalize_url "$2")"
   write_state remote "$url" && say_info "saved remote $url" && apply_now
   ;;
+both)
+  [ -n "${2:-}" ] || { say_fail "usage: pi-llm-source both HOST[:PORT]"; exit 2; }
+  url="$(normalize_url "$2")"
+  write_state both "$url" && say_info "saved both: local and $url" && apply_now
+  ;;
 -h | --help | help)
-  sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'
   ;;
 *)
   say_fail "unknown command '${1:-}' (try: pi-llm-source --help)"

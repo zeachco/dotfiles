@@ -79,7 +79,7 @@ const REMOTE_ROUTER = { provider: "llamacpp-remote", baseUrl: "http://oli-llms.l
  *  that model. In remote mode the provider is registered empty. */
 const AUTO_ROUTER = { provider: "llamacpp-auto", baseUrl: "http://127.0.0.1:7080/v1" };
 
-/** The saved answer of bin/pi-llm-source: `mode=local|remote`, `url=…` when remote. */
+/** The saved answer of bin/pi-llm-source: `mode=local|remote|both`, `url=…` unless local. */
 function readLlmSource(): { mode: string; url?: string } {
 	const path = join(getAgentDir(), "llm-source.conf");
 	try {
@@ -98,9 +98,11 @@ const LLM_SOURCE = readLlmSource();
 const ROUTERS =
 	LLM_SOURCE.mode === "remote"
 		? [{ provider: REMOTE_ROUTER.provider, baseUrl: LLM_SOURCE.url || REMOTE_ROUTER.baseUrl }]
-		: process.platform === "darwin"
-			? [LOCAL_ROUTER, AUTO_ROUTER, REMOTE_ROUTER]
-			: [LOCAL_ROUTER, AUTO_ROUTER];
+		: LLM_SOURCE.mode === "both"
+			? [LOCAL_ROUTER, AUTO_ROUTER, { ...REMOTE_ROUTER, baseUrl: LLM_SOURCE.url || REMOTE_ROUTER.baseUrl }]
+			: process.platform === "darwin"
+				? [LOCAL_ROUTER, AUTO_ROUTER, REMOTE_ROUTER]
+				: [LOCAL_ROUTER, AUTO_ROUTER];
 /** The router's own endpoints (POST /models/load, …) live beside /v1, not under it. */
 const routerRoot = (baseUrl: string) => baseUrl.replace(/\/v1\/?$/, "");
 /** `los-load` targets :7070 unless told otherwise, so only that URL is bare. */

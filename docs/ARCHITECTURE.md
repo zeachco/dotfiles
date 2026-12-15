@@ -146,11 +146,12 @@ default until its variant setup runs.
 
 **Which llama.cpp server the agents use is a per-machine choice**, not a per-variant one.
 `setup.sh` asks once, in the visible pane (also before Herdr opens the job workspaces), and
-`bin/pi-llm-source` stores the answer in `~/.pi/agent/llm-source.conf` (`mode=local|remote`,
-`url=…` when remote). Remote mode points pi's `llamacpp-remote` provider and opencode's
+`bin/pi-llm-source` stores the answer in `~/.pi/agent/llm-source.conf` (`mode=local|remote|both`,
+`url=…` unless local). Remote mode points pi's `llamacpp-remote` provider and opencode's
 `llamacpp` provider at the given `host:port`, fetches that box's `GET /v1/models`, keeps the
 per-model tuning already in `models.json` or `models.seed.json`, and removes the local
-`llamacpp*` providers so `/model` lists only what the box can serve. A later
+`llamacpp*` providers so `/model` lists only what the box can serve. Mode `both` keeps the local providers and adds the remote box beside them (pi `llamacpp-remote`,
+opencode `llamacpp-remote`) without touching the startup model. A later
 `setup.sh` run re-applies the same file (and the pi extension `llamacpp-discover.ts` reads it
 too, so it never re-registers a local router on a remote-mode box). A box with no
 `llm-source.conf` keeps the legacy per-variant config.
