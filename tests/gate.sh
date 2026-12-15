@@ -60,11 +60,21 @@ while IFS= read -r f; do
 done < <(git ls-files '*.ts')
 
 # --- python --------------------------------------------------------------
+# Shebang-based like the shell sweep, not extension-based: bin/ai-say,
+# bin/kokoro-serve, bin/llamacpp-audit, bin/llamacpp-sync and the los-status
+# plugin are Python without a .py suffix, and an extension-only sweep would
+# never see them. *.py files join by extension even without a shebang.
 # py_compile writes a .pyc next to the source by default; point it at one
-# throwaway file so the working tree stays clean (no __pycache__).
+# throwaway file so the working tree stays clear (no __pycache__).
 while IFS= read -r f; do
+  [ -L "$f" ] && continue
+  [ -f "$f" ] || continue
+  case "$f" in
+    *.py) ;;
+    *) head -c 80 "$f" | grep -qE '^#!.*python' || continue ;;
+  esac
   python3 -c 'import py_compile, sys; py_compile.compile(sys.argv[1], cfile="/tmp/gate-pyc-check", doraise=True)' "$f" 2>/dev/null || { echo "PY FAIL: $f"; fails=$((fails + 1)); }
-done < <(git ls-files '*.py')
+done < <(git ls-files)
 
 # --- test suites (opt-in) ------------------------------------------------
 if [ "${1:-}" = "--tests" ]; then
