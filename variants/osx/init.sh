@@ -9,6 +9,11 @@ if needs brew; then
   elif [[ -x /usr/local/bin/brew ]]; then
     eval "$(/usr/local/bin/brew shellenv)"
   else
-    eval "$(which brew shellenv)"
+    # Unusual install location (custom prefix): brew is on PATH, so ask brew
+    # itself. The old `which brew shellenv` passed two names to which and
+    # eval'd the binary's path, not its shellenv output.
+    if command -v brew >/dev/null 2>&1; then
+      eval "$(brew shellenv)"
+    fi
   fi
 fi
