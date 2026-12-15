@@ -126,12 +126,25 @@ if [ -n "${LOS_FETCH_SELECT:-}" ]; then
 elif [ -t 0 ] && [ -t 1 ] && command -v fzf >/dev/null 2>&1; then
   echo
   echo "Choose any missing models to download (tab marks several; esc downloads nothing)."
+  # The preview lists the files of the model under the cursor. The grouping
+  # lives in PLAN_KEY_AWK, so the preview program goes into a file and fzf
+  # runs `awk -f` on it: splicing the function into the preview string would
+  # mean quoting an awk program inside a shell command inside a shell string.
+  # The first version of this preview set `-v k={1}` but its program never
+  # used it, so every model's preview showed every missing file.
+  preview_awk="$(mktemp "${TMPDIR:-/tmp}/llamacpp-preview.XXXXXX")"
+  trap 'rm -f "$plan" "$select_file" "$preview_awk"' EXIT
+  {
+    printf '%s\n' "$PLAN_KEY_AWK"
+    printf '%s\n' 'key($3, $2) == k { n = split($2, p, "/"); printf "  %s\n", p[n] }'
+  } >"$preview_awk"
   # fzf --with-nth=1,2,3 displays model, size, vram_req (colored).
-  # Field 5 (path) is used in preview; field 4 (file count) is hidden.
+  # {1} (the model) is the preview's filter key, {5} (path) its first line;
+  # field 4 (file count) is hidden.
   picked="$( { echo '(skip)\tselect nothing\t\t'; plan_groups; } | fzf --multi --delimiter=$'\t' --with-nth=1,2,3 \
       --height=100% --reverse --prompt='models > ' \
       --header=$'model\tsize\tvram_req      (green=ok, yellow=tight, red=out-of-mem)' \
-      --preview='printf "%s\n\nfiles:\n" {5}; awk -F"\t" -v k={1} '\''{ n=split($2,p,"/"); printf "  %s\n", p[n] }'\'' '"$plan"' | sort -u' \
+      --preview='printf "%s\n\nfiles:\n" {5}; awk -F"\t" -v served="'"$served"'" -v home="'"$HOME"'" -v k="{1}" -f '"$preview_awk"' '"$plan"' | sort -u' \
       --preview-window='right:45%:wrap' --ansi \
       | cut -f1)" || picked=""
   picked="$(printf '%s\n' "$picked" | grep -vx '(skip)' || true)"
