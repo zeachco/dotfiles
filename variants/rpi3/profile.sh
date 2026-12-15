@@ -1,8 +1,9 @@
 #!/bin/sh
 # Minimal shell profile for the Raspberry Pi 3 variant. It REPLACES the shared
 # profile on the board (setup.sh skips shared there), so it carries only what
-# the board uses: the git aliases, the basic network helpers, dotfiles_update.
-# No mise, no AI-tool aliases, no desktop paths -- see variants/rpi3/setup.sh.
+# the board uses: the git aliases, the basic network helpers, dotfiles_update,
+# and the AI-tool aliases for the three harnesses the board stows (pi needs no
+# alias, its binary is `pi`). No mise, no desktop paths -- see variants/rpi3/setup.sh.
 
 export EDITOR="nvim"
 export SUDO_EDITOR="$EDITOR"
@@ -63,6 +64,24 @@ _set grh "git reset --hard"
 _set rho "git fetch origin && git reset --hard origin/\$(git branch --show-current)"
 _set gl "git log --oneline --graph"
 _set gpft "git push --follow-tags"
+
+# AI-tool aliases -- the board stows pi, opencode and herdr (variants/rpi3/setup.sh).
+_set oo "opencode"
+
+ai() {
+  opencode "$@"
+}
+
+# `herdr update` regenerates ~/.config/herdr/config.toml and drops the [keys] table
+# from configs/herdr/keys.toml, so re-apply it right after a successful update.
+herdr() {
+  command herdr "$@"
+  local rc=$?
+  if [ "$1" = update ] && [ "$rc" -eq 0 ]; then
+    "$DOT_DIR/bin/herdr-config" ensure-keys
+  fi
+  return "$rc"
+}
 
 # ---- basic network helpers ---------------------------------------------------
 
