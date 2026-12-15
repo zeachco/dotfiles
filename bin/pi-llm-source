@@ -399,27 +399,25 @@ apply_now() {
 }
 
 # ---- ask -------------------------------------------------------------------------
+# Sets REMOTE_URL. It must not run in $(...): the prompts go to stdout like the
+# first question does, and stderr text without a newline may not show on some terminals.
+# It asks again until the host answers like a llama.cpp router; an empty answer cancels.
 ask_remote_url() {
-  local host url body count answer
+  local host body count
+  REMOTE_URL=""
   while :; do
-    printf '  remote host:port (for example my-spark-machine.local:8080 or 10.0.0.62:7070; empty cancels): ' >&2
+    printf '  remote host:port (for example my-spark-machine.local:8080 or 10.0.0.62:7070; empty cancels): '
     IFS= read -r host || host=""
     host="$(printf '%s' "$host" | tr -d '[:space:]')"
     [ -n "$host" ] || return 1
-    url="$(normalize_url "$host")"
-    if body="$(fetch_models "$url")"; then
+    REMOTE_URL="$(normalize_url "$host")"
+    echo "  checking $REMOTE_URL/models ..."
+    if body="$(fetch_models "$REMOTE_URL")"; then
       count="$(printf '%s' "$body" | jq -r '.data | length' 2>/dev/null)"
-      echo -e "  ${PASS}found${NORM} $count models on $url" >&2
-      printf '%s\n' "$url"
+      echo -e "  ${PASS}found${NORM} $count models on $REMOTE_URL"
       return 0
     fi
-    echo -e "  ${WARN}no${NORM} llama.cpp answer from $url yet -- saving it anyway (setup does not need it up now)?" >&2
-    printf '  use it? [Y/n]: ' >&2
-    IFS= read -r answer || answer=""
-    case "$answer" in
-    n | N | no | NO) continue ;;
-    *) printf '%s\n' "$url"; return 0 ;;
-    esac
+    echo -e "  ${FAIL}no${NORM} llama.cpp answer from $REMOTE_URL. Check the host, the port and that the server runs, then try again."
   done
 }
 
@@ -437,12 +435,12 @@ ask_now() {
   IFS= read -r answer || answer=""
   case "$answer" in
   2 | r | R | remote | REMOTE)
-    url="$(ask_remote_url)" || { echo "  cancelled; nothing written"; return 0; }
+    ask_remote_url && url="$REMOTE_URL" || { echo "  cancelled; nothing written"; return 0; }
     write_state remote "$url" || { say_fail "could not write $LLM_SOURCE_FILE"; return 1; }
     say_info "saved remote $url"
     ;;
   3 | b | B | both | BOTH)
-    url="$(ask_remote_url)" || { echo "  cancelled; nothing written"; return 0; }
+    ask_remote_url && url="$REMOTE_URL" || { echo "  cancelled; nothing written"; return 0; }
     write_state both "$url" || { say_fail "could not write $LLM_SOURCE_FILE"; return 1; }
     say_info "saved both: local and $url"
     ;;
