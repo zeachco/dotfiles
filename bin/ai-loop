@@ -47,7 +47,7 @@ Every iteration:
   1. Checks the working tree. If files are uncommitted and the previous run
      timed out, it tries to commit them ("ai-loop: leftover changes from the
      timed-out run"). If changes remain after that, or the previous run did
-     not time out, the loop stops.
+     not time out, the loop stops with a warning that names the reason.
   2. Builds the prompt (issues + queued notes + directive + base prompt, or
      the refactor skill every REFACTOR_COMMITS commits) and starts a fresh
      pi session (pi --mode json) on the current branch, in its own process
@@ -270,6 +270,7 @@ class App:
         self.base_branch = "?"
         self.run_prompt = ""
         self.last_error = ""     # last error event of the current pi run
+        self.exit_notice = ""    # printed to stderr after the TUI ends
         self.current_action = ""  # spinner text: what the running pi is doing
         self.action_since = 0.0
         self.todos = []          # live todo list fed by pi's todo tool
@@ -611,6 +612,9 @@ class App:
     def step(self):
         if self.state == self.S_TREE:
             rc, status = git("status", "--porcelain")
+            if rc != 0:
+                self.log(f"loop {self.run + 1}: WARNING could not read git status; "
+                         "continuing without the tree check")
             if rc == 0 and status:
                 if self.timed_out:
                     self.log(f"loop {self.run + 1}: previous run timed out, "
@@ -625,9 +629,16 @@ class App:
                                    f"changes: {out2}")
                 rc, status = git("status", "--porcelain")
                 if rc == 0 and status:
-                    self.error(f"loop {self.run + 1}: uncommitted changes present, stopping")
+                    self.error(f"loop {self.run + 1}: WARNING early exit: the repo has "
+                               "uncommitted changes (staged, unstaged, or untracked), "
+                               "so ai-loop stops instead of starting a new run.")
                     for line in status.splitlines():
                         self.log("    " + line)
+                    self.error("Commit or stash the changes, then run ai-loop again.")
+                    self.exit_notice = (
+                        "ai-loop: WARNING early exit: the repo has uncommitted changes, "
+                        "so ai-loop stopped instead of starting a new run. Commit or "
+                        "stash them, then run ai-loop again.")
                     self.state = self.S_DONE
                     return
             self.state = self.S_BUILD
@@ -1009,13 +1020,21 @@ def main():
         PlainApp(None, repo, directive).run_loop()
         return
 
+    holder = {}
+
     def _curses_main(stdscr):
-        App(stdscr, repo, directive).run_loop()
+        app = App(stdscr, repo, directive)
+        holder["app"] = app
+        app.run_loop()
 
     try:
         curses.wrapper(_curses_main)
     except KeyboardInterrupt:
         pass
+    # curses is over: print the stop reason so it survives the screen.
+    app = holder.get("app")
+    if app is not None and app.exit_notice:
+        print(app.exit_notice, file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":
