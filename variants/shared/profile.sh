@@ -24,6 +24,9 @@ DOT_DIR="$HOME/dotfiles"
 # dotfiles_update too). Source it here even though the shared profile is the
 # only one that always has it: the guard is one copy for all three.
 [ -f "$DOT_DIR/variants/shared/_update_sync.sh" ] && . "$DOT_DIR/variants/shared/_update_sync.sh"
+# killport / iph / ipp / ipl / herdr live in variants/shared/_net.sh, shared
+# with the rpi3 profile: one definition, no drift between the two.
+[ -f "$DOT_DIR/variants/shared/_net.sh" ] && . "$DOT_DIR/variants/shared/_net.sh"
 
 # dotfiles_update: git pull + full setup. --setup (anywhere in the arguments)
 # re-runs the stacks wizard (bin/dotfiles-stack) before setup.sh, so newly
@@ -89,7 +92,7 @@ use() {
 
 # alias with command print
 _set() {
-  alias $1="use '$2' && $2"
+  alias "$1"="use '$2' && $2"
 }
 
 _set ll "ls -al"
@@ -195,25 +198,6 @@ deamons() {
   journalctl -u "$svc" -f
 }
 
-killport() {
-  # The guard is load-bearing: `lsof -i :` with no port lists every connection on
-  # the box, and the kill below would take out every listening process. The rpi3
-  # and termux copies of this function already guard; this one did not.
-  if [ -z "${1:-}" ]; then
-    echo "Usage: killport <port_number>"
-    return 1
-  fi
-  # No `xargs -r`: this profile also runs on macOS, whose xargs has no -r. The
-  # empty-input check below does the same job portably.
-  local pids
-  pids=$(lsof -i ":$1" 2>/dev/null | grep LISTEN | awk '{print $2}')
-  if [ -n "$pids" ]; then
-    echo "$pids" | xargs kill -9
-  else
-    echo "No process listening on port $1"
-  fi
-}
-
 killname() {
   for pid in $(ps -e | grep "$1" | awk '{print $1}'); do
     process_name=$(ps -p "$pid" -o comm=)
@@ -226,28 +210,6 @@ killname() {
       echo "Skipped process $pid ($process_name)"
     fi
   done
-}
-
-iph() {
-  echo "$(hostname).local"
-}
-
-ipp() {
-  if command -v dig &>/dev/null; then
-    dig +short myip.opendns.com @resolver1.opendns.com
-  else
-    curl -s https://api.ipify.org; echo
-  fi
-}
-
-ipl() {
-  if command -v ip &>/dev/null; then
-    ip -4 route get 1.1.1.1 2>/dev/null | grep -oP 'src \K[0-9.]+'
-  elif command -v ipconfig &>/dev/null; then
-    ipconfig getifaddr en0 2>/dev/null
-  else
-    ifconfig 2>/dev/null | grep broadcast | awk '{print $2}'
-  fi
 }
 
 node_admin() {
@@ -483,17 +445,6 @@ if command -v fzf >/dev/null 2>&1; then
     eval "$(fzf --bash 2>/dev/null)"
   fi
 fi
-
-# `herdr update` regenerates ~/.config/herdr/config.toml and drops the [keys] table
-# from configs/herdr/keys.toml, so re-apply it right after a successful update.
-herdr() {
-  command herdr "$@"
-  local rc=$?
-  if [ "$1" = update ] && [ "$rc" -eq 0 ]; then
-    "$DOT_DIR/bin/herdr-config" ensure-keys
-  fi
-  return "$rc"
-}
 
 ai() {
   opencode "$@"

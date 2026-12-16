@@ -14,6 +14,9 @@ DOT_DIR="$HOME/dotfiles"
 # their own dotfiles_update (variants/shared/_update_sync.sh): it warns about
 # local work before 'git reset --hard origin/main' destroys it.
 [ -f "$DOT_DIR/variants/shared/_update_sync.sh" ] && . "$DOT_DIR/variants/shared/_update_sync.sh"
+# killport / iph / ipp / ipl / herdr come from the shared partial, the same
+# copy the workstation profile uses: the board used to carry its own stale ones.
+[ -f "$DOT_DIR/variants/shared/_net.sh" ] && . "$DOT_DIR/variants/shared/_net.sh"
 
 # dotfiles_update: git pull + full setup. No stacks wizard here: the board
 # answers no optional stacks (no profile.toml is ever written), so --setup has
@@ -79,45 +82,4 @@ _set oo "opencode"
 
 ai() {
   opencode "$@"
-}
-
-# `herdr update` regenerates ~/.config/herdr/config.toml and drops the [keys] table
-# from configs/herdr/keys.toml, so re-apply it right after a successful update.
-herdr() {
-  command herdr "$@"
-  local rc=$?
-  if [ "$1" = update ] && [ "$rc" -eq 0 ]; then
-    "$DOT_DIR/bin/herdr-config" ensure-keys
-  fi
-  return "$rc"
-}
-
-# ---- basic network helpers ---------------------------------------------------
-
-iph() {
-  echo "$(hostname).local"
-}
-
-ipp() {
-  if command -v dig &>/dev/null; then
-    dig +short myip.opendns.com @resolver1.opendns.com
-  else
-    curl -s https://api.ipify.org; echo
-  fi
-}
-
-ipl() {
-  if command -v ip &>/dev/null; then
-    ip -4 route get 1.1.1.1 2>/dev/null | grep -oP 'src \K[0-9.]+'
-  else
-    hostname -I 2>/dev/null | awk '{print $1}' || echo "Unable to determine local IP"
-  fi
-}
-
-killport() {
-  if [ -z "$1" ]; then
-    echo "Usage: killport <port_number>"
-    return 1
-  fi
-  lsof -i ":$1" | grep LISTEN | awk '{print $2}' | xargs -r kill -9
 }

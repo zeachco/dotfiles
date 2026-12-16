@@ -36,7 +36,7 @@ if [ -d "$HOME/.local/share/fonts/$FONT" ]; then
 else
   print_needs "VictorMono Font"
   mkdir -p ~/.local/share/fonts/$FONT
-  cd ~/.local/share/fonts/$FONT
+  cd ~/.local/share/fonts/$FONT || exit 1
   curl -fLo "$FONT Nerd Font Complete.ttf" "https://github.com/ryanoasis/nerd-fonts/raw/HEAD/patched-fonts/$FONT/${FONT}NerdFont-Regular.ttf"
   fc-cache -f -v
 fi
