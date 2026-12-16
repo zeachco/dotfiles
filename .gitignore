@@ -41,6 +41,10 @@ configs/pi/.pi/agent/extensions/omarchy
 
 # Backups that Omarchy migrations write next to the config files they rewrite
 *.bak.[0-9]*
+# Unnumbered backups (e.g. Claude Code's settings.json.bak): never track them.
+# They carry the machine-state keys the clean filters strip from the live files
+# (see .gitattributes), so a stray copy would leak them into git.
+*.bak
 
 # Python bytecode next to the bin/ scripts (py_compile, tests)
 __pycache__/
