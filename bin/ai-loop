@@ -291,15 +291,18 @@ class App:
         except OSError:
             return None
 
-    def log(self, text):
-        self.chat.add("log", text)
+    def _file_log(self, text):
+        """The one timestamped write to the log file; both modes use it."""
         if self.log_file:
             self.log_file.write(f"[{datetime.now():%F %T}] {text}\n")
 
+    def log(self, text):
+        self.chat.add("log", text)
+        self._file_log(text)
+
     def error(self, text):
         self.chat.add("err", text)
-        if self.log_file:
-            self.log_file.write(f"[{datetime.now():%F %T}] {text}\n")
+        self._file_log(text)
 
     # ---- startup -------------------------------------------------------
     def setup(self):
@@ -914,50 +917,65 @@ class App:
                 pass
 
     # ---- main loop ---------------------------------------------------------
+    # One body for both modes: the hooks below are the only difference.
+    # PlainApp overrides prepare, tick and render as no-ops, plus TICK_SLEEP.
+    TICK_SLEEP = 0.05
+
     def install_signals(self):
         def on_signal(signum, frame):
             self.stop_requested = True
         signal.signal(signal.SIGINT, on_signal)
         signal.signal(signal.SIGTERM, on_signal)
 
+    def prepare(self):
+        """Once before the loop body: App starts the screen; plain mode does nothing."""
+        self.init_curses()
+        self.scr.nodelay(True)
+
+    def tick(self):
+        """Once per iteration before the output drain: App reads keys."""
+        key = self.scr.getch()
+        if key != -1:
+            try:
+                self.handle_key(key)
+            except curses.error:
+                pass  # a stray terminal error must not kill the loop
+
     def run_loop(self):
         self.install_signals()
         self.setup()
-        self.init_curses()
-        self.scr.nodelay(True)
+        self.prepare()
         while True:
-            key = self.scr.getch()
-            if key != -1:
-                try:
-                    self.handle_key(key)
-                except curses.error:
-                    pass  # a stray terminal error must not kill the loop
+            self.tick()
             self.drain_output()
             self.step()
             self.render()
-            if self.stop_requested:
+            # kill_pi is a no-op once the run is over, so the stop paths merge.
+            if self.stop_requested or self.state == self.S_DONE:
                 self.kill_pi()
                 self.log("ai-loop: stopped.")
                 return
-            if self.state == self.S_DONE:
-                self.log("ai-loop: stopped.")
-                return
-            time.sleep(0.05)
+            time.sleep(self.TICK_SLEEP)
 
 
 class PlainApp(App):
     """No-TTY fallback: log to stdout and the log file, no notes, no TUI."""
 
+    TICK_SLEEP = 0.2
+
+    def prepare(self):
+        pass
+
+    def tick(self):
+        pass
+
     def log(self, text):
-        line = f"[{datetime.now():%F %T}] {text}"
-        print(line, flush=True)
-        if self.log_file:
-            self.log_file.write(line + "\n")
+        print(f"[{datetime.now():%F %T}] {text}", flush=True)
+        self._file_log(text)
 
     def error(self, text):
         print(f"ai-loop: {text}", file=sys.stderr, flush=True)
-        if self.log_file:
-            self.log_file.write(f"[{datetime.now():%F %T}] {text}\n")
+        self._file_log(text)
 
     def drain_output(self):
         while True:
@@ -974,26 +992,14 @@ class PlainApp(App):
     def render(self):
         pass
 
-    def run_loop(self):
-        self.install_signals()
-        self.setup()
-        while True:
-            self.drain_output()
-            self.step()
-            if self.stop_requested:
-                self.kill_pi()
-                self.log("ai-loop: stopped.")
-                return
-            if self.state == self.S_DONE:
-                self.log("ai-loop: stopped.")
-                return
-            time.sleep(0.2)
-
 
 def main():
     repo = os.getcwd()
     directive = ""
     for arg in sys.argv[1:]:
+        if arg in ("-h", "--help"):
+            print(__doc__.strip())
+            return
         if os.path.isdir(arg):
             repo = arg
         else:

@@ -398,5 +398,52 @@ class TrustedIssuesTest(LoopTest):
         self.assertEqual(self.loop.fetch_trusted_issues(), "")
 
 
+class MainAndLoopBodyTest(LoopTest):
+    def test_help_flag_prints_usage_without_running(self):
+        import io
+        from contextlib import redirect_stdout
+
+        # If the loop body were ever reached, constructing either app must fail
+        # the test instead of hanging or spawning pi.
+        def boom(*args, **kwargs):
+            raise AssertionError("the loop started despite --help")
+
+        old_app, old_plain = self.loop.App, self.loop.PlainApp
+        self.loop.App = self.loop.PlainApp = boom
+        self.addCleanup(setattr, self.loop, "App", old_app)
+        self.addCleanup(setattr, self.loop, "PlainApp", old_plain)
+
+        buf = io.StringIO()
+        old_argv = sys.argv
+        sys.argv = ["ai-loop", "--help"]
+        try:
+            with redirect_stdout(buf):
+                self.loop.main()
+        finally:
+            sys.argv = old_argv
+        out = buf.getvalue()
+        self.assertIn("Usage: ai-loop", out)
+        self.assertIn("AI_LOOP_TIMEOUT", out)
+
+    def test_file_log_writes_the_timestamped_line(self):
+        import io
+        app = self.make_app()
+        app.log_file = io.StringIO()
+        app._file_log("hello")
+        self.assertRegex(app.log_file.getvalue(),
+                         r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] hello\n$")
+
+    def test_plain_mode_shares_the_one_loop_body(self):
+        # PlainApp must not carry its own copy of run_loop; it only flips the
+        # hooks. This guards against the two loop bodies drifting apart again.
+        self.assertIs(self.loop.PlainApp.run_loop, self.loop.App.run_loop)
+        app = self.loop.PlainApp(None, self.repo, "")
+        self.apps.append(app)
+        self.assertEqual(app.TICK_SLEEP, 0.2)
+        app.prepare()  # no-op, must not touch a screen
+        app.tick()     # no-op
+        app.render()   # no-op
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
