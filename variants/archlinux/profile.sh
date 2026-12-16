@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 
 # Source utils.sh for shared functions
 source "$HOME/dotfiles/utils.sh"

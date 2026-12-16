@@ -295,7 +295,7 @@ run_wizard() {
 
 # ---- status / list ---------------------------------------------------------------
 show_status() {
-  local id list
+  local id
   if [[ ! -f "$PROFILE_TOML" ]]; then
     echo "no profile.toml -- the wizard has not run yet (dotfiles_setup, or: bash $DOT_DIR/bin/dotfiles-stack setup)"
     echo "behavior: install what the box supports (the pre-wizard default)"
@@ -337,7 +337,7 @@ set_stack() {
   while IFS=$'\t' read -r id _; do
     [[ -n "$id" ]] || continue
     [[ " $on " == *" $id "* ]] && continue
-    [[ " $@ " == *" $id "* ]] && [[ "$want_on" == off ]] && continue
+    [[ " $* " == *" $id "* ]] && [[ "$want_on" == off ]] && continue
     stack_enabled "$id" && cur_on="$cur_on $id"
   done < <(stack_rows)
   write_profile "$cur_on$on"

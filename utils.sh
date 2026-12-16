@@ -423,7 +423,8 @@ function stow_link() {
   ensure_current_theme "$pkg"
 
   echo -e "${INFO}stowing ${NORM}$pkg..."
-  cd "$DOT_DIR/configs"
+  # If this fails, stow would run against whatever directory we happen to be in.
+  cd "$DOT_DIR/configs" || return 1
   # Remove any regular files that would conflict with stow symlinks
   stow --target="$HOME" --simulate --restow "$pkg" 2>&1 |
     sed -n \
@@ -431,12 +432,14 @@ function stow_link() {
       -e 's/.*existing target is not owned by stow: \(.*\)/\1/p' \
       -e 's/.*existing target is stowed to a different package: \([^ ]*\) =>.*/\1/p' |
     while read -r target; do
-      if [[ -n "$target" ]]; then
-        if [[ -L "$HOME/$target" || -f "$HOME/$target" ]]; then
-          rm -f "$HOME/$target"
-        elif [[ -d "$HOME/$target" ]]; then
-          rm -rf "$HOME/$target"
-        fi
+      [[ -n "$target" ]] || continue
+      # target comes from stow's own output, but the guard is cheap: a path
+      # that is absolute or contains a .. segment must never be deleted.
+      [[ "$target" == /* || "$target" == *..* ]] && continue
+      if [[ -L "$HOME/$target" || -f "$HOME/$target" ]]; then
+        rm -f "$HOME/$target"
+      elif [[ -d "$HOME/$target" ]]; then
+        rm -rf "$HOME/$target"
       fi
     done
   # Use regular stow since we've already removed conflicts

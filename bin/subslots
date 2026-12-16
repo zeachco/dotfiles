@@ -23,8 +23,8 @@
 
 set -uo pipefail
 
-RED=$'\033[31m'; GREEN=$'\033[32m'; YELLOW=$'\033[33m'; DIM=$'\033[2m'; BOLD=$'\033[1m'; OFF=$'\033[0m'
-[[ -t 1 ]] || { RED=; GREEN=; YELLOW=; DIM=; BOLD=; OFF=; }
+RED=$'\033[31m'; GREEN=$'\033[32m'; OFF=$'\033[0m'
+[[ -t 1 ]] || { RED=; GREEN=; OFF=; }
 
 BASE="${AUTOROUTER_URL:-http://127.0.0.1:7080}"
 MODE="text"

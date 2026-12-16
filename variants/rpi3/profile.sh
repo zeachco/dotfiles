@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Minimal shell profile for the Raspberry Pi 3 variant. It REPLACES the shared
 # profile on the board (setup.sh skips shared there), so it carries only what
 # the board uses: the git aliases, the basic network helpers, dotfiles_update,

@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 
 export EDITOR="nvim"
 export SUDO_EDITOR="$EDITOR"
@@ -109,7 +109,7 @@ killname() {
     for pid in $(ps -e | grep "$1" | awk '{print $1}'); do
         process_name=$(ps -p "$pid" -o comm= 2>/dev/null || echo "unknown")
         echo "Are you sure you want to kill process $pid ($process_name)? [y/N]"
-        read response
+        read -r response
         if echo "$response" | grep -q '^[yY]\([eE][sS]\)\?$'; then
             kill -9 "$pid"
             echo "Killed process $pid ($process_name)"
@@ -141,7 +141,7 @@ ipl () {
 # Termux-specific functions
 termux-backup() {
     echo "Creating backup of Termux configuration..."
-    tar -czf ~/termux-backup-$(date +%Y%m%d).tar.gz ~/.termux ~/dotfiles ~/.config
+    tar -czf ~/termux-backup-"$(date +%Y%m%d)".tar.gz ~/.termux ~/dotfiles ~/.config
     echo "Backup created: ~/termux-backup-$(date +%Y%m%d).tar.gz"
 }
 

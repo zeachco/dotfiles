@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 
 # ==============================================================================
 # AI UTILITIES (local llama.cpp models)

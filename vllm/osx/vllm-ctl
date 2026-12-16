@@ -134,9 +134,8 @@ cmd_serve() {
   #    `vllm serve` exit 1 after ~12 s, and launchd restarted it 33 times in 7
   #    minutes. A non-zero exit before /health ever answered is reported as exit 0:
   #    launchd leaves the job stopped and the error stays at the end of the log.
-  local child=0 rc=0 was_healthy=0 stopping=0
+  local child=0 rc=0 was_healthy=0
   stop_tree() {
-    stopping=1
     [[ "$child" -gt 0 ]] && kill -TERM "$child" 2>/dev/null
     local i=0
     while [[ "$i" -lt 15 ]] && kill -0 "$child" 2>/dev/null; do

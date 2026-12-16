@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 
 # When xcode needs to be reinstalled or is corrupted
 xcode_reinstall() {
@@ -12,7 +12,7 @@ dark() {
 }
 
 # In conjunction with the shared install that uses brew on osx
-source $(brew --prefix)/opt/zsh-vi-mode/share/zsh-vi-mode/zsh-vi-mode.plugin.zsh
+source "$(brew --prefix)/opt/zsh-vi-mode/share/zsh-vi-mode/zsh-vi-mode.plugin.zsh"
 
 docker() {
   # Use local variable to avoid scope issues in subshells

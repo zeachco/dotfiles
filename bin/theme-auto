@@ -33,7 +33,8 @@ install_agent() {
   local template="$DOTFILES_PATH/variants/osx/$LABEL.plist"
   local agent_dir="$HOME/Library/LaunchAgents"
   local installed="$agent_dir/$LABEL.plist"
-  local domain="gui/$(id -u)"
+  local domain
+  domain="gui/$(id -u)"
   local rendered
   rendered="$(mktemp)"
 
