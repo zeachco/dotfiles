@@ -136,6 +136,8 @@ if [ "${1:-}" = "--tests" ]; then
   python3 -B tests/devbox/test_devbox.py || fails=$((fails + 1))
   echo "== tests/stow-link (stow_link conflict cleanup: full paths with spaces, fake stow) =="
   python3 -B tests/stow-link/test_stow_link.py || fails=$((fails + 1))
+  echo "== tests/tray (tray plugin pure logic: which tray icons the bar hides; node) =="
+  node --test tests/tray/ || fails=$((fails + 1))
 fi
 
 if [ "$fails" -gt 0 ]; then
