@@ -6,8 +6,8 @@
 # (TTS), listen (STT), llamacpp (the local router), bigscreen (Plasma for a TV),
 # tiles (macOS window tiling),
 # vllm (macOS), phone (adb webcam / second screen). The variant setup scripts
-# install only what profile.toml turns on (utils.sh: stack_enabled, the `needs`
-# twin); a missing file or key means "install what the box supports" (the
+# install only what profile.toml turns on (utils.sh: stack_enabled);
+# a missing file or key means "install what the box supports" (the
 # pre-wizard behavior).
 #
 # Usage:
@@ -15,7 +15,7 @@
 #                                 stacks; --preview shows what each is and what
 #                                 it installs. Writes profile.toml. Runs when
 #                                 the file is missing (setup.sh does that) and
-#                                 re-opens it on purpose (dotfiles_setup,
+#                                 re-runs on purpose (--setup: ./setup.sh --setup,
 #                                 dotfiles_update --setup). Esc = keep the
 #                                 current file (fresh box: keep the defaults,
 #                                 the ask comes back next time); enter on an
@@ -297,7 +297,7 @@ run_wizard() {
 show_status() {
   local id
   if [[ ! -f "$PROFILE_TOML" ]]; then
-    echo "no profile.toml -- the wizard has not run yet (dotfiles_setup, or: bash $DOT_DIR/bin/dotfiles-stack setup)"
+    echo "no profile.toml -- the wizard has not run yet (run: bash $DOT_DIR/bin/dotfiles-stack setup)"
     echo "behavior: install what the box supports (the pre-wizard default)"
     return 0
   fi

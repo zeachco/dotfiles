@@ -625,12 +625,6 @@ function models_box {
   )
 }
 
-# The models job runs on hardware that supports local model serving. Its model
-# choice is made per-run and is not stored in profile.toml.
-function herdr_models_job_wanted {
-  models_box
-}
-
 # Print the recorded workspace id (kind=ws) or pane id (kind=pane) of a job.
 function herdr_job_id {
   cat "$1/$2.$3"
@@ -683,10 +677,11 @@ function herdr_fan_out {
   done
 
   # Offer all missing recipe models after the other jobs start, so the picker never
-  # delays them. The model workspace fetches exactly the rows selected in the main pane.
+  # delays them. The model choice is made per-run and is not stored in profile.toml;
+  # the model workspace fetches exactly the rows selected in the main pane.
   # Exit codes: 0 selected (or nothing missing), 10 declined or
   # unanswered, anything else = the plan pass failed (see the script's header).
-  if [[ "$models_ask" == 1 ]] && [[ "${DOTFILES_SKIP_MODELS:-}" != 1 ]] && herdr_models_job_wanted; then
+  if [[ "$models_ask" == 1 ]] && [[ "${DOTFILES_SKIP_MODELS:-}" != 1 ]] && models_box; then
     echo -e "${INFO}models ${NORM}checking ~/models..."
     bash "$DOT_DIR/bin/llamacpp-fetch-missing" --ask --select-out "$rc_dir/models.select"
     ask_rc=$?
