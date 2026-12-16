@@ -50,3 +50,9 @@ message, and PR text in plain English:
 
 This is not strict ASD-STE100. Use the `asd-ste100` skill only when the user asks for STE.
 Do not change code, commands, identifiers, or quoted text.
+
+# Git commit author
+
+Before creating any authorized new Git commit, load the global `model-commit-author`
+skill. It sets the commit author name to the model, variant, and cost or time used. Applies to Pi only; other agents follow their own
+guides unless the user expressly asks for this elsewhere.
