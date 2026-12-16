@@ -415,12 +415,14 @@ function stow_link() {
   echo -e "${INFO}stowing ${NORM}$pkg..."
   # If this fails, stow would run against whatever directory we happen to be in.
   cd "$DOT_DIR/configs" || return 1
-  # Remove any regular files that would conflict with stow symlinks
+  # Remove any regular files that would conflict with stow symlinks. The three
+  # patterns mirror stow's three conflict messages (Stow.pm); each capture is
+  # anchored on the message's fixed tail so a target path may contain spaces.
   stow --target="$HOME" --simulate --restow "$pkg" 2>&1 |
     sed -n \
-      -e 's/.*cannot stow.*target \([^ ]*\) since.*/\1/p' \
+      -e 's/.*cannot stow .* over existing target \(.*\) since neither.*/\1/p' \
       -e 's/.*existing target is not owned by stow: \(.*\)/\1/p' \
-      -e 's/.*existing target is stowed to a different package: \([^ ]*\) =>.*/\1/p' |
+      -e 's/.*existing target is stowed to a different package: \(.*\) => .*/\1/p' |
     while read -r target; do
       [[ -n "$target" ]] || continue
       # target comes from stow's own output, but the guard is cheap: a path

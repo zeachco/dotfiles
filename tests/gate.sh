@@ -134,6 +134,8 @@ if [ "${1:-}" = "--tests" ]; then
   python3 -B tests/variant-detect/test_variant_detect.py || fails=$((fails + 1))
   echo "== tests/devbox (devbox auto-entry: branches, DEVBOX_SETUP default, single copy) =="
   python3 -B tests/devbox/test_devbox.py || fails=$((fails + 1))
+  echo "== tests/stow-link (stow_link conflict cleanup: full paths with spaces, fake stow) =="
+  python3 -B tests/stow-link/test_stow_link.py || fails=$((fails + 1))
 fi
 
 if [ "$fails" -gt 0 ]; then
