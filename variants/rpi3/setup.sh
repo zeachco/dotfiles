@@ -52,16 +52,12 @@ install_git_config
 # The pi binary itself is NOT installed here (no variant installs it): the board
 # needs Node.js 22.19+, which is out of band. Install it, then re-run setup to
 # link the packages settings.json declares.
-if [[ ! -f "$DOT_DIR/configs/pi/.pi/agent/models.json" ]]; then
-  cp "$DOT_DIR/configs/pi/.pi/agent/models.seed.json" \
-     "$DOT_DIR/configs/pi/.pi/agent/models.json"
-  echo -e "${INFO}seeded ${NORM}pi models.json"
-fi
-if [[ ! -f "$DOT_DIR/configs/pi/.pi/agent/models-store.json" ]]; then
-  cp "$DOT_DIR/configs/pi/.pi/agent/models-store.seed.json" \
-     "$DOT_DIR/configs/pi/.pi/agent/models-store.json"
-  echo -e "${INFO}seeded ${NORM}pi models-store.json"
-fi
+seed_file "$DOT_DIR/configs/pi/.pi/agent/models.seed.json" \
+  "$DOT_DIR/configs/pi/.pi/agent/models.json" \
+  "pi models.json (run 'llamacpp-sync' to fill it in)"
+seed_file "$DOT_DIR/configs/pi/.pi/agent/models-store.seed.json" \
+  "$DOT_DIR/configs/pi/.pi/agent/models-store.json" \
+  "pi models-store.json"
 unfold_dir "$HOME/.pi/agent/skills"
 stow_link pi
 # defaultProvider/defaultModel are machine state, stripped in git (same filter
@@ -97,22 +93,17 @@ stow_link nvim
 # opencode: same seed-then-stow shape as pi. The seed's llamacpp provider already
 # points at the LLM box (oli-llms.local:7070), and the llm-source apply step in
 # setup.sh re-points both pi's and opencode's providers when the user picks remote.
-if [[ ! -f "$DOT_DIR/configs/opencode/.config/opencode/opencode.json" ]]; then
-  cp "$DOT_DIR/configs/opencode/.config/opencode/opencode.seed.json" \
-     "$DOT_DIR/configs/opencode/.config/opencode/opencode.json"
-  echo -e "${INFO}seeded ${NORM}opencode.json"
-fi
+seed_file "$DOT_DIR/configs/opencode/.config/opencode/opencode.seed.json" \
+  "$DOT_DIR/configs/opencode/.config/opencode/opencode.json" \
+  "opencode.json (run 'llamacpp-sync' to fill in the models)"
 stow_link opencode
 
 # herdr: the live config.toml is machine state (the server rewrites it, `herdr
 # update` regenerates it), git-ignored and seeded from the tracked seed only
 # when absent -- same as the shared setup.
-if [[ ! -f "$DOT_DIR/configs/herdr/.config/herdr/config.toml" ]]; then
-  mkdir -p "$DOT_DIR/configs/herdr/.config/herdr"
-  cp "$DOT_DIR/configs/herdr/config.seed.toml" \
-     "$DOT_DIR/configs/herdr/.config/herdr/config.toml"
-  echo -e "${INFO}seeded ${NORM}herdr config.toml"
-fi
+seed_file "$DOT_DIR/configs/herdr/config.seed.toml" \
+  "$DOT_DIR/configs/herdr/.config/herdr/config.toml" \
+  "herdr config.toml"
 # Older setups registered a clean filter for that file; drop it.
 git -C "$DOT_DIR" config --remove-section filter.herdr-config 2>/dev/null || true
 git -C "$DOT_DIR" config --remove-section filter.herdr-theme 2>/dev/null || true

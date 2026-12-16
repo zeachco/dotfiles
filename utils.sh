@@ -406,6 +406,23 @@ function unfold_dir() {
   mkdir -p "$dir"
 }
 
+# Copy a tracked seed template onto a git-ignored machine-local path, only
+# when the target is absent: an existing target is this machine's state and is
+# never overwritten. The seeded files live inside the repo and the owning
+# harness rewrites them at runtime (pi's model files, opencode's provider
+# config, herdr's live config), so the seed has to exist BEFORE stow links the
+# package that owns it -- a missing file leaves stow nothing to link, and some
+# harnesses cannot repair that later (pi's sync fills models in but never
+# creates a provider). $3 is the message to print; it defaults to the target's
+# basename.
+function seed_file() {
+  local src=$1 dst=$2 msg=${3:-}
+  [[ -f "$dst" ]] && return 0
+  mkdir -p "$(dirname "$dst")"
+  cp "$src" "$dst"
+  echo -e "${INFO}seeded ${NORM}${msg:-$(basename "$dst")}"
+}
+
 function stow_link() {
   local pkg=$1
 

@@ -132,24 +132,18 @@ stow_link tmux
 # packages declared in its settings.json (configs/pi/.pi/agent/settings.json) are
 # downloaded, since pi does not fetch user-level packages from that list on its own.
 #
-# models.json is git-ignored machine state: each box serves different models, and
-# `llamacpp-sync` drops whatever the local router does not serve. Seed it from the tracked
-# template BEFORE stow, or there is no file for stow to link and pi comes up with no
-# llamacpp providers at all -- which sync cannot repair, since it fills in models but
-# never creates a provider. Only when absent: an existing one is this machine's state.
-if [[ ! -f "$DOT_DIR/configs/pi/.pi/agent/models.json" ]]; then
-  cp "$DOT_DIR/configs/pi/.pi/agent/models.seed.json" \
-     "$DOT_DIR/configs/pi/.pi/agent/models.json"
-  echo -e "${INFO}seeded ${NORM}pi models.json (run 'llamacpp-sync' to fill it in)"
-fi
-
-# models-store.json is also machine-local pi cache. Keep a tracked seed so a fresh
-# clone has the model catalog available before pi rebuilds or updates its cache.
-if [[ ! -f "$DOT_DIR/configs/pi/.pi/agent/models-store.json" ]]; then
-  cp "$DOT_DIR/configs/pi/.pi/agent/models-store.seed.json" \
-     "$DOT_DIR/configs/pi/.pi/agent/models-store.json"
-  echo -e "${INFO}seeded ${NORM}pi models-store.json"
-fi
+# models.json and models-store.json are git-ignored machine state: each box serves
+# different models, and `llamacpp-sync` drops whatever the router does not serve.
+# Seed them from the tracked templates BEFORE stow (see seed_file in utils.sh), or
+# pi comes up with no llamacpp providers at all -- which sync cannot repair, since
+# it fills in models but never creates a provider. The store seed keeps the model
+# catalog available before pi rebuilds its cache.
+seed_file "$DOT_DIR/configs/pi/.pi/agent/models.seed.json" \
+  "$DOT_DIR/configs/pi/.pi/agent/models.json" \
+  "pi models.json (run 'llamacpp-sync' to fill it in)"
+seed_file "$DOT_DIR/configs/pi/.pi/agent/models-store.seed.json" \
+  "$DOT_DIR/configs/pi/.pi/agent/models-store.json" \
+  "pi models-store.json"
 unfold_dir "$HOME/.pi/agent/skills"
 stow_link pi
 "$DOT_DIR/configs/pi/setup.sh"
@@ -171,24 +165,19 @@ stow_link codex
 # only when absent, then patch the keymap and theme in place: the keymap has
 # one source for every platform, configs/herdr/keys.toml, and ensure-keys
 # copies its [keys] table into the live config.
-if [[ ! -f "$DOT_DIR/configs/herdr/.config/herdr/config.toml" ]]; then
-  mkdir -p "$DOT_DIR/configs/herdr/.config/herdr"
-  cp "$DOT_DIR/configs/herdr/config.seed.toml" \
-     "$DOT_DIR/configs/herdr/.config/herdr/config.toml"
-  echo -e "${INFO}seeded ${NORM}herdr config.toml"
-fi
+seed_file "$DOT_DIR/configs/herdr/config.seed.toml" \
+  "$DOT_DIR/configs/herdr/.config/herdr/config.toml" \
+  "herdr config.toml"
 # Older setups registered a clean filter for that file; drop it.
 git -C "$DOT_DIR" config --remove-section filter.herdr-config 2>/dev/null || true
 git -C "$DOT_DIR" config --remove-section filter.herdr-theme 2>/dev/null || true
 
 # opencode.json is git-ignored for the same reason: llamacpp-sync rewrites its llamacpp*
-# and openrouter model lists. Seed the hand-maintained parts with empty model lists, only
-# when absent; the sync fills the models in afterwards.
-if [[ ! -f "$DOT_DIR/configs/opencode/.config/opencode/opencode.json" ]]; then
-  cp "$DOT_DIR/configs/opencode/.config/opencode/opencode.seed.json" \
-     "$DOT_DIR/configs/opencode/.config/opencode/opencode.json"
-  echo -e "${INFO}seeded ${NORM}opencode.json (run 'llamacpp-sync' to fill in the models)"
-fi
+# and openrouter model lists. Seed the hand-maintained parts with empty model lists;
+# the sync fills the models in afterwards.
+seed_file "$DOT_DIR/configs/opencode/.config/opencode/opencode.seed.json" \
+  "$DOT_DIR/configs/opencode/.config/opencode/opencode.json" \
+  "opencode.json (run 'llamacpp-sync' to fill in the models)"
 
 # Claude Code reads a single settings.json too, and three of its keys are machine
 # state: "theme" (bin/theme-switch flips it with the terminal theme), "hooks"

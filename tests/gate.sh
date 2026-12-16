@@ -138,6 +138,8 @@ if [ "${1:-}" = "--tests" ]; then
   python3 -B tests/stow-link/test_stow_link.py || fails=$((fails + 1))
   echo "== tests/tray (tray plugin pure logic: which tray icons the bar hides; node) =="
   node --test tests/tray/ || fails=$((fails + 1))
+  echo "== tests/seed-file (seed_file helper: copy, never overwrite, one definition) =="
+  python3 -B tests/seed-file/test_seed_file.py || fails=$((fails + 1))
 fi
 
 if [ "$fails" -gt 0 ]; then
