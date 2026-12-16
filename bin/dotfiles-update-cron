@@ -1,44 +1,43 @@
 #!/usr/bin/env bash
 # Non-interactive dotfiles update for the work-agent cron task (05:00 daily).
 #
-# Mirrors the `dotfiles_update` shell function in variants/shared/profile.sh
-# without its interactive prompt:
-#   - uncommitted changes to tracked files -> skip (reset --hard would destroy them)
-#   - unpushed local commits               -> skip (same reason)
-#   - nothing new on origin/main           -> skip (nothing to apply)
-#   - otherwise: git reset --hard origin/main, then re-run setup.sh
+# The guard half (dirty/unpushed check + reset --hard) is the same one the
+# interactive dotfiles_update uses (variants/shared/_update_sync.sh), run with
+# DOTFILES_UPDATE_NONINTERACTIVE=1: local work skips the update instead of
+# asking to discard it. This script used to carry its own copy of the guard;
+# the two had already diverged (it never checked the reset's exit code).
 #
-# Untracked files never gate the update (reset --hard leaves them alone), same
-# as the interactive function. This runs inside a herdr pane (work-agent
-# `command` runner) so a sudo prompt from setup.sh can be answered by hand.
+# Cron-only policy on top: nothing new on origin/main -> skip, there is no
+# point re-applying setup every night.
+#
+# This runs inside a herdr pane (work-agent `command` runner) so a sudo prompt
+# from setup.sh can be answered by hand.
+#
+# Exit codes: 0 = updated, or skipped for a reason that needs no alert;
+# 1 = fetch or reset failed.
 
 set -u
-cd ~/dotfiles || { echo "dotfiles-update: cannot cd ~/dotfiles"; exit 1; }
 
-if ! git fetch origin main --quiet; then
-  echo "dotfiles-update: git fetch failed, aborting"
-  exit 1
-fi
+DOT_DIR="$HOME/dotfiles"
+. "$DOT_DIR/variants/shared/_update_sync.sh"
 
-DIRTY=$(git diff --name-only HEAD)
-UNPUSHED=$(git log --oneline origin/main..HEAD 2>/dev/null)
+cd "$DOT_DIR" || { echo "dotfiles-update: cannot cd $DOT_DIR"; exit 1; }
+
+git fetch origin main --quiet || { echo "dotfiles-update: git fetch failed, aborting"; exit 1; }
 BEHIND=$(git rev-list --count HEAD..origin/main)
-
-if [ -n "$DIRTY" ]; then
-  echo "dotfiles-update: SKIP, uncommitted changes in:"
-  printf '%s\n' "$DIRTY"
-  exit 0
-fi
-if [ -n "$UNPUSHED" ]; then
-  echo "dotfiles-update: SKIP, unpushed local commits:"
-  printf '%s\n' "$UNPUSHED"
-  exit 0
-fi
 if [ "$BEHIND" = "0" ]; then
   echo "dotfiles-update: already up to date with origin/main, nothing to apply"
   exit 0
 fi
 
 echo "dotfiles-update: $BEHIND new commit(s) on origin/main, resetting and re-applying"
-git reset --hard origin/main
-bash ~/dotfiles/setup.sh
+DOTFILES_UPDATE_NONINTERACTIVE=1
+dotfiles_update_sync
+rc=$?
+case "$rc" in
+  0) ;;
+  2) echo "dotfiles-update: SKIP, local work would be destroyed, tree left untouched"; exit 0 ;;
+  *) echo "dotfiles-update: sync failed"; exit 1 ;;
+esac
+
+bash "$DOT_DIR/setup.sh"
