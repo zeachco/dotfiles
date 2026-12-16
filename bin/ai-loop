@@ -213,11 +213,16 @@ class Chat:
 
     def add(self, kind, text):
         ts = time.strftime("%H:%M:%S")
-        for line in (text.splitlines() or [""]):
+        lines = text.splitlines() or [""]
+        for line in lines:
             self.entries.append((kind, ts, line))
         if len(self.entries) > self.MAX_ENTRIES:
             del self.entries[: len(self.entries) - self.MAX_ENTRIES]
-        self.scroll = 0
+        if self.scroll:
+            # The user is reading history (scroll counts lines from the
+            # bottom, 0 = follow). Shift by the new lines so the view stays
+            # on the same content instead of drifting or snapping back.
+            self.scroll += len(lines)
 
     def wrapped_lines(self, width):
         out = []
@@ -298,6 +303,8 @@ class App:
 
     # ---- startup -------------------------------------------------------
     def setup(self):
+        if which("pi") is None:
+            raise SystemExit("ai-loop: pi not found on PATH")
         rc, _ = git("rev-parse", "--is-inside-work-tree")
         if rc != 0:
             raise SystemExit(f"ai-loop: {REPO} is not a git repository")

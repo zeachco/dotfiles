@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""Test suite for bin/ai-loop: the pure helpers, the chat log, the queued-note
+flow (inline injection, specs/todo plan files, the inline fallback), the prompt
+assembly, the pi JSON event handling, and the startup gates. Everything runs
+against temp git trees and a fake `gh` on PATH -- no pi session, no network,
+no TTY needed.
+
+The chat-log tests pin the scroll contract the TUI hint line promises:
+PageUp/PageDown must survive incoming pi output. Before the fix these tests
+pinned, every log line snapped the view back to the bottom, so the log could
+not be read while pi was streaming.
+
+Run:  python3 -B tests/ai-loop/test_ai_loop.py
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+AI_LOOP = os.path.join(REPO, "bin", "ai-loop")
+
+
+def load_ai_loop():
+    """Import bin/ai-loop (no .py suffix) as a fresh module.
+
+    A fresh module per test keeps the REPO global and the env-derived knobs
+    (TIMEOUT, PAUSE, ...) clean.
+    """
+    loader = importlib.machinery.SourceFileLoader("ai_loop", AI_LOOP)
+    spec = importlib.util.spec_from_loader("ai_loop", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+class LoopTest(unittest.TestCase):
+    """Base: a fresh ai-loop module, a temp state dir, and a temp git repo."""
+
+    def setUp(self):
+        self.loop = load_ai_loop()
+        self.apps = []
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        # The log file must land in the temp tree, never in the real
+        # ~/.local/state/ai-loop.
+        state = os.path.join(self.tmp.name, "state")
+        old_xdg = os.environ.get("XDG_STATE_HOME")
+        os.environ["XDG_STATE_HOME"] = state
+        self.addCleanup(self._restore_env, "XDG_STATE_HOME", old_xdg)
+        self.repo = os.path.join(self.tmp.name, "repo")
+        os.makedirs(self.repo)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "loop@test")
+        self.git("config", "user.name", "loop test")
+        self.write("file.txt", "hello\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "initial commit")
+        # Module-level git() calls (fetch_trusted_issues) use the REPO global;
+        # App.__init__ re-points it, but tests that skip App need it too.
+        self.loop.REPO = self.repo
+
+    @staticmethod
+    def _restore_env(name, value):
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+
+    def git(self, *args):
+        proc = subprocess.run(["git", *args], cwd=self.repo,
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout.strip()
+
+    def write(self, relpath, text):
+        path = os.path.join(self.repo, relpath)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def make_app(self, directive=""):
+        """An App with no screen: enough for every logic path but rendering."""
+        app = self.loop.App(None, self.repo, directive)
+        self.apps.append(app)
+        return app
+
+    def tearDown(self):
+        # The real loop keeps its log file open for the process lifetime;
+        # close the handles here so the test output stays clean.
+        for app in self.apps:
+            if app.log_file:
+                app.log_file.close()
+
+    def stub_start_pi(self, app, sink):
+        """Record prompts instead of spawning pi; end the loop after one run."""
+        def fake_start(prompt, label):
+            sink.append((label, prompt))
+            app.state = app.S_DONE
+        app.start_pi = fake_start
+
+
+class PureHelperTest(LoopTest):
+    def test_message_text(self):
+        self.assertEqual(self.loop.message_text("hi"), "hi")
+        self.assertEqual(
+            self.loop.message_text([
+                {"type": "text", "text": "a"},
+                {"type": "thinking", "text": "hidden"},
+                "not-a-dict",
+                {"type": "text"},
+            ]), "a")
+        self.assertEqual(self.loop.message_text(None), "")
+        self.assertEqual(self.loop.message_text(42), "")
+
+    def test_action_summary(self):
+        s = self.loop.action_summary
+        self.assertEqual(s("bash", {"command": "ls -la"}), "bash: ls -la")
+        self.assertEqual(len(s("bash", {"command": "x" * 200})), len("bash: ") + 60)
+        self.assertEqual(s("read", {"path": "a/b.txt"}), "read a/b.txt")
+        self.assertEqual(s("todo", {"action": "create",
+                                    "tasks": [{}, {}]}), "todo: create 2 task(s)")
+        self.assertEqual(s("todo", {"action": "update", "id": 3}),
+                         "todo: update 3")
+        self.assertEqual(s("todo", {"action": "list"}), "todo: list")
+        # Fallback: the tool name plus its first string argument.
+        self.assertEqual(s("web_search", {"query": "cats", "n": 3}),
+                         "web_search cats")
+
+    def test_slugify(self):
+        self.assertEqual(self.loop.slugify("Fix the THING!"), "fix-the-thing")
+        self.assertEqual(self.loop.slugify("???"), "note")
+        self.assertEqual(self.loop.slugify("x" * 100)[:40], "x" * 40)
+        self.assertEqual(self.loop.slugify("a" * 45), "a" * 40)
+        self.assertEqual(self.loop.slugify("trailing-"), "trailing")
+
+    def test_setup_requires_pi_on_path(self):
+        app = self.make_app()
+        real_which = self.loop.which
+        self.loop.which = lambda name: None if name == "pi" else real_which(name)
+        with self.assertRaises(SystemExit):
+            app.setup()
+        self.loop.which = real_which  # not cleaned up: the module is per-test
+
+
+class ChatLogTest(LoopTest):
+    def test_wrapped_lines_indent_and_width(self):
+        chat = self.loop.Chat()
+        chat.add("log", "x" * 200)
+        lines = chat.wrapped_lines(80)
+        self.assertGreater(len(lines), 1)
+        for _, line in lines:
+            self.assertLessEqual(len(line), 80)
+        # Continuation lines keep the timestamp prefix column blank.
+        prefix = len("HH:MM:SS ")
+        for kind, line in lines[1:]:
+            self.assertEqual(line[:prefix], " " * prefix)
+
+    def test_trims_to_max_entries(self):
+        chat = self.loop.Chat()
+        chat.MAX_ENTRIES = 5  # instance shadow keeps the class default intact
+        for i in range(7):
+            chat.add("log", f"line {i}")
+        self.assertEqual(len(chat.entries), 5)
+        self.assertEqual(chat.entries[0][2], "line 2")  # oldest dropped
+
+    def test_new_output_keeps_a_scrolled_view_in_place(self):
+        # The bug these tests were written for: add() used to reset scroll to
+        # 0 on every line, so PageUp never survived incoming pi output.
+        chat = self.loop.Chat()
+        for i in range(20):
+            chat.add("log", f"line {i}")
+        chat.scroll = 10  # the user pressed PageUp-ish
+        chat.add("log", "new output")
+        self.assertEqual(chat.scroll, 11)
+        chat.add("log", "more output")
+        self.assertEqual(chat.scroll, 12)
+
+    def test_follow_mode_stays_at_the_bottom(self):
+        chat = self.loop.Chat()
+        for i in range(10):
+            chat.add("log", f"line {i}")
+        self.assertEqual(chat.scroll, 0)
+        chat.add("log", "new output")
+        self.assertEqual(chat.scroll, 0)
+
+    def test_multi_line_text_shifts_scroll_by_its_lines(self):
+        chat = self.loop.Chat()
+        chat.add("log", "one\ntwo\nthree")
+        chat.scroll = 5
+        chat.add("log", "a\nb")
+        self.assertEqual(chat.scroll, 7)
+
+
+class TodoStateTest(LoopTest):
+    def test_apply_todo_args_create_update_delete(self):
+        app = self.make_app()
+        app._apply_todo_args({"action": "create", "tasks": [
+            {"subject": "first"},
+            "not-a-dict",
+            {"id": "t2", "subject": "second"},
+        ]})
+        self.assertEqual([t["subject"] for t in app.todos], ["first", "second"])
+        app._apply_todo_args({"action": "update", "id": "t2",
+                              "status": "in_progress"})
+        self.assertEqual(app.todos[1]["status"], "in_progress")
+        app._apply_todo_args({"action": "delete", "id": "c1"})
+        self.assertEqual([t["id"] for t in app.todos], ["t2"])
+
+    def test_apply_todo_result_replaces_the_list(self):
+        app = self.make_app()
+        good = [{"id": "1", "subject": "a", "status": "pending"}]
+        app._apply_todo_result({"content": json.dumps(good)})
+        self.assertEqual(app.todos, good)
+        # Garbage results are ignored, not stored.
+        app.todos = []
+        app._apply_todo_result({"content": "not json"})
+        self.assertEqual(app.todos, [])
+        app._apply_todo_result({"content": json.dumps({"id": 1})})
+        self.assertEqual(app.todos, [])
+
+    def test_handle_event_never_raises_and_tracks_errors(self):
+        app = self.make_app()
+        for ev in [None, {}, {"type": "unknown"},
+                   {"type": "tool_execution_start"},  # args missing
+                   {"type": "tool_execution_end", "toolName": "todo"},
+                   {"type": "message_end"},
+                   {"type": "assistant"} ]:
+            app.handle_event(ev)
+        app.handle_event({"type": "message_update",
+                          "assistantMessageEvent": {"type": "error",
+                                                    "error": "boom"}})
+        self.assertEqual(app.last_error, "boom")
+        app.handle_event({"type": "auto_retry_end", "success": False,
+                          "finalError": "gave up"})
+        self.assertEqual(app.last_error, "gave up")
+
+
+class NoteFlowTest(LoopTest):
+    def test_no_notes_yields_empty_block(self):
+        app = self.make_app()
+        self.assertEqual(app.build_user_block(), "")
+
+    def test_single_note_is_injected_inline(self):
+        app = self.make_app()
+        app.notes = ["please fix the typo"]
+        block = app.build_user_block()
+        self.assertIn("<USER>", block)
+        self.assertIn("please fix the typo", block)
+        self.assertEqual(app.notes, [])  # drained
+        # No plan files were written.
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "specs")))
+
+    def test_two_notes_become_spec_files_and_one_commit(self):
+        app = self.make_app()
+        app.notes = ["first plan", "second plan"]
+        block = app.build_user_block()
+        self.assertIn("specs/todo/", block)
+        todo = os.path.join(self.repo, "specs", "todo")
+        files = sorted(os.listdir(todo))
+        self.assertEqual(len(files), 2)
+        self.assertTrue(files[0].startswith("2") and files[0].endswith("-01-first-plan.md"))
+        # The AGENTS.md section was added and everything is committed.
+        with open(os.path.join(self.repo, "AGENTS.md")) as f:
+            agents = f.read()
+        self.assertIn(self.loop.AGENTS_MARKER, agents)
+        subject = self.git("log", "-1", "--format=%s")
+        self.assertEqual(subject, "specs: 2 queued user note(s)")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_spec_commit_failure_falls_back_to_inline_notes(self):
+        app = self.make_app()
+        app.notes = ["note one", "note two"]
+        self.loop.git = lambda *args, **kwargs: (1, "git is broken")
+        block = app.build_user_block()
+        self.assertIn("note one", block)
+        self.assertIn("note two", block)
+        self.assertIn("---", block)  # the inline joiner
+
+    def test_resolve_refs_expands_known_hashes(self):
+        sha = self.git("rev-parse", "HEAD")
+        short = self.git("log", "-1", "--format=%h")
+        app = self.make_app()
+        app.notes = [f"see @{sha[:8]} for context"]
+        block = app.build_user_block()
+        self.assertIn(f"@{short} (initial commit)", block)
+
+    def test_resolve_refs_keeps_unknown_hashes(self):
+        app = self.make_app()
+        app.notes = ["look at @0000000 please"]
+        block = app.build_user_block()
+        self.assertIn("@0000000", block)
+
+
+class PromptAssemblyTest(LoopTest):
+    def run_one_build(self, app):
+        """Drive S_TREE -> S_BUILD with a stubbed pi launch; return prompts."""
+        sink = []
+        self.stub_start_pi(app, sink)
+        app.step()  # S_TREE: clean tree -> S_BUILD
+        self.assertEqual(app.state, self.loop.App.S_BUILD)
+        app.step()  # S_BUILD: builds the prompt, calls start_pi
+        return sink
+
+    def test_base_prompt_carries_directive_and_issues(self):
+        app = self.make_app(directive="focus on tests")
+        app.issue_block = "ISSUES-BLOCK\n\n"
+        (label, prompt), = self.run_one_build(app)
+        self.assertEqual(label, "loop 1")
+        self.assertIn("ISSUES-BLOCK", prompt)
+        self.assertIn("Special directive for this run: focus on tests", prompt)
+        self.assertTrue(prompt.endswith(self.loop.BASE_PROMPT))
+
+    def test_refactor_pass_replaces_the_base_prompt(self):
+        app = self.make_app()
+        app.total_commits = 20  # next_refactor defaults to REFACTOR_COMMITS
+        (label, prompt), = self.run_one_build(app)
+        self.assertEqual(prompt, "/skill:zeachco-refactor-simplify")
+        self.assertEqual(app.next_refactor,
+                         (20 // self.loop.REFACTOR_COMMITS + 1)
+                         * self.loop.REFACTOR_COMMITS)
+
+    def test_refactor_pass_keeps_queued_notes(self):
+        app = self.make_app()
+        app.total_commits = 20
+        app.notes = ["a side quest"]
+        (_, prompt), = self.run_one_build(app)
+        self.assertTrue(prompt.startswith("/skill:zeachco-refactor-simplify"))
+        self.assertIn("a side quest", prompt)
+
+    def test_dirty_tree_stops_the_loop(self):
+        app = self.make_app()
+        self.write("uncommitted.txt", "dirty\n")
+        sink = []
+        self.stub_start_pi(app, sink)
+        app.step()  # S_TREE finds the dirty tree
+        self.assertEqual(app.state, self.loop.App.S_DONE)
+        self.assertEqual(sink, [])  # no pi run started
+
+
+class KeyHandlingTest(LoopTest):
+    def test_input_line_and_note_submission(self):
+        import curses  # noqa: F401  (the module under test imports it anyway)
+        app = self.make_app()
+        app.handle_key(ord("a"))
+        app.handle_key(ord("b"))
+        self.assertEqual(app.input, "ab")
+        app.handle_key(127)  # DEL
+        self.assertEqual(app.input, "a")
+        app.handle_key(27)  # Esc clears
+        self.assertEqual(app.input, "")
+        app.input = "ship it"
+        app.handle_key(10)  # Enter queues the note
+        self.assertEqual(app.notes, ["ship it"])
+        self.assertEqual(app.input, "")
+        app.handle_key(3)  # Ctrl+C
+        self.assertTrue(app.stop_requested)
+
+    def test_input_length_cap(self):
+        app = self.make_app()
+        for _ in range(600):
+            app.handle_key(ord("x"))
+        self.assertEqual(len(app.input), 500)
+
+
+class TrustedIssuesTest(LoopTest):
+    def make_fake_gh(self, body):
+        fakebin = os.path.join(self.tmp.name, "fakebin")
+        os.makedirs(fakebin, exist_ok=True)
+        gh = os.path.join(fakebin, "gh")
+        with open(gh, "w") as f:
+            f.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(gh, 0o755)
+        old_path = os.environ["PATH"]
+        os.environ["PATH"] = fakebin + os.pathsep + old_path
+        self.addCleanup(self._restore_env, "PATH", old_path)
+
+    def test_lists_issues_when_gh_and_a_remote_exist(self):
+        self.make_fake_gh(
+            'if [ "$1" = api ]; then echo octocat; '
+            "else echo '#1 Fix the thing'; echo '#2 Add a widget'; fi")
+        self.git("remote", "add", "origin", "https://example.invalid/r.git")
+        out = self.loop.fetch_trusted_issues()
+        self.assertIn("#1 Fix the thing", out)
+        self.assertIn("#2 Add a widget", out)
+
+    def test_no_gh_means_no_issue_list(self):
+        self.loop.which = lambda name: None
+        self.git("remote", "add", "origin", "https://example.invalid/r.git")
+        self.assertEqual(self.loop.fetch_trusted_issues(), "")
+
+    def test_no_remote_means_no_issue_list(self):
+        self.make_fake_gh("echo octocat")
+        self.assertEqual(self.loop.fetch_trusted_issues(), "")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
