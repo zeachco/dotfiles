@@ -23,7 +23,8 @@
 #
 # Usage:
 #   pi-llm-source ask             ask now and save the answer (also applies)
-#   pi-llm-source ask-if-missing  ask only on a first interactive run (setup.sh)
+#   pi-llm-source ask-if-missing  ask on a first interactive run, or again in setup mode
+#                                 (DOTFILES_SETUP=1, set by setup.sh --setup)
 #   pi-llm-source apply           re-apply the saved answer, no prompt (setup.sh)
 #   pi-llm-source show            print the saved choice
 #   pi-llm-source local           choose this machine now
@@ -428,6 +429,7 @@ ask_now() {
     return 0
   fi
   echo -e "${INFO}llm${NORM} which llama.cpp server should pi and opencode use?"
+  [ -z "$(state_mode)" ] || echo "  (now: $(show_state))"
   echo "  1) this machine  (local router, 127.0.0.1:7070)"
   echo "  2) another machine on the network (remote)"
   echo "  3) both: this machine and another machine on the network"
@@ -459,7 +461,9 @@ ask_now() {
 }
 
 ask_if_missing() {
-  [ -n "$(state_mode)" ] && return 0
+  # Setup mode (setup.sh --setup, dotfiles_update --setup) asks again even when a
+  # choice is saved. An ordinary setup run asks only when there is no choice yet.
+  [ -n "$(state_mode)" ] && [ -z "${DOTFILES_SETUP:-}" ] && return 0
   [ -t 0 ] && [ -t 1 ] || return 0
   [ -z "${DOTFILES_JOB:-}" ] || return 0
   ask_now
