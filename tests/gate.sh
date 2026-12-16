@@ -115,6 +115,8 @@ if [ "${1:-}" = "--tests" ]; then
   python3 -B tests/ai-loop/test_ai_loop.py || fails=$((fails + 1))
   echo "== tests/update-sync (dotfiles_update guard: dirty/unpushed abort, clean pass; temp repos) =="
   python3 -B tests/update-sync/test_update_sync.py || fails=$((fails + 1))
+  echo "== tests/variant-detect (OS detection: one shared dotfiles_variant, no fork in setup.sh) =="
+  python3 -B tests/variant-detect/test_variant_detect.py || fails=$((fails + 1))
 fi
 
 if [ "$fails" -gt 0 ]; then

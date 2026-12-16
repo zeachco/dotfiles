@@ -16,10 +16,10 @@ setup.sh
 ├─ herdr_fan_out                   (inside Herdr only: sysupdate | llamacpp | models | profile
 │                                   run in parallel workspaces; model choice is fzf in the
 │                                   visible pane, then selected files fetch in a workspace)
-├─ OS detection                    (uname + /etc/NixOS, /etc/arch-release, TERMUX)
+├─ OS detection                    (dotfiles_variant in utils.sh: one copy of the rules)
 ├─ clean_imports                   (strip old source hooks from the shell rc)
 ├─ install_profile "shared"        (base tools + configs on every OS)
-├─ install_profile "<variant>"     (osx | nixos | archlinux | termux)
+├─ install_profile "<variant>"     (osx | nixos | archlinux | rpi3 | termux)
 ├─ framework-ryzen/setup.sh        (Linux only, not NixOS: Framework Desktop RGB daemon)
 └─ variants/omarchy/setup.sh       (archlinux only, when `omarchy` is installed)
 ```
@@ -29,15 +29,17 @@ setup.sh
 
 ## OS detection
 
-`setup.sh` (top of file):
+One function, `dotfiles_variant` (utils.sh), shared by `setup.sh`, `herdr_fan_out`
+and `bin/dotfiles-job` — there is no second copy of the rules:
 
-1. `uname` → `Linux` vs `Darwin` (anything else: no setup).
-2. Linux: `/etc/NixOS` or `ID=nixos` in `/etc/os-release` → **nixos**; else
-   `/etc/arch-release` or a `pacman` binary → **archlinux**; any other distribution runs
-   the shared profile alone.
-3. Override checked afterwards: `$TERMUX_VERSION` / `PREFIX` containing `com.termux`
+1. Termux override first: `$TERMUX_VERSION` / `PREFIX` containing `com.termux`
    → **termux**.
-4. `Darwin` → **osx**.
+2. `uname` → `Darwin` → **osx**.
+3. Linux, in order: `/etc/NixOS` or `ID=nixos` in `/etc/os-release` → **nixos**;
+   `/etc/arch-release` or a `pacman` binary → **archlinux**; the Raspberry Pi 3
+   device-tree model (`/proc/device-tree/model`) → **rpi3**. Any other
+   distribution gets no variant and runs the shared profile alone.
+4. Anything else (not Linux, not Darwin): no setup.
 
 ## Variants (`variants/*`)
 
@@ -48,6 +50,7 @@ setup.sh
 | archlinux   | pacman + yay | wireplumber, opencode              | AUR helpers, `pac*`/`yay*` functions, llama.cpp build sync |
 | nixos       | nix profile  | wireplumber, alacritty-archlinux, opencode | Package parity with archlinux via `nix profile` (nixpkgs attribute names; `make`→`gnumake`, `nvtop`→`nvtopPackages.full`, `vlc-cli`→`vlc`…), minus ryzen / llama.cpp utilities and Arch-only bits (`yay`, split `vlc-plugin-*`); root-level state (login shell, fonts, pipewire, avahi, flatpak) is the `dotfiles.nix` module linked into `/etc/nixos`; `nix*` functions |
 | termux      | pkg          | none                               | Android; redefines `killport`/network helpers     |
+| rpi3        | apt          | tmux, nvim, pi, opencode, herdr    | Raspberry Pi 3 (1 GB): the one variant that REPLACES the shared profile instead of layering on it; agents point at the LAN LLM box |
 | omarchy     | pacman       | hypr, foot, alacritty-omarchy     | Setup-only overlay on archlinux (Hyprland bindings), no shell profile |
 
 **Inheritance**: the shared profile is sourced **first**, then the OS profile, so OS-specific

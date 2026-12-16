@@ -527,9 +527,10 @@ function pi_set_default_model() {
   return "$write_rc"
 }
 
-# ---- OS detection shared by setup.sh and bin/dotfiles-job --------------------------
-# Prints the variant name (osx | nixos | archlinux | termux) or nothing for a Linux
-# with no OS-specific profile. Same rules as the big picture in docs/ARCHITECTURE.md.
+# ---- OS detection: the one place that maps this machine to a variant ----------------
+# Shared by setup.sh, herdr_fan_out and bin/dotfiles-job. Prints the variant name
+# (osx | nixos | archlinux | rpi3 | termux) or nothing for a Linux with no
+# OS-specific profile. Same rules as docs/ARCHITECTURE.md.
 function dotfiles_variant {
   # ${var:-} because bin/dotfiles-job runs under set -u.
   if [[ -n "${TERMUX_VERSION:-}" ]] || [[ "${PREFIX:-}" == *"com.termux"* ]]; then
@@ -539,10 +540,16 @@ function dotfiles_variant {
   case "$(uname -s)" in
   Darwin*) echo osx ;;
   Linux*)
-    if [[ -f /etc/NixOS ]] || grep -q '^ID=nixos' /etc/os-release 2>/dev/null; then
+    # NixOS first: it has no pacman/apt, and /etc/NixOS is the distro's own marker.
+    if is_nixos; then
       echo nixos
+    # Then Arch Linux.
     elif [[ -f /etc/arch-release ]] || command -v pacman &>/dev/null; then
       echo archlinux
+    # Then the Raspberry Pi 3: the device-tree model is the marker (the board runs
+    # Debian, which would otherwise fall through to no variant at all).
+    elif grep -qi 'raspberry pi 3' /proc/device-tree/model 2>/dev/null; then
+      echo rpi3
     fi
     ;;
   esac

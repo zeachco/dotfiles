@@ -35,32 +35,16 @@ models_ask=0
 [[ -n "${DOTFILES_SETUP:-}" || ! -f "$DOT_DIR/profile.toml" ]] && models_ask=1
 
 # run the correct setup file
+# Detection lives in one place for the whole repo: dotfiles_variant (utils.sh)
+# prints the variant name (osx | nixos | archlinux | rpi3 | termux), or nothing
+# for a Linux with no OS-specific profile. herdr_fan_out and bin/dotfiles-job
+# call the same function, so all three paths agree on this box.
 unameOut="$(uname -s)"
 case "${unameOut}" in
-Linux*)
-  # NixOS first: it has no pacman/apt, and /etc/NixOS is the distro's own marker.
-  if [[ -f /etc/NixOS ]] || grep -q '^ID=nixos' /etc/os-release 2>/dev/null; then
-    OS_DIR=variants/nixos
-  # Then Arch Linux
-  elif [[ -f /etc/arch-release ]] || command -v pacman &>/dev/null; then
-    OS_DIR=variants/archlinux
-  # Then the Raspberry Pi 3: the device-tree model is the marker (the board runs
-  # Debian, which would otherwise fall through to the shared profile alone).
-  elif grep -qi 'raspberry pi 3' /proc/device-tree/model 2>/dev/null; then
-    OS_DIR=variants/rpi3
-  else
-    # Other Linux (Ubuntu, Fedora, …): the shared profile alone, no OS variant.
-    OS_DIR=""
-  fi
-  ;;
-Darwin*) OS_DIR=variants/osx ;;
+Linux*|Darwin*) ;;
 *) echo "No setup for this OS (${unameOut})" ;;
 esac
-
-# Check for Termux environment
-if [[ -n "$TERMUX_VERSION" ]] || [[ "$PREFIX" == *"com.termux"* ]]; then
-  OS_DIR=variants/termux
-fi
+variant="$(dotfiles_variant)"
 
 # rpi3 is the deliberate minimum for the 1 GB board: its variant carries the git
 # config, the pi config and its own shell profile, so the shared stack is skipped
@@ -68,7 +52,7 @@ fi
 # a board), the full package set, kokoro TTS, the llama.cpp clone, the desktop
 # stows and the Framework daemon. Every other box keeps the shared profile.
 minimal_variant=0
-[[ "$(basename "${OS_DIR:-}")" == "rpi3" ]] && minimal_variant=1
+[[ "$variant" == rpi3 ]] && minimal_variant=1
 
 if [[ "$minimal_variant" == 1 ]]; then
   echo -e "${WARN}rpi3: minimal variant -- shared profile skipped${NORM}"
@@ -91,9 +75,8 @@ bash "$DOT_DIR/bin/pi-llm-source" ask-if-missing
 # An OS profile only runs when one exists for the detected environment; on any
 # other Linux the shared profile is the whole setup (the old debian/ubuntu
 # variants were dropped -- their tools moved to mise).
-if [[ -n "$OS_DIR" ]]; then
-  # Extract just the variant name from the OS_DIR path
-  install_profile "$(basename "$OS_DIR")"
+if [[ -n "$variant" ]]; then
+  install_profile "$variant"
 else
   echo -e "${WARN}no OS-specific profile; shared profile only${NORM}"
 fi
@@ -108,7 +91,7 @@ fi
 # Omarchy is an Arch overlay with setup-only configuration (no shell profile).
 # Apply it after the Arch profile so Hyprland overrides, including the numpad
 # workspace bindings, are stowed after the base OS configuration.
-if [[ "$(basename "$OS_DIR")" == "archlinux" ]] && command -v omarchy &>/dev/null; then
+if [[ "$variant" == archlinux ]] && command -v omarchy &>/dev/null; then
   echo -e "${INFO}applying ${NORM}omarchy configuration..."
   "$SHELL" "$DOT_DIR/variants/omarchy/setup.sh"
 fi
