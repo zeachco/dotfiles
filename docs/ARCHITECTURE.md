@@ -179,6 +179,9 @@ executing), `dotfiles_update`, `repos`, `killport`, devbox auto-entry (`ds` /
 - `variants/shared/_ai_tools.sh` — `summarize`, `tab_autoname` (gemma-4-E2B on the router)
 - `variants/shared/_worktrees.sh` — git-worktree + Herdr helpers
 - `variants/shared/_streaming.sh` — media streaming helpers
+- `variants/shared/_update_sync.sh` — `dotfiles_update_sync`: the fetch + local-work guard +
+  reset half of `dotfiles_update`. The rpi3 and termux variants define their own
+  `dotfiles_update` and source the same partial, so the guard is one copy for all three.
 - `llamacpp/shared/_llama.sh` then `llamacpp/shared/_los_menu.sh` — llama.cpp launchers, verbs,
   and the `los` fzf menu (order matters: the menu calls back into the verbs)
 

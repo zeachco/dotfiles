@@ -10,14 +10,16 @@ export SUDO_EDITOR="$EDITOR"
 
 DOT_DIR="$HOME/dotfiles"
 
+# The fetch + guard + reset half is shared with the other variants that define
+# their own dotfiles_update (variants/shared/_update_sync.sh): it warns about
+# local work before 'git reset --hard origin/main' destroys it.
+[ -f "$DOT_DIR/variants/shared/_update_sync.sh" ] && . "$DOT_DIR/variants/shared/_update_sync.sh"
+
 # dotfiles_update: git pull + full setup. No stacks wizard here: the board
 # answers no optional stacks (no profile.toml is ever written), so --setup has
 # nothing extra to run.
 dotfiles_update() {
-  cd "$DOT_DIR" || return 1
-  git fetch
-  git reset --hard origin/main
-  cd - >/dev/null || return 1
+  dotfiles_update_sync || return 1
   "$SHELL" "$DOT_DIR/setup.sh"
 }
 

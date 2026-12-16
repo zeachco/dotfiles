@@ -4,6 +4,11 @@ export EDITOR="nvim"
 export SUDO_EDITOR="$EDITOR"
 
 DOT_DIR="$HOME/dotfiles"
+# The fetch + guard + reset half is shared with the other variants that define
+# their own dotfiles_update (variants/shared/_update_sync.sh): it warns about
+# local work before 'git reset --hard origin/main' destroys it.
+[ -f "$DOT_DIR/variants/shared/_update_sync.sh" ] && . "$DOT_DIR/variants/shared/_update_sync.sh"
+
 # dotfiles_update: git pull + full setup. --setup re-runs the stacks wizard
 # (bin/dotfiles-stack) before setup.sh; it is also implied when profile.toml is
 # missing — a first run has no stacks answer yet. Setup mode sets
@@ -12,10 +17,7 @@ dotfiles_update() {
     local dotfiles_stack_setup=""
     case " $* " in *" --setup "*) dotfiles_stack_setup=1 ;; esac
     [ -f "$DOT_DIR/profile.toml" ] || dotfiles_stack_setup=1
-    cd $DOT_DIR || exit 1
-    git fetch
-    git reset --hard origin/main
-    cd - || exit 1
+    dotfiles_update_sync || return 1
 
     if [ -n "$dotfiles_stack_setup" ]; then
         ( cd "$DOT_DIR" && bin/dotfiles-stack setup ) || return 1

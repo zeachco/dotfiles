@@ -19,49 +19,24 @@ if [ -z "${MISE_SHELL:-}" ] && command -v mise >/dev/null 2>&1; then
 fi
 
 DOT_DIR="$HOME/dotfiles"
+# The fetch + guard + reset half lives in variants/shared/_update_sync.sh,
+# shared with the rpi3 and termux variants (they define their own
+# dotfiles_update too). Source it here even though the shared profile is the
+# only one that always has it: the guard is one copy for all three.
+[ -f "$DOT_DIR/variants/shared/_update_sync.sh" ] && . "$DOT_DIR/variants/shared/_update_sync.sh"
+
 # dotfiles_update: git pull + full setup. --setup (anywhere in the arguments)
 # re-runs the stacks wizard (bin/dotfiles-stack) before setup.sh, so newly
 # enabled stacks install in the same pass; it is also implied when profile.toml
 # is missing — a first run has no stacks answer yet. Setup mode sets
 # DOTFILES_SETUP=1, which makes setup.sh offer the missing GGUF models (an
-# ordinary ./setup.sh or dotfiles_update on a configured box does not). ./setup.sh --setup
-# does the same as dotfiles_update --setup.
+# ordinary ./setup.sh or dotfiles_update on a configured box does not).
+# ./setup.sh --setup does the same as dotfiles_update --setup.
 dotfiles_update() {
   local dotfiles_stack_setup=""
   case " $* " in *" --setup "*) dotfiles_stack_setup=1 ;; esac
   [ -f "$DOT_DIR/profile.toml" ] || dotfiles_stack_setup=1
-  cd $DOT_DIR || return 1
-  git fetch
-
-  # git reset --hard below throws away local work, warn before it happens.
-  # Check every *tracked* file (staged + unstaged changes vs HEAD). Untracked
-  # files are safe — reset --hard never touches them — so they must not gate
-  # the update (status --porcelain flagged them and re-prompted forever).
-  DIRTY=$(git diff --name-only HEAD)
-  UNPUSHED=$(git log --oneline origin/main..HEAD 2>/dev/null)
-  if [ -n "$DIRTY" ] || [ -n "$UNPUSHED" ]; then
-    printf "\033[0;33mdotfiles has local work that 'git reset --hard origin/main' will destroy:\033[0m\n"
-    [ -n "$DIRTY" ] && printf "\nuncommitted changes:\n%s\n" "$DIRTY"
-    [ -n "$UNPUSHED" ] && printf "\nunpushed commits:\n%s\n" "$UNPUSHED"
-    if [ ! -t 0 ]; then
-      printf "\nnot a tty, aborting update\n"
-      cd - >/dev/null || return 1
-      return 1
-    fi
-    printf "\ndiscard it and reset to origin/main? [y/N] "
-    read -r REPLY_RESET
-    case "$REPLY_RESET" in
-      y | Y | yes | YES) ;;
-      *)
-        printf "aborted, dotfiles left untouched\n"
-        cd - >/dev/null || return 1
-        return 1
-        ;;
-    esac
-  fi
-
-  git reset --hard origin/main
-  cd - || return 1
+  dotfiles_update_sync || return 1
 
   if [ -n "$dotfiles_stack_setup" ]; then
     ( cd "$DOT_DIR" && bin/dotfiles-stack setup ) || return 1
@@ -199,6 +174,13 @@ alias secrets="pp"
 # Usage: ai-loop [repo_dir] [directive]
 ai-loop() {
   "$DOT_DIR/bin/ai-loop" "$@"
+}
+# One-shot UX review of a project through opencode: the AI crawls the app
+# with the browse MCP as a new user, judges the screenshots (not the markup),
+# and ends with an improvement plan. No code is changed.
+# Usage: ai-browser [repo_dir] [url_or_directive]
+ai-browser() {
+  "$DOT_DIR/bin/ai-browser" "$@"
 }
 # fuzzy-search all systemd services; Enter follows the logs of the selected one (Ctrl+C quits)
 deamons() {

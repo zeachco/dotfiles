@@ -8,7 +8,7 @@
 #
 # Usage:
 #   bash tests/gate.sh          syntax gate only (a few seconds)
-#   bash tests/gate.sh --tests  syntax gate + the eight test suites (about 40 s)
+#   bash tests/gate.sh --tests  syntax gate + the test suites (about 40 s)
 #
 # Every failure prints a "<LANG> FAIL: <path>" line. Exit 0 = green, 1 = failures.
 set -u
@@ -113,6 +113,8 @@ if [ "${1:-}" = "--tests" ]; then
   python3 -B tests/models/test_filter.py || fails=$((fails + 1))
   echo "== tests/ai-loop (loop logic: chat log, notes, prompts, events; temp git trees, fake gh) =="
   python3 -B tests/ai-loop/test_ai_loop.py || fails=$((fails + 1))
+  echo "== tests/update-sync (dotfiles_update guard: dirty/unpushed abort, clean pass; temp repos) =="
+  python3 -B tests/update-sync/test_update_sync.py || fails=$((fails + 1))
 fi
 
 if [ "$fails" -gt 0 ]; then
