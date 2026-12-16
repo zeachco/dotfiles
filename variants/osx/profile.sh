@@ -2,7 +2,16 @@
 
 # When xcode needs to be reinstalled or is corrupted
 xcode_reinstall() {
-  sudo rm -rf "$(xcode-select -print-path)"
+  # xcode-select -print-path feeds a root rm -rf, so only remove a path that really
+  # is a developer-dir location. Anything else (empty, relative, a stray root) is
+  # refused instead of deleted.
+  local p
+  p="$(xcode-select -print-path 2>/dev/null)"
+  case "$p" in
+    /Library/Developer/* | /Applications/Xcode*.app/Contents/Developer) ;;
+    *) echo "xcode-select returned an unexpected path: '$p' -- refusing to remove it" >&2; return 1 ;;
+  esac
+  sudo rm -rf "$p"
   xcode-select --install
 }
 

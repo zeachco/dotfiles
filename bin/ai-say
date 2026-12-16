@@ -108,7 +108,11 @@ DUCK_FADE_DOWN = float(os.environ.get("SAY_DUCK_FADE_DOWN", "0.5"))  # seconds, 
 DUCK_FADE_UP = float(os.environ.get("SAY_DUCK_FADE_UP", "2"))        # seconds, back to the saved state
 OWN_VOLUME = int(os.environ.get("SAY_OWN_VOLUME", "100"))            # percent, the level speech plays at
 
-STATE_DIR = os.environ.get("SAY_DUCK_STATE_DIR") or os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "say-duck.d")
+# Private per-user state. XDG_RUNTIME_DIR when a systemd session sets it; otherwise
+# ~/.cache -- never world-writable /tmp, where another local user could pre-create the
+# dir and plant instance/snapshot files.
+STATE_DIR = os.environ.get("SAY_DUCK_STATE_DIR") or os.path.join(
+    os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache"), "say-duck.d")
 
 
 def set_volume(stream_id, percent):
@@ -281,7 +285,7 @@ class Ducker:
         ducking (register and do nothing else). Creates both the snapshot marker and
         the registration file under the lock, so two says starting at the same moment
         cannot both become owner."""
-        os.makedirs(STATE_DIR, exist_ok=True)
+        os.makedirs(STATE_DIR, exist_ok=True, mode=0o700)
         lock_fd = os.open(os.path.join(STATE_DIR, "lock"), os.O_RDWR | os.O_CREAT, 0o600)
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
         try:

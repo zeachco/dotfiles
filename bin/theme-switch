@@ -95,6 +95,11 @@ update_claude_theme() {
 # Select theme
 if [ -n "$1" ]; then
   THEME="$1"
+  # The name is built into cp/rm paths below, so it must be one safe path component:
+  # no separator, and no leading dot ("." and ".." would escape themes/).
+  case "$THEME" in
+    */* | .*) echo "Error: invalid theme name '$THEME'" >&2; exit 1 ;;
+  esac
   if [ ! -d "$THEMES_PATH/$THEME" ]; then
     echo "Error: Theme '$THEME' not found"
     echo "Available themes:"
