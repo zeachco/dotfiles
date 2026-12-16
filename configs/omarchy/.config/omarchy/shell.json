@@ -75,6 +75,17 @@
     },
     "position": "top"
   },
+  "dock": {
+    "pinned": [
+      "folio",
+      "omarchy-browser",
+      "omarchy-terminal",
+      "omarchy-agent",
+      "omacalc",
+      "cliamp",
+      "Game Vibes"
+    ]
+  },
   "idle": {
     "lock": 300,
     "screensaver": 150

@@ -16,6 +16,12 @@ The TUI has three zones:
   * an input line at the bottom. Type a note and press Enter at any time,
     also while pi is running. The note is queued for the next pi run.
 
+While pi runs, the loop reads its JSON event stream (--mode json): the
+separator line shows an ASCII spinner with the current tool action, the
+chat log shows the assistant's messages and any error event, and when pi
+uses its todo tool a small panel under the header lists the tasks. A run
+that exits non-zero logs its last error event.
+
 Steering the loop with notes:
 
   * A note can tag a past commit with `@<hash>` (7 to 40 hex chars, reachable
@@ -44,7 +50,8 @@ Every iteration:
      not time out, the loop stops.
   2. Builds the prompt (issues + queued notes + directive + base prompt, or
      the refactor skill every REFACTOR_COMMITS commits) and starts a fresh
-     pi session (pi -p) on the current branch, in its own process group.
+     pi session (pi --mode json) on the current branch, in its own process
+     group.
   3. Stops the run when pi completes or after AI_LOOP_TIMEOUT (default
      55 minutes), whichever first.
   4. Pauses AI_LOOP_PAUSE seconds (default 3) and starts over.
@@ -79,6 +86,7 @@ Every log line is appended to:
 """
 
 import curses
+import json
 import os
 import queue
 import re
@@ -126,6 +134,33 @@ while it was running. Rules:
 REF_RE = re.compile(r"@([0-9a-fA-F]{7,40})\b")
 
 REPO = os.getcwd()
+
+
+def message_text(content):
+    """Join the text of a message content (string or list of blocks)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(b.get("text", "") for b in content
+                       if isinstance(b, dict) and b.get("type") == "text")
+    return ""
+
+
+def action_summary(tool_name, args):
+    """One short line describing what a tool call is doing."""
+    if tool_name == "bash":
+        return "bash: " + str(args.get("command", ""))[:60]
+    if tool_name in ("read", "write", "edit"):
+        return f"{tool_name} {args.get('path', '')}"
+    if tool_name == "todo":
+        action = str(args.get("action", ""))
+        if action == "create":
+            return f"todo: create {len(args.get('tasks') or [])} task(s)"
+        if action == "update":
+            return "todo: update " + str(args.get("subject") or args.get("id") or "")
+        return "todo: " + action
+    first = next((str(v) for v in args.values() if isinstance(v, str)), "")
+    return (tool_name + " " + first).strip()[:80]
 
 
 def git(*args):
@@ -229,6 +264,10 @@ class App:
         self.issue_block = ""
         self.base_branch = "?"
         self.run_prompt = ""
+        self.last_error = ""     # last error event of the current pi run
+        self.current_action = ""  # spinner text: what the running pi is doing
+        self.action_since = 0.0
+        self.todos = []          # live todo list fed by pi's todo tool
         self.in_finalize = False
         self.fin_steps = []
         self.fin_index = 0
@@ -393,11 +432,14 @@ class App:
         self.proc_label = label
         self.proc_start = time.monotonic()
         self.proc_timed_out = False
+        self.last_error = ""
+        self.current_action = ""
+        self.todos = []
         _, self.before_head = git("rev-parse", "HEAD")
         branch = git("rev-parse", "--abbrev-ref", "HEAD")[1]
         self.log(f"{label}: starting pi on branch {branch}")
         self.proc = subprocess.Popen(
-            ["pi", "-p", prompt],
+            ["pi", "--mode", "json", prompt],
             cwd=REPO,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -412,9 +454,103 @@ class App:
     def _pump(self, stream):
         try:
             for line in iter(stream.readline, ""):
-                self.out_q.put(line.rstrip("\n"))
+                line = line.rstrip("\n")
+                stripped = line.strip()
+                if stripped.startswith("{"):
+                    try:
+                        parsed = json.loads(stripped)
+                    except ValueError:
+                        parsed = None
+                    if isinstance(parsed, dict) and "type" in parsed:
+                        self.handle_event(parsed)
+                        continue
+                self.out_q.put(line)
         except Exception:
             pass
+
+    # ---- pi JSON events ---------------------------------------------------
+    def handle_event(self, ev):
+        """Consume one pi --mode json event; must never raise."""
+        try:
+            etype = ev.get("type")
+            if etype == "tool_execution_start":
+                summary = action_summary(ev.get("toolName", ""),
+                                         ev.get("args") or {})
+                self.current_action = summary
+                self.action_since = time.monotonic()
+                if PLAIN:
+                    print(f"[action] {summary}", flush=True)
+                if ev.get("toolName") == "todo":
+                    self._apply_todo_args(ev.get("args") or {})
+            elif etype == "tool_execution_end":
+                if ev.get("toolName") == "todo":
+                    self._apply_todo_result(ev.get("result") or {})
+            elif etype == "message_end":
+                msg = ev.get("message") or {}
+                if msg.get("role") == "assistant":
+                    text = message_text(msg.get("content")).strip()
+                    if text:
+                        self.out_q.put("pi> " + text[:400])
+            elif etype == "message_update":
+                ame = ev.get("assistantMessageEvent") or {}
+                if ame.get("type") == "error":
+                    detail = str(ame.get("error") or ame.get("message")
+                                 or "unknown")[:200]
+                    self.last_error = detail
+                    self.out_q.put("ERROR: " + detail)
+            elif etype == "auto_retry_start":
+                self.out_q.put(f"retry {ev.get('attempt')}/{ev.get('maxAttempts')}: "
+                               f"{ev.get('errorMessage', '')}")
+            elif etype == "auto_retry_end":
+                if ev.get("success") is False:
+                    detail = str(ev.get("finalError", ""))[:200]
+                    self.last_error = detail
+                    self.out_q.put("ERROR: retry failed: " + detail)
+            elif etype == "compaction_end":
+                if ev.get("aborted") or ev.get("errorMessage"):
+                    detail = str(ev.get("errorMessage") or "aborted")[:200]
+                    self.last_error = self.last_error or detail
+                    self.out_q.put("compaction problem: " + detail)
+        except Exception:
+            pass
+
+    def _apply_todo_args(self, args):
+        """Best-effort todo list update from a todo tool call's arguments."""
+        action = args.get("action")
+        if action == "create":
+            for t in args.get("tasks") or []:
+                if not isinstance(t, dict):
+                    continue
+                self.todos.append({
+                    "id": t.get("id") or f"c{len(self.todos) + 1}",
+                    "subject": str(t.get("subject", "")),
+                    "status": t.get("status") or "pending",
+                })
+        elif action == "update":
+            for t in self.todos:
+                if str(t["id"]) == str(args.get("id")):
+                    if "status" in args:
+                        t["status"] = args["status"]
+                    if "subject" in args:
+                        t["subject"] = args["subject"]
+        elif action == "delete":
+            self.todos = [t for t in self.todos
+                          if str(t["id"]) != str(args.get("id"))]
+
+    def _apply_todo_result(self, result):
+        """Replace the todo list with the list a todo tool result carries."""
+        text = message_text(result.get("content"))
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            return
+        if not (isinstance(parsed, list) and parsed
+                and all(isinstance(t, dict) and "id" in t and "subject" in t
+                        for t in parsed)):
+            return
+        self.todos = [{"id": t["id"], "subject": str(t["subject"]),
+                       "status": t.get("status") or "pending"}
+                      for t in parsed]
 
     def kill_pi(self):
         if self.proc is None or self.proc.poll() is not None:
@@ -453,6 +589,8 @@ class App:
         else:
             self.timed_out = False
             self.log(f"{self.proc_label}: pi exited with status {rc}")
+        if rc != 0 and self.last_error:
+            self.log(f"last error: {self.last_error}")
         _, last = git("log", "-1", "--format=%h %s")
         self.log(f"{self.proc_label}: last commit: {last or '(no commits)'}")
         self.total_commits += int(made) if made.isdigit() else 0
@@ -667,14 +805,26 @@ class App:
         if self.notes:
             head += f"  notes queued: {len(self.notes)}"
         self.scr.addnstr(0, 0, head[: w - 1], w - 1, self.c_head)
-        self.scr.addnstr(1, 0, ("-" * (w - 1))[: w - 1], w - 1, self.c_head)
+
+        # separator line: dashes, plus the spinner and the current action
+        # while pi is running
+        if self.state == self.S_RUNNING:
+            frames = ["-", "\\", "|", "/"]
+            frame = frames[int(time.monotonic() * 3) % 4]
+            action = f" [{frame}] {self.current_action or 'starting pi...'}"
+            line1 = "-" * max(0, w - 1 - len(action)) + action
+        else:
+            line1 = "-" * (w - 1)
+        self.scr.addnstr(1, 0, line1[: w - 1], w - 1, self.c_head)
 
         # input line at the bottom
         input_txt = ("note> " + self.input)[: w - 1]
         self.scr.addnstr(h - 1, 0, input_txt, w - 1, curses.A_BOLD | curses.A_REVERSE)
 
-        # chat area between the header and the input line
-        top, bottom = 2, h - 1  # bottom exclusive
+        # chat area between the header (and the todos panel) and the input
+        top = 2
+        top = self._draw_todos(top, h - 1)
+        bottom = h - 1  # bottom exclusive
         lines = self.chat.wrapped_lines(w)
         visible = max(1, bottom - top)
         end = max(0, len(lines) - self.chat.scroll)
@@ -691,6 +841,28 @@ class App:
             self.scr.addnstr(row, 0, text, w - 1, color)
             row += 1
         self.scr.refresh()
+
+    def _draw_todos(self, top, bottom):
+        """Draw the todos panel under the header; return the next free row."""
+        if not self.todos or top >= bottom - 1:
+            return top
+        w = self.scr.getmaxyx()[1]
+        done = sum(1 for t in self.todos if t["status"] == "completed")
+        self.scr.addnstr(top, 0, f" todos: {done}/{len(self.todos)}"[: w - 1],
+                         w - 1, self.c_head)
+        top += 1
+        order = {"in_progress": 0, "pending": 1, "completed": 2}
+        marks = {"completed": "x", "in_progress": ">"}
+        shown = sorted(self.todos, key=lambda t: order.get(t["status"], 1))[:6]
+        for t in shown:
+            if top >= bottom:
+                break
+            mark = marks.get(t["status"], " ")
+            txt = f"  [{mark}] {t['subject']}"[: w - 4]
+            color = self.c_log if t["status"] == "completed" else self.c_plain
+            self.scr.addnstr(top, 0, txt, w - 1, color)
+            top += 1
+        return top
 
     # ---- input -----------------------------------------------------------
     def handle_key(self, key):
