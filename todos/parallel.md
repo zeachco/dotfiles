@@ -17,5 +17,7 @@ applied 2026-11-04. What remains:
   llamacpp-discover.ts rebuild the clients' defs. The two update.sh copies also carried a
   real divergence -- they normalized only the dict form of `status`, so an older router
   reporting a bare string read as unreachable and the script never restarted it.
-- **Faster models.** Nothing new was downloaded for the light tier; the cheap tier only
-  gives shell calls a fast path.
+- ~~**Faster models.**~~ Retired 2026-11-06: light.ini / cheap.ini / heavy.ini merged into
+  one models.ini and the three routers (:7070 light, :7071 cheap, :7072 heavy) became one.
+  The cheap tier only ever gave shell calls a fast path; with one router there is no tier
+  left to fast-path.

@@ -196,7 +196,22 @@ deamons() {
 }
 
 killport() {
-  lsof -i ":$1" | grep LISTEN | awk '{print $2}' | xargs kill -9
+  # The guard is load-bearing: `lsof -i :` with no port lists every connection on
+  # the box, and the kill below would take out every listening process. The rpi3
+  # and termux copies of this function already guard; this one did not.
+  if [ -z "${1:-}" ]; then
+    echo "Usage: killport <port_number>"
+    return 1
+  fi
+  # No `xargs -r`: this profile also runs on macOS, whose xargs has no -r. The
+  # empty-input check below does the same job portably.
+  local pids
+  pids=$(lsof -i ":$1" 2>/dev/null | grep LISTEN | awk '{print $2}')
+  if [ -n "$pids" ]; then
+    echo "$pids" | xargs kill -9
+  else
+    echo "No process listening on port $1"
+  fi
 }
 
 killname() {

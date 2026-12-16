@@ -16,7 +16,8 @@
 #   would retrigger on the next connect, forever).
 
 # Usage:
-#   bt-controller-refresh          watch for earbud disconnects (systemd service mode)
+#   bt-controller-refresh          watch for earbud disconnects (foreground watch mode;
+#                                  run it in a terminal or under your own service)
 #   bt-controller-refresh --now    power-cycle the adapter immediately (alias: btfix)
 
 set -uo pipefail

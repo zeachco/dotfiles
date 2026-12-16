@@ -111,8 +111,8 @@ alias systemctl-list='systemctl list-units --type=service --state=running'
 # Bluetooth: the MT7925 controller degrades A2DP throughput after these TWS
 # earbuds reconnect (~17 pkt/s measured vs ~54 needed), heard as a rapid
 # flutter alternating between buds. Power-cycling the adapter restores it.
-# `btfix` does it on demand; the bt-controller-refresh user service does it
-# automatically whenever the earbuds disconnect.
+# `btfix` does it on demand; bin/bt-controller-refresh watches for the disconnect
+# and cycles automatically while it runs (foreground watch mode, no unit ships).
 _set btfix "$DOT_DIR/bin/bt-controller-refresh --now"
 
 # Android phone as a webcam (this machine has no camera) or as an extra screen.

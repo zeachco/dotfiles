@@ -46,7 +46,12 @@ esac
 rc=$?
 
 mkdir -p "$rc_dir"
-echo "$rc" >"$rc_dir/$job.rc"
+# Write-then-rename, not a plain `echo >`: the poller in utils.sh (herdr_fan_out)
+# tests the file for existence and then reads it. A plain redirect creates the
+# file before the content is guaranteed on disk, so the poller can see an
+# existing-but-empty file, read rc="" and report a job that passed as failed.
+# rename is atomic on the same filesystem, so the poller only sees a complete file.
+echo "$rc" >"$rc_dir/$job.rc.tmp" && mv -f "$rc_dir/$job.rc.tmp" "$rc_dir/$job.rc"
 if [[ $rc -eq 0 ]]; then
   echo -e "${PASS}dotfiles job $job done${NORM}"
 else

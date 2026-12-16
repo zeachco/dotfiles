@@ -59,7 +59,7 @@
     <string>@THREADS@</string>
     <!-- Explicit even though it is the default: load a model on first request. -->
     <string>--models-autoload</string>
-    <!-- LAN-reachable as olim3.local:7070, per todos/network-exposure.md.
+    <!-- LAN-reachable as olim3.local:7070.
          NOTE: no --api-key, and the macOS Application Firewall is disabled, so any
          device on the network can drive this GPU and read every prompt. Add
          --api-key here plus a matching Authorization header in every client if that
