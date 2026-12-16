@@ -204,9 +204,9 @@ to upstream master.
 ## Routing work between models (pi)
 
 `configs/pi/.pi/agent/` carries the client-side half of this setup, stowed to `~/.pi/agent/`:
-agent definitions with a pinned `model:` (since 2026-10-08 the subagents -- `worker`, `scout`,
-`code`, `completion`, `coder`, `planner`, `reviewer` -- carry OpenRouter models; the main session
-runs on local qwen3.8), `/preset think|build` for switching the main session, `/implement`,
+agent definitions with a pinned `model:` (since 2026-12-06 every subagent -- `worker`, `scout`,
+`code`, `completion`, `planner`, `reviewer` -- runs on the local `llamacpp-auto/auto` alias, which
+never resolves to a cloud model), `/preset think|build` for switching the main session, `/implement`,
 `/build`, `/review` workflows, and a global `AGENTS.md` telling the slow model when to delegate.
 One hot local model on purpose since GLM-4.7-Flash was retired on 2026-10-12 — the LRU
 eviction described below has no pinning, and a second resident did not fit (see "Incident:
