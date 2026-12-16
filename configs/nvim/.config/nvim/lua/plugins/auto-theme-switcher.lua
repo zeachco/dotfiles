@@ -1,3 +1,17 @@
+-- Colorscheme plugins (catppuccin, dracula, monokai), vim-visual-multi, and the
+-- editor-wide transparency switch. Despite the file name this does NOT switch
+-- themes: themes/current owns that (lua/plugins/theme.lua, lua/chadrc.lua and
+-- the ColorScheme hook in init.lua).
+
+-- One transparency knob, read in two places: catppuccin's own setup below, and
+-- init.lua's ColorScheme hook, which applies a generic Normal/NormalFloat/
+-- NormalNC override for every other theme. It used to be exported as
+-- `config = config` against an undefined global, so it was always nil and
+-- init.lua's branch never ran.
+local theme_config = {
+  transparent_background = false,
+}
+
 return {
   {
     "mg979/vim-visual-multi",
@@ -18,7 +32,7 @@ return {
     priority = 1000,
     config = function()
       require("catppuccin").setup({
-        transparent_background = false,
+        transparent_background = theme_config.transparent_background,
       })
     end,
   },
@@ -37,5 +51,5 @@ return {
   {
     "folke/snacks.nvim",
   },
-  config = config, -- Export config for use elsewhere
+  config = theme_config, -- exported for init.lua's ColorScheme hook
 }
