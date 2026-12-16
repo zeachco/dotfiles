@@ -755,6 +755,13 @@ worktree_delete_all() {
   local repo_info=$(_git_get_repo_info)
   local repo_root=$(echo "$repo_info" | cut -d'|' -f1)
   local repo_name=$(echo "$repo_info" | cut -d'|' -f2)
+  # _git_check_repo passes in a bare repo, where --show-toplevel prints nothing:
+  # an empty name would turn worktree_base into $HOME/worktrees/ and the cleanup
+  # below would delete every repo's worktrees. Bail out instead.
+  if [ -z "$repo_root" ] || [ -z "$repo_name" ] || [ "$repo_name" = "." ]; then
+    echo "Error: cannot determine the repository name (bare repo?)"
+    return 1
+  fi
   local worktree_base="$HOME/worktrees/$repo_name"
 
   echo "Repository: $repo_name"
@@ -767,7 +774,7 @@ worktree_delete_all() {
 
   echo ""
   printf "Do you want to remove all worktrees and update the main repo? [y/N] "
-  read response
+  read -r response
 
   if ! echo "$response" | grep -qE '^[yY]([eE][sS])?$'; then
     echo "Cancelled."
@@ -787,10 +794,11 @@ worktree_delete_all() {
     fi
   done
 
-  # Clean up worktree directory if it exists
+  # Clean up worktree directory if it exists. No sudo: $HOME/worktrees is
+  # user-owned, and sudo here would only widen the blast radius of a bad path.
   if [ -d "$worktree_base" ]; then
     echo "Removing worktree directory: $worktree_base"
-    sudo rm -rf "$worktree_base"
+    rm -rf "$worktree_base"
   fi
 
   # Prune stale worktree references

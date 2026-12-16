@@ -73,18 +73,6 @@ function clean_imports {
   mv -f "$tmp_source" "$USER_SOURCE_FILE"
 }
 
-function prehook {
-  os="$1"
-  init_script="$DOT_DIR/$os/init.sh"
-
-  if [[ -f "$init_script" ]]; then
-    echo -e "${INFO}running prehook for ${NORM}$os..."
-    $SHELL "$init_script"
-  else
-    echo -e "${WARN}no prehook found for ${NORM}$os"
-  fi
-}
-
 function print_needs {
   echo -e "${WARN}missing ${NORM}$1"
 }
@@ -218,11 +206,13 @@ function install_pkg() {
 function install_git_config() {
   configureGitIdentity() {
     echo "Email for git config: "
-    read git_email
+    read -r git_email
     echo "Full name for git config: "
-    read git_name
-    git config --global --replace-all user.email $git_email
-    git config --global --replace-all user.name $git_name
+    read -r git_name
+    # Quoted: a full name has spaces, and an unquoted value would split into
+    # several git config arguments ("multiple values" error) or glob-expand.
+    git config --global --replace-all user.email "$git_email"
+    git config --global --replace-all user.name "$git_name"
   }
 
   foundEmail=$(git config --list | grep email)

@@ -11,6 +11,16 @@ fi
 
 if needs brew; then
   /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+  # A fresh install is not on this shell's PATH yet, so every brew call below
+  # would fail. Put it there: brew can live in different locations (Apple
+  # Silicon vs Intel vs a custom prefix), so ask brew itself once found.
+  if [[ -x /opt/homebrew/bin/brew ]]; then
+    eval "$(/opt/homebrew/bin/brew shellenv)"
+  elif [[ -x /usr/local/bin/brew ]]; then
+    eval "$(/usr/local/bin/brew shellenv)"
+  elif command -v brew >/dev/null 2>&1; then
+    eval "$(brew shellenv)"
+  fi
 fi
 
 # Install tiles (profile.toml stack `tiles`, see bin/dotfiles-stack)
