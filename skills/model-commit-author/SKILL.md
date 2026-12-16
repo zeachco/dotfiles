@@ -19,6 +19,9 @@ user expressly asks for it somewhere else.
 
 `<model> <variant> (<time or cost> @ <think effort>) <email>`
 
+The parenthetical is optional. Include it only when there is a real value to show;
+omit unknown parts instead of writing placeholders (see Time or cost below).
+
 - Angle brackets are literal only around the email. Never wrap model, variant, time,
   cost, or effort in angle brackets.
 - Use the actual model used for the commit, not a routing alias, when it is known
@@ -28,15 +31,16 @@ user expressly asks for it somewhere else.
 - Examples:
   - `Qwen4 35B A3B Q4 (12 minutes @ Max) <zeachco@gmail.com>`
   - `Claude Opus 5.5 (1.33$ @ High) <zeachco@gmail.com>`
+  - `Qwen4 35B A3B <zeachco@gmail.com>` (no time, cost, or effort known)
 - Time or cost:
   - Local or free model: work elapsed time for the work in the commit, measured from
     task start. Exclude idle time and time waiting for the user where practical.
   - Paid model: the measured reported cost for the work in the commit.
-  - Known paid model with no reliable cost: write `cost unavailable`. Never write zero
-    unless the cost is verified to be zero.
-  - If time or effort is unavailable, say so (`time unavailable`, `effort unknown`)
-    rather than guessing. If pricing is unknown, say `cost unavailable` rather than
-    guessing.
+  - Omit any value the harness cannot provide. Never write placeholder text such as
+    `time unavailable`, `cost unavailable`, or `effort unknown`, and never guess.
+    If effort is unknown but time or cost is known, drop the `@ effort` part.
+    If no time or cost is known, drop the whole parenthetical.
+  - Never write zero cost unless the cost is verified to be zero.
 
 ## Finding the values
 

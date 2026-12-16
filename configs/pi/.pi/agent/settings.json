@@ -12,6 +12,10 @@
       },
       "llamacpp/DeepSeek-V4-Flash-chat-v2": {
         "reserveTokens": 32768
+      },
+      "llamacpp/gemma-4-E2B-it-GGUF": {
+        "reserveTokens": 1024,
+        "keepRecentTokens": 2048
       }
     }
   },
