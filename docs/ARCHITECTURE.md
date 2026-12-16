@@ -182,6 +182,9 @@ executing), `dotfiles_update`, `repos`, `killport`, devbox auto-entry (`ds` /
 - `variants/shared/_ai_tools.sh` — `summarize`, `tab_autoname` (gemma-4-E2B on the router)
 - `variants/shared/_devbox.sh` — `check_for_devbox`: devbox auto-entry, one copy for the
   shared profile and the termux `cd` hook
+- `variants/shared/_git_aliases.sh` — `use`, `_set`, `gcommits` and the common git aliases
+  (gba, gaa, gd, gs, …), one copy for the shared, termux and rpi3 profiles; variant-specific
+  aliases (gpaa, pr, lt, termux-*, …) stay in their own profile
 - `variants/shared/_worktrees.sh` — git-worktree + Herdr helpers
 - `variants/shared/_streaming.sh` — media streaming helpers
 - `variants/shared/_update_sync.sh` — `dotfiles_update_sync`: the fetch + local-work guard +

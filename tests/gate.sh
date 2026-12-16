@@ -140,6 +140,8 @@ if [ "${1:-}" = "--tests" ]; then
   node --test tests/tray/ || fails=$((fails + 1))
   echo "== tests/seed-file (seed_file helper: copy, never overwrite, one definition) =="
   python3 -B tests/seed-file/test_seed_file.py || fails=$((fails + 1))
+  echo "== tests/git-aliases (use/_set/gcommits + common git aliases: one definition, all profiles source it) =="
+  python3 -B tests/git-aliases/test_git_aliases.py || fails=$((fails + 1))
 fi
 
 if [ "$fails" -gt 0 ]; then

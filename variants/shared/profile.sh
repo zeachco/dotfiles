@@ -25,8 +25,11 @@ DOT_DIR="$HOME/dotfiles"
 # only one that always has it: the guard is one copy for all three.
 [ -f "$DOT_DIR/variants/shared/_update_sync.sh" ] && . "$DOT_DIR/variants/shared/_update_sync.sh"
 # killport / iph / ipp / ipl / herdr live in variants/shared/_net.sh, shared
-# with the rpi3 profile: one definition, no drift between the two.
+# with the rpi3 and termux profiles: one definition, no drift between the three.
 [ -f "$DOT_DIR/variants/shared/_net.sh" ] && . "$DOT_DIR/variants/shared/_net.sh"
+# use / _set / gcommits and the common git aliases live in
+# variants/shared/_git_aliases.sh, shared with the rpi3 and termux profiles.
+[ -f "$DOT_DIR/variants/shared/_git_aliases.sh" ] && . "$DOT_DIR/variants/shared/_git_aliases.sh"
 
 # dotfiles_update: git pull + full setup. --setup (anywhere in the arguments)
 # re-runs the stacks wizard (bin/dotfiles-stack) before setup.sh, so newly
@@ -78,49 +81,16 @@ dotfiles_update() {
 
 alias update_dotfiles="dotfiles_update"
 
-gcommits() {
-  if [ -z "$1" ]; then
-    git log --format="%C(auto)%h (%s, %ad)" -n 20 | cat
-  else
-    git log --format="%H" -n $1 | cat
-  fi
-}
-
-use() {
-  printf "\033[0;34m( %s )\033[0m\n" "$1"
-}
-
-# alias with command print
-_set() {
-  alias "$1"="use '$2' && $2"
-}
-
 _set ll "ls -al"
 _set p "pnpm"
-_set gba "git branch -a"
 _set gpaa "git add . --all && git commit --amend --no-edit && git push origin --force-with-lease"
 _set gpaanv "git add . --all && git commit --amend --no-edit && git push origin --force-with-lease --no-verify"
 _set grbi "git rebase upstream/master -i"
 _set gph "git push heroku master"
-_set gaa "git add -A"
-_set gs "git status --short"
-_set gco "git checkout"
-_set gcp "git cherry-pick"
-_set gci "git commit"
-_set gcia "git commit --amend --no-edit"
-_set grb "git rebase -i"
 _set gmf "git diff --name-only"
-_set gp "git pull"
-_set gpp "git push"
-_set gfa "git fetch --all"
-_set gfu "git fetch upstream"
-_set grh "git reset --hard"
-_set rho "git fetch origin && git reset --hard origin/\$(git branch --show-current)"
 _set rhu "git fetch upstream && git reset --hard upstream/\$(git branch --show-current)"
 _set gmt "git mergetool"
-_set gl "git log --oneline --graph"
 _set shipit "npm run deploy"
-_set gpft "git push --follow-tags"
 _set gif "$HOME/scripts/gif"
 _set hosts "sudo vim /etc/hosts && sudo /etc/init.d/dns-clean restart && sudo /etc/init.d/networking restart"
 _set amisafe "ps auxwww | grep sshd"

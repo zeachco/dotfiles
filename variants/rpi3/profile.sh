@@ -17,6 +17,9 @@ DOT_DIR="$HOME/dotfiles"
 # killport / iph / ipp / ipl / herdr come from the shared partial, the same
 # copy the workstation profile uses: the board used to carry its own stale ones.
 [ -f "$DOT_DIR/variants/shared/_net.sh" ] && . "$DOT_DIR/variants/shared/_net.sh"
+# use / _set / gcommits and the common git aliases come from the shared partial
+# too: one copy for the board and the workstations.
+[ -f "$DOT_DIR/variants/shared/_git_aliases.sh" ] && . "$DOT_DIR/variants/shared/_git_aliases.sh"
 
 # dotfiles_update: git pull + full setup. No stacks wizard here: the board
 # answers no optional stacks (no profile.toml is ever written), so --setup has
@@ -28,47 +31,9 @@ dotfiles_update() {
 
 alias update_dotfiles="dotfiles_update"
 
-gcommits() {
-  if [ -z "$1" ]; then
-    git log --format="%C(auto)%h (%s, %ad)" -n 20 | cat
-  else
-    git log --format="%H" -n "$1" | cat
-  fi
-}
-
-use() {
-  printf "\033[0;34m( %s )\033[0m\n" "$1"
-}
-
-# alias with command print
-_set() {
-  alias "$1"="use '$2' && $2"
-}
-
 _set ll "ls -al"
 _set e "nvim"
 _set v "nvim"
-
-# git aliases -- the shell-level companions of the git config aliases
-# (install_git_config in utils.sh): git s / git co / ... work everywhere, these
-# print the command they run.
-_set gba "git branch -a"
-_set gaa "git add -A"
-_set gd "git diff"
-_set gs "git status --short"
-_set gco "git checkout"
-_set gcp "git cherry-pick"
-_set gci "git commit"
-_set gcia "git commit --amend --no-edit"
-_set grb "git rebase -i"
-_set gp "git pull"
-_set gpp "git push"
-_set gfa "git fetch --all"
-_set gfu "git fetch upstream"
-_set grh "git reset --hard"
-_set rho "git fetch origin && git reset --hard origin/\$(git branch --show-current)"
-_set gl "git log --oneline --graph"
-_set gpft "git push --follow-tags"
 
 # Power-user dev aliases -- the same names the shared profile uses, so the
 # board and the workstations answer to the same chords.
