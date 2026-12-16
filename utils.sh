@@ -29,8 +29,12 @@ touch "$USER_SOURCE_FILE"
 INSTALLED_PROFILES=()
 
 function install_profile {
-  variant="$1"
-  profile_path="variants/$variant"
+  # local, all of them: setup.sh keeps the detected variant in its own global
+  # `variant`. Without `local` the first call (shared) overwrote that global,
+  # so the OS profile was never installed and shared ran twice.
+  local variant="$1"
+  local profile_path="variants/$variant"
+  local profile_filename tmp_profile
 
   echo -e "${INFO}check ${NORM}$variant dependencies..."
   $SHELL "$DOT_DIR/$profile_path/setup.sh"
@@ -50,6 +54,7 @@ function install_profile {
 # Remove profiles and source hooks that this run did not install. Runs last so
 # the previous profiles stay sourceable for the whole update.
 function clean_imports {
+  local old_file variant keep installed profile_filename tmp_source
   for old_file in "$HOME"/.dotfiles_*; do
     [[ -f "$old_file" ]] || continue
     variant="${old_file##*/.dotfiles_}"

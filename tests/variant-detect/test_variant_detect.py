@@ -82,6 +82,39 @@ for marker in ("/etc/arch-release", "/etc/NixOS", "com.termux", "device-tree/mod
 utils_src = open(UTILS, encoding="utf-8").read()
 check("utils.sh has the rpi3 marker", utils_src.count("raspberry pi 3") == 1)
 
+# 6. install_profile keeps its variables local. setup.sh stores the detected
+#    variant in a global named `variant`; when install_profile wrote the same
+#    global, `install_profile shared` changed it and the OS profile was never
+#    installed (shared ran twice). Run under bash and zsh: setup runs in $SHELL.
+PROBE = r"""
+. "$1"
+DOT_DIR="$2"
+variant=osx
+install_profile shared >/dev/null
+install_profile "$variant" >/dev/null
+echo "variant=$variant installed=${INSTALLED_PROFILES[*]}"
+"""
+for shell in ("bash", "zsh"):
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in ("shared", "osx"):
+            vdir = os.path.join(tmp, "dot", "variants", name)
+            os.makedirs(vdir)
+            for fname in ("setup.sh", "profile.sh"):
+                with open(os.path.join(vdir, fname), "w") as fh:
+                    fh.write("true\n")
+        home = os.path.join(tmp, "home")
+        os.makedirs(home)
+        out = subprocess.run(
+            [shell, "-c", PROBE, shell, UTILS, os.path.join(tmp, "dot")],
+            capture_output=True, text=True,
+            env=dict(os.environ, HOME=home, SHELL=shell),
+        ).stdout.strip().splitlines()
+        last = out[-1] if out else ""
+        check(f"install_profile keeps the caller's variant ({shell})",
+              last == "variant=osx installed=shared osx", f"got {last!r}")
+        check(f"install_profile writes the osx profile ({shell})",
+              os.path.isfile(os.path.join(home, ".dotfiles_osx")))
+
 if failures:
     print(f"variant-detect: {failures} failure(s)")
     sys.exit(1)
