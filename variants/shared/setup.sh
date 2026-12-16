@@ -21,13 +21,6 @@ fi
 # so the minimal variants (rpi3) get the same config without this whole script.
 install_git_config
 
-# script_install deno "curl -fsSL https://deno.land/x/install/install.sh | $SHELL"
-#script_install pyenv "curl https://pyenv.run | $SHELL"
-# script_install fzf "git clone --depth 1 https://github.com/junegunn/fzf.git ~/.fzf && ~/.fzf/install --completion --key-bindings --update-rc"
-# script_install lvim "$SHELL <(curl -s https://raw.githubusercontent.com/lunarvim/lunarvim/master/utils/installer/install.sh) --no-install-dependencies && sudo ln -s ~/.local/bin/lvim /usr/bin/lvim"
-# script_install rustc "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | $SHELL"
-# script_install bun "curl -fsSL https://bun.sh/install | $SHELL"
-
 install fastfetch
 install_pkg ripgrep # binary is rg; install_pkg queries the PM, so the
 # already-installed case is a silent skip instead of a re-run of apt/pacman

@@ -24,7 +24,7 @@ if [[ $SHELL == *bash* ]]; then
 elif [[ $SHELL == *zsh* ]]; then
   USER_SOURCE_FILE=~/.zshrc
 fi
-touch $USER_SOURCE_FILE
+touch "$USER_SOURCE_FILE"
 
 INSTALLED_PROFILES=()
 
@@ -309,14 +309,16 @@ function stack_ask_if_missing() {
   bash "$DOT_DIR/bin/dotfiles-stack" setup
 }
 
+# script_install <cmd> [args...] -- runs the command only when `cmd` is not on
+# PATH. Args go through as argv, never through eval.
 function script_install() {
-  name="$1"
-  exec="$2"
+  local name="$1"
+  shift
 
-  if needs $name; then
+  if needs "$name"; then
     echo -e "${WARN}installing ${NORM}$name..."
-    echo -e "${INFO}running ${NORM}$exec"
-    eval "$exec"
+    echo -e "${INFO}running ${NORM}$*"
+    "$@"
   fi
 }
 

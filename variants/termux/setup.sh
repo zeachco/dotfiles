@@ -13,7 +13,7 @@ install curl
 install wget
 install tree
 install jq
-script_install rg "pkg install -y ripgrep"
+script_install rg pkg install -y ripgrep
 install fzf
 install zsh
 install fish

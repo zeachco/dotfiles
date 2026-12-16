@@ -51,11 +51,13 @@ fi
 if ! command -v yay &>/dev/null; then
   echo -e "${WARN}installing yay (AUR helper)...${NORM}"
   sudo pacman -S --needed git base-devel --noconfirm
-  git clone https://aur.archlinux.org/yay.git /tmp/yay
-  cd /tmp/yay
-  makepkg -si --noconfirm
-  cd -
-  rm -rf /tmp/yay
+  # Build in a private directory: /tmp/yay is a predictable path in a
+  # world-writable dir, so a pre-created dir or symlink there would be built
+  # and installed with sudo.
+  yay_tmp=$(mktemp -d) || exit 1
+  git clone https://aur.archlinux.org/yay.git "$yay_tmp/yay"
+  (cd "$yay_tmp/yay" && makepkg -si --noconfirm)
+  rm -rf "$yay_tmp"
 fi
 
 install flatpak

@@ -191,7 +191,7 @@ functions:
 | ----------------- | ------------------------------------- | -------------------------------------------------------------- |
 | `install <cmd> [pkg]` | `command -v <cmd>`                 | Anything that ships a binary                                   |
 | `install_pkg <pkg>`   | the PM's own database (`dpkg-query`, `pacman -Q`, `brew list`, `nix profile list`) | Headers, libraries, plugins — anything with no binary to probe for |
-| `script_install <cmd> <exec>` | `command -v <cmd>`        | Installer scripts (curl \| bash, …)                            |
+| `script_install <cmd> [args…]` | `command -v <cmd>`       | One-shot install commands (argv, never eval)                   |
 | `needs` / `exists`    | `command -v`                          | Predicates used by the above                                   |
 
 On NixOS the imperative layer is the user's `nix profile` (`nixpkgs#<pkg>`), gated by

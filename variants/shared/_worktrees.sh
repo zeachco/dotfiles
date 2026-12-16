@@ -169,13 +169,17 @@ herdr_branch_repo() {
   # without delaying what actually launches.
   local marker="" init_cmd="e ."
   if [ -f "$target_path/devbox.json" ]; then
-    marker=$(mktemp -u "${TMPDIR:-/tmp}/wt-edit-ready.XXXXXX")
-    init_cmd="touch \"$marker\"; e ."
+    # Created (not just named) by mktemp: a pre-created or symlinked marker in a
+    # shared TMPDIR would let the setup tab start before devbox is ready. The
+    # edit pane fills it in when it comes up; the setup tab waits for content.
+    marker=$(mktemp "${TMPDIR:-/tmp}/wt-edit-ready.XXXXXX") || marker=""
+    init_cmd="echo ready > \"$marker\"; e ."
   fi
   local edit_cmd="cd \"$target_path\" && DOTFILES_INIT_CMD='$init_cmd' DEVBOX_SETUP=0 ds"
 
   if [ -z "$workspace_id" ]; then
     herdr pane run "$root_pane" "$edit_cmd"
+    [ -n "$marker" ] && rm -f "$marker"
     echo "Warning: could not resolve the workspace; only the edit tab was opened"
     echo "Space '$tab_name' ready at $target_path"
     return 0
@@ -198,7 +202,7 @@ herdr_branch_repo() {
     setup_cmd="cd \"$target_path\""
     [ -n "$autoname_cmd" ] && setup_cmd="$setup_cmd; $autoname_cmd"
     # give the edit shell up to a minute to come up before touching devbox
-    [ -n "$marker" ] && setup_cmd="$setup_cmd; for _ in \$(seq 1 120); do [ -e \"$marker\" ] && break; sleep 0.5; done; rm -f \"$marker\""
+    [ -n "$marker" ] && setup_cmd="$setup_cmd; for _ in \$(seq 1 120); do [ -s \"$marker\" ] && break; sleep 0.5; done; rm -f \"$marker\""
     # `ds` can't be used here: it opens an interactive shell that never hands
     # control back, so nothing after it would ever run and this tab would never
     # close. `devbox run` runs the very same init hook and returns.
