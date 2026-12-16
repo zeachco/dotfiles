@@ -499,25 +499,9 @@ ds() {
   [ -f devbox.json ] || _dotfiles_run_init_cmd
 }
 
-check_for_devbox() {
-  if [[ -f "devbox.json" ]]; then
-
-    if [[ -n "$DEVBOX_WORKING_DIR" && "$DEVBOX_WORKING_DIR" != "$(pwd)" ]]; then
-      # We are already in a devbox shell but from a different path
-      # Let's initialize the shell again to match the current path
-      export DEVBOX_WORKING_DIR="$(pwd)"
-      echo "Updating devbox shell to ($DEVBOX_WORKING_DIR)..."
-      eval "$(devbox shellenv --recompute)"
-    elif [[ -z "$DEVBOX_WORKING_DIR" ]]; then
-      echo "Found devbox.json. Entering devbox shell..."
-      which devbox >/dev/null || curl -fsSL https://get.jetify.com/devbox | bash
-      export DEVBOX_WORKING_DIR="$(pwd)"
-      # auto-entered shells (cd / new pane) never own the setup — see ds()
-      DEVBOX_SETUP="${DEVBOX_SETUP:-0}" devbox shell
-      echo "You've exited devbox from!"
-    fi
-  fi
-}
+# check_for_devbox lives in _devbox.sh: the termux profile sources the same
+# partial for its cd hook, so the two shells cannot drift apart again.
+[[ -f "$DOT_DIR/variants/shared/_devbox.sh" ]] && source "$DOT_DIR/variants/shared/_devbox.sh"
 
 # not auto-run on shell open (too intrusive); call check_for_devbox here to re-enable
 

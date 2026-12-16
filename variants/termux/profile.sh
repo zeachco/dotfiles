@@ -178,15 +178,8 @@ cd() {
   check_for_devbox
 }
 
-check_for_devbox() {
-  if [ -f "devbox.json" ]; then
-    if [ -n "$DEVBOX_WORKING_DIR" ] && [ "$DEVBOX_WORKING_DIR" != "$(pwd)" ]; then
-      echo "DEVBOX_WORKING_DIR is set to '$DEVBOX_WORKING_DIR' but the current directory is '$(pwd)'. Please exit and run the shell again from the correct directory."
-    elif [ -z "$DEVBOX_WORKING_DIR" ]; then
-      echo "Found devbox.json. Entering devbox shell..."
-      which devbox > /dev/null || curl -fsSL https://get.jetify.com/devbox | bash
-      export DEVBOX_WORKING_DIR="$(pwd)"
-      devbox shell
-    fi
-  fi
-}
+# check_for_devbox comes from the shared partial (the shared profile sources
+# it too; this guard keeps the cd hook working if the termux profile is ever
+# sourced without it). The old termux copy of the function is gone — it had
+# drifted from the shared one.
+[ -f "$DOT_DIR/variants/shared/_devbox.sh" ] && . "$DOT_DIR/variants/shared/_devbox.sh"
