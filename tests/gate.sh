@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The repo's verification gate, in one place.
 #
-# Syntax-checks every language this repo ships, plus the JSON/TOML config
-# files it stows, and optionally runs the test suites. Every complexity pass
+# Syntax-checks every language this repo ships (bash AND zsh for the files the
+# login shell sources), plus the JSON/TOML config files it stows, and optionally
+# runs the test suites. Every complexity pass
 # ran these checks by hand; CI (.github/workflows/ci.yml) calls this script,
 # so local and CI verify the same thing.
 #
@@ -15,7 +16,7 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 
 # Fail closed: a missing checker is a gate failure, not a silent skip.
-for tool in bash luac node python3; do
+for tool in bash luac node python3 zsh; do
   command -v "$tool" >/dev/null 2>&1 || { echo "GATE FAIL: $tool not found"; exit 1; }
 done
 # The TOML sweep needs tomllib (python 3.11+); same fail-closed rule.
@@ -38,6 +39,20 @@ while IFS= read -r f; do
   esac
   bash -n "$f" 2>/dev/null || { echo "SH FAIL: $f"; fails=$((fails + 1)); }
 done < <(git ls-files)
+
+# --- zsh (the files the login shell sources) -------------------------------
+# The shell profile is sourced from the login shell's rc file, which is ~/.zshrc
+# or ~/.bashrc depending on $SHELL (utils.sh USER_SOURCE_FILE). On a zsh box,
+# bash -n is not the runtime parser: a profile that only zsh can parse would
+# pass the sweep above, and every shell on that box would then break at startup.
+# So every file that can be sourced when a shell starts is also checked with
+# zsh -n: the profiles, the partials they source, the llamacpp helpers those
+# partials load, and utils.sh (the archlinux and nixos profiles source it).
+for f in variants/*/profile.sh variants/shared/_*.sh \
+         llamacpp/shared/_llama.sh llamacpp/shared/_los_menu.sh \
+         llamacpp/shared/_models.sh utils.sh; do
+  zsh -n "$f" 2>/dev/null || { echo "ZSH FAIL: $f"; fails=$((fails + 1)); }
+done
 
 # --- lua -----------------------------------------------------------------
 while IFS= read -r f; do

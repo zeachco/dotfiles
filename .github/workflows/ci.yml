@@ -27,11 +27,13 @@ jobs:
         with:
           node-version: 26
 
-      # The Lua syntax gate needs luac; ubuntu-latest ships none.
-      - name: Install lua (luac)
+      # The Lua syntax gate needs luac (ubuntu-latest ships none) and the zsh
+      # gate sweep needs zsh (installed explicitly rather than trusting the
+      # runner image).
+      - name: Install lua (luac) and zsh
         run: |
           sudo apt-get update
-          sudo apt-get install -y lua5.4
+          sudo apt-get install -y lua5.4 zsh
           sudo ln -sf /usr/bin/luac5.4 /usr/local/bin/luac
 
       # Syntax gate over every language in the repo + every test suite.
