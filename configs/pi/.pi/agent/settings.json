@@ -1,6 +1,6 @@
 {
   "collapseChangelog": true,
-  "quietStartup": true,
+  "quietStartup": "header",
   "defaultThinkingLevel": "high",
   "compaction": {
     "modelOverrides": {
@@ -58,7 +58,7 @@
   },
   "followUpMode": "all",
   "httpIdleTimeoutMs": 300000,
-  "hideThinkingBlock": true,
+  "hideThinkingBlock": false,
   "markdown": {
     "mermaid": "streaming"
   },
@@ -66,7 +66,7 @@
   "notices": {
     "cacheMisses": true,
     "cacheWarming": true,
-    "compactionCosts": true,
+    "compactionCosts": false,
     "reasoningDrops": true
   },
   "fullscreenExitOutput": "resume-hint",
