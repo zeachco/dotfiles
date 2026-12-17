@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# herdr-termux -- install herdr on Termux/Android.
+#
+# Why this exists: Herdr's official release binaries are static, non-PIE
+# Linux ELF files. Android refuses to execute non-PIE binaries from
+# app-writable storage (exec fails with "unexpected e_type"), and the
+# official installer rejects Android outright. Upstream tracks native
+# Android support (herdrdev/herdr#3571) but publishes no Android binary.
+#
+# Building on the phone is not an option either: the vendored libghostty-vt
+# needs Zig 0.16.0, Zig's aarch64-linux build is non-PIE too, and running it
+# under qemu-user cannot work -- zig spawns LLD as a child process, the guest
+# exec goes to the kernel, and the kernel blocks the non-PIE binary.
+#
+# So the binary is cross-compiled in CI instead: the zeachco/herdr-termux
+# fork carries the termux port (aarch64-linux-android, bionic, PIE) on top
+# of upstream master and builds it on every push and termux-* tag
+# (.github/workflows/termux-android.yml, Android NDK + rustup target).
+# This script installs the newest release of that fork and checks the
+# sha256 the workflow publishes next to the binary.
+#
+# Usage:
+#   herdr-termux            install the newest release (skip if herdr exists)
+#   herdr-termux --force    reinstall even if herdr is already on PATH
+set -euo pipefail
+
+REPO="zeachco/herdr-termux"
+DEST="${PREFIX:-/data/data/com.termux/files/usr}/bin/herdr"
+
+force=0
+[ "${1:-}" = "--force" ] && force=1
+
+if [ "$force" -eq 0 ] && command -v herdr >/dev/null 2>&1; then
+  echo "herdr already installed: $(command -v herdr) ($(herdr --version 2>/dev/null | head -1))"
+  echo "use --force to reinstall"
+  exit 0
+fi
+
+for tool in curl jq; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "herdr-termux: $tool is required" >&2; exit 1; }
+done
+
+# The newest release of the fork. The workflow publishes `herdr` and
+# `herdr.sha256` as assets; the release body names the commit it was built
+# from.
+release="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest")" || {
+  echo "herdr-termux: can't reach the GitHub release for $REPO" >&2
+  exit 1
+}
+tag="$(printf '%s' "$release" | jq -r '.tag_name')"
+base_url="$(printf '%s' "$release" | jq -r '.assets[].browser_download_url' | grep -E '/herdr(\.sha256)?$' | sed 's/\/[^/]*$//' | head -1)"
+[ -n "$base_url" ] || { echo "herdr-termux: release $tag has no herdr asset" >&2; exit 1; }
+
+echo "installing herdr $tag from $REPO into $DEST ..."
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+curl -fsSL -o "$tmp/herdr" "$base_url/herdr"
+curl -fsSL -o "$tmp/herdr.sha256" "$base_url/herdr.sha256"
+
+# The sha256 file holds "<hash>  herdr"; compare hashes, not lines, so a
+# CRLF or a different file name in the checksum does not matter.
+want="$(tr -d ' \t\r\n' <"$tmp/herdr.sha256" | cut -c1-64 | tr 'A-F' 'a-f')"
+got="$(sha256sum "$tmp/herdr" | cut -d' ' -f1)"
+if [ "$want" != "$got" ]; then
+  echo "herdr-termux: sha256 mismatch (want $want, got $got)" >&2
+  exit 1
+fi
+
+# Belt and braces: the workflow checks the binary is bionic-linked PIE;
+# re-check here, because a glibc or non-PIE binary cannot run on this phone.
+if command -v readelf >/dev/null 2>&1; then
+  chmod +x "$tmp/herdr"
+  readelf -h "$tmp/herdr" 2>/dev/null | grep -q "Type:.*DYN" || {
+    echo "herdr-termux: downloaded binary is not PIE, it cannot run on Android" >&2
+    exit 1
+  }
+  readelf -d "$tmp/herdr" 2>/dev/null | grep -q "NEEDED.*libc.so" || {
+    echo "herdr-termux: downloaded binary is not linked against bionic libc.so" >&2
+    exit 1
+  }
+fi
+
+mkdir -p "$(dirname "$DEST")"
+install -m 755 "$tmp/herdr" "$DEST"
+echo "installed $("$DEST" --version 2>/dev/null | head -1) -> $DEST"

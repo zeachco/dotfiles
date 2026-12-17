@@ -91,6 +91,29 @@ if [[ ! -f "$llm_source_conf" ]]; then
   pi_set_default_model llamacpp-remote qwen3.8
 fi
 
+# herdr: the official release binaries are static non-PIE Linux ELF files and
+# Android refuses to execute them from app storage; building libghostty-vt on
+# the phone needs Zig, whose aarch64-linux build is non-PIE too (and zig spawns
+# LLD as a child process, which the kernel blocks under qemu-user). Install the
+# cross-compiled aarch64-linux-android build the termux fork publishes instead;
+# bin/herdr-termux tells the whole story and checks the sha256.
+"$DOT_DIR/bin/herdr-termux" ||
+  echo -e "${WARN}herdr install failed; the configs are linked and herdr works once the binary exists${NORM}"
+
+# Herdr's live config is machine state (the server rewrites it, `herdr update`
+# regenerates it), git-ignored and seeded only when absent -- the same remedy
+# the shared setup uses, but the phone has no Stow link for configs/herdr, so
+# seed ~/.config/herdr directly. The shared setup ran herdr-config only when
+# the binary already existed; on a first run it appears only now.
+seed_file "$DOT_DIR/configs/herdr/config.seed.toml" \
+  "$HOME/.config/herdr/config.toml" \
+  "herdr config.toml"
+if command -v herdr &>/dev/null; then
+  "$DOT_DIR/bin/herdr-config" ensure-keys
+  "$DOT_DIR/bin/herdr-config" sync-theme
+  "$DOT_DIR/bin/herdr-config" ensure-los-status
+fi
+
 echo "Termux setup complete!"
 echo "Don't forget to:"
 echo "1. Install Termux:API app from F-Droid for enhanced functionality"

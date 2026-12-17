@@ -98,6 +98,15 @@ management. This file keeps only the map and the gotchas.
   into the live config (re-run it after `herdr update`, which drops the table and leaves the
   prefix on ctrl+b). Hand-maintained changes go in the seed. Alt chords need `option_as_alt`
   (alacritty-osx) and CSI-u Enter bindings (alacritty, foot). Validate with `herdr config check`.
+- **Termux runs a cross-compiled herdr.** Android refuses to execute the official static
+  non-PIE release binaries (exec fails with "unexpected e_type"), and the official installer
+  rejects Android. Building on the phone is not an option either: the vendored libghostty-vt
+  needs Zig 0.16.0, Zig's aarch64-linux build is non-PIE too, and zig spawns LLD as a child
+  process, which the kernel blocks under qemu-user. `bin/herdr-termux` installs the
+  aarch64-linux-android build the zeachco/herdr-termux fork publishes instead (the termux port
+  on top of upstream master, cross-compiled in CI), checking the sha256 and the PIE/bionic
+  linkage. The termux variant seeds `~/.config/herdr/config.toml` directly (there is no Stow
+  link for configs/herdr on the phone) and then applies `herdr-config`.
 - **The Herdr server inherits a launchd environment on macOS** (Alacritty is started by launchd:
   `PATH=/usr/bin:/bin:/usr/sbin:/sbin`), so plugin commands and `[[keys.command]]` entries can
   only spawn things in those four directories unless the server was started with a real
