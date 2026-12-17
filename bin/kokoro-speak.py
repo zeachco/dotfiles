@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """In-process Kokoro speech: the path bin/ai-say takes when there is no daemon, or with
 KOKORO_ALLOW_LOAD=1. This LOADS the model (~1 GiB, 7-9 s), so bin/ai-say only runs it
-after an explicit opt-in; `los-tts speak` is the other one.
+after an explicit opt-in; `los tts speak` is the other one.
 
 Run by bin/ai-say with the venv interpreter -- never by hand:
     ~/.local/share/kokoro-tts/bin/python ~/dotfiles/bin/kokoro-speak.py

@@ -26,12 +26,11 @@
 Description=llama.cpp router on :7070
 Documentation=file:///home/olivier/dotfiles/docs/ryzen-llm-setup.md
 After=graphical-session.target
-# Every (re)start of this unit pulls in the resume helper, so a restart or a reboot
-# does not leave every client pointing at an empty router. llama-router-restore.service
-# declares After=llama-router.service and exits; Wants= is re-activated on each start,
-# which is exactly the point -- Restart=on-failure does not restart its dependents, but
-# it does re-run this line.
-Wants=llama-router-restore.service
+# The resume helper that used to hang off this line (llama-router-restore.service,
+# via los-snapshot.timer) moved into the los daemon, which watches the router's
+# process start time and replays the resident set when it comes up empty -- see
+# specs/los.md. The daemon has no Wants= on this unit: it must keep running while
+# the router is down, which is exactly when the replay has to notice it came back.
 
 [Service]
 Type=simple
@@ -56,12 +55,21 @@ Environment=LLAMA_CACHE=%h/.cache/llama.cpp-router
 #
 # --host 0.0.0.0: pi/opencode address this box as oli-llms.local, which resolves to the
 # LAN interface, not loopback. See docs/ryzen-llm-setup.md on exposure.
+#
+# --metrics: the prometheus endpoint. The router itself has no aggregate metrics;
+# it proxies /metrics?model=<id> to the child, and the flag propagates to every
+# child the router spawns (it is not in the router's reserved args). The los
+# daemon samples the cumulative counters (tokens_predicted_total,
+# prompt_tokens_total) per loaded model for the TUI's tok/s readout; a router
+# without the flag answers those requests with an error and the daemon shows no
+# speed. The Mac's plist has carried --metrics since the start.
 ExecStart=%h/dev/llama.cpp/build/bin/llama-server \
   --models-dir %h/models/llama \
   --models-preset %h/dotfiles/llamacpp/archlinux/models.ini \
   --models-max 8 \
   --models-memory-margin @MEMORY_MARGIN@ \
   --no-models-autoload \
+  --metrics \
   --host 0.0.0.0 \
   --port 7070 \
   -to 3600 \

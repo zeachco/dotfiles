@@ -64,7 +64,6 @@ good() { echo -e "${PASS}llama.cpp:${NORM} $*"; }
 # inside a devbox shell, and those are auto-entered on cd.
 . "$SCRIPT_DIR/../shared/_hw-gate.sh"
 . "$SCRIPT_DIR/../shared/_herdr-changelog.sh"
-. "$SCRIPT_DIR/../shared/_models.sh"
 
 if ! is_apple_silicon; then
   # Silent, like the Arch gate: a warning on every dotfiles_update on every other
@@ -266,7 +265,7 @@ good "built $(git rev-parse --short "$HEAD_SHA")"
 #
 # Rule: restart when the router holds no model, leave it alone when it holds one -- a
 # resident model is minutes of ingest to reload. A router this script cannot read counts
-# as loaded, never as idle. The kickstart below is what `los-restart`
+# as loaded, never as idle. The kickstart below is what `los restart`
 # (variants/osx/profile.sh) does; that function is not in scope here.
 #   LLAMACPP_RESTART=1   restart regardless            LLAMACPP_RESTART=0   never restart
 # bash 3.2: no arrays needed, no `read -i`, no ${var,,}.
@@ -282,13 +281,13 @@ why=
 case "${LLAMACPP_RESTART:-}" in
   1|y|yes) restart=y ;;
   0|n|no)
-    warn "not restarted (LLAMACPP_RESTART=0) -- when idle: los-restart" ;;
+    warn "not restarted (LLAMACPP_RESTART=0) -- when idle: los restart" ;;
   *)
-    # A router this script cannot read counts as loaded, never as idle: the shared
-    # reader (_models.sh) exits non-zero when the router does not answer or the body
-    # does not parse. "resident" = loaded, loading or sleeping -- a sleeping child is
-    # up and would have to reload its weights.
-    resident=$(_los_model_ids "http://127.0.0.1:7070" resident 3) || restart=n
+    # A router this script cannot read counts as loaded, never as idle: `los models`
+    # exits non-zero when the router does not answer or the body does not parse.
+    # "resident" = loaded, loading or sleeping -- a sleeping child is up and would
+    # have to reload its weights.
+    resident=$(los models --resident 2>/dev/null) || restart=n
     if [[ -z "$restart" ]]; then
       if [[ -z "$resident" ]]; then
         restart=y
@@ -296,7 +295,7 @@ case "${LLAMACPP_RESTART:-}" in
       else
         warn "not restarted -- $(printf '%s\n' "$resident" | wc -l) model(s) resident:"
         printf '%s\n' "$resident" | sed 's/^/    /'
-        warn "  when idle: los-restart"
+        warn "  when idle: los restart"
       fi
     else
       warn "not restarted -- cannot read the model list on :7070"

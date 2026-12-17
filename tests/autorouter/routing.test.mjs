@@ -111,7 +111,7 @@ test("a tier with nothing resident refuses with 503 tier_empty naming what to lo
 	assert.equal(out.body.error.code, "tier_empty");
 	assert.match(out.body.error.message, /no model of this tier is loaded/);
 	assert.match(out.body.error.message, /Available but not loaded: TestSmall-1B/);
-	assert.match(out.body.error.message, /los-load TestSmall-1B/);
+	assert.match(out.body.error.message, /los load TestSmall-1B/);
 });
 
 test("GET /health reports the upstream as healthy", async () => {

@@ -1,0 +1,26 @@
+# TEMPLATE -- installed to ~/.config/systemd/user/los.service by setup.sh in this
+# directory. No tokens: %h is systemd's own user-unit specifier for $HOME.
+#
+# The los daemon: one process that watches the llama.cpp router, keeps the
+# resident snapshot + measured footprints, replays them when the router comes up
+# empty, feeds herdr, and serves the control API on $XDG_RUNTIME_DIR/los.sock.
+# See specs/los.md.
+#
+# Deliberately NO Wants=/Requires= on llama-router.service: the daemon must keep
+# running (and keep recording intent) while the router is down -- that is exactly
+# when the replay has to notice it came back. After= only orders the two at boot.
+
+[Unit]
+Description=los -- llama.cpp router control daemon
+Documentation=file:///home/olivier/dotfiles/specs/los.md
+After=llama-router.service
+
+[Service]
+ExecStart=%h/.local/bin/los daemon
+Restart=always
+RestartSec=2
+# A poller, not a worker: never compete with a generation for CPU.
+Nice=10
+
+[Install]
+WantedBy=default.target

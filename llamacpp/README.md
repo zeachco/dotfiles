@@ -7,11 +7,12 @@ Local model serving. Only two machines in this repo run local models — an Appl
 
 ## Layout
 
-| Path              | What it is                                                                                                     |
-| ----------------- | -------------------------------------------------------------------------------------------------------------- |
-| `shared/`         | Cross-OS, sourced by the shell profile: `_llama.sh` (foreground launchers + verbs), `_los_menu.sh` (the `los` fzf menu), `_fetch-lib.sh` (HuggingFace download helper), `verify-models.sh` (GGUF integrity vs HF SHA-256), `clone.sh` (clones `~/dev/llama.cpp`, starts initial downloads), `_hw-gate.sh`, `autorouter.mjs` (the `auto` model alias, loopback :7080 — see [The auto router](#the-auto-router)) |
+| Path              | What it is                                                                                                                                                                      |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `shared/`         | Cross-OS helpers: `_fetch-lib.sh` (HuggingFace download helper), `verify-models.sh` (GGUF integrity vs HF SHA-256 sidecar), `clone.sh` (clones `~/dev/llama.cpp`, starts initial downloads), `_hw-gate.sh`, `_cap.sh` (the resource cap), `autorouter.mjs` (the `auto` model alias, loopback :7080 — see [The auto router](#the-auto-router)) |
+| `los/`            | The los daemon + TUI in Rust (the `los` binary): watches the router, keeps the resident snapshot + measured footprints, replays them when the router comes up empty, feeds herdr, serves the control API, and is the whole control surface (`los`, `los load`, `los drain`, …). Spec: [specs/los.md](../specs/los.md) |
 | `osx/`            | `setup.sh` (brew install + launchd user agent + wired-memory cap daemon), `osx.ini` presets, `install*.sh` + plist templates, `fetch-models-osx.sh` (opt-in via `LOS_FETCH_MODELS=1`), `update.sh` (build sync) |
-| `archlinux/`      | `setup.sh` (installs the router unit), `llama-router.service` template, `llama-autorouter.service` template (the `auto` alias), `models.ini` presets, `startup-profile.ini` (the thinking / classifier / summary baseline loaded on every router start), `fetch-models.sh`, `install.sh` (also retires the pre-2026-11-06 tier units and migrates `~/models/{light,heavy,cheap}` into `~/models/llama`), `los-snapshot.{service,timer}` + `llama-router-restore.service` (reload the startup profile and what was resident after a router restart — see [Keeping a loaded model loaded](#keeping-a-loaded-model-loaded-arch)), `update.sh` (checkout + Vulkan build sync, gated to the Strix Halo box) |
+| `archlinux/`      | `setup.sh` (installs the router unit), `llama-router.service` template, `llama-autorouter.service` template (the `auto` alias), `models.ini` presets, `startup-profile.ini` (the thinking / classifier / summary baseline loaded on every router start), `fetch-models.sh`, `install.sh` (also retires the pre-2026-11-06 tier units and migrates `~/models/{light,heavy,cheap}` into `~/models/llama`), `update.sh` (checkout + Vulkan build sync, gated to the Strix Halo box) |
 
 Everything is invoked with literal `bash` (not `$SHELL`) because the setup scripts are run
 through the user's shell, which would ignore the shebangs.
@@ -20,7 +21,7 @@ through the user's shell, which would ignore the shebangs.
 
 | Port   | Unit                   | Bind            | Models           | Notes |
 | ------ | ---------------------- | --------------- | ---------------- | ----- |
-| `:7070` | `llama-router.service` | `0.0.0.0` (LAN) | `~/models/llama` | `--no-models-autoload`, `--models-max 8`, `--models-memory-margin 20480`: nothing loads until `los` / `los-load` / pi's model picker asks; a load that would leave less than 20 GiB of GPU memory free (room for a game) evicts the idle least-recently-used model, or queues while every resident model is busy. The resource cap (`llamacpp_cap` in `profile.toml`, see `shared/_cap.sh`) replaces the 20 GiB with (100 - cap)% of the GPU memory and scales the thread count |
+| `:7070` | `llama-router.service` | `0.0.0.0` (LAN) | `~/models/llama` | `--no-models-autoload`, `--models-max 8`, `--models-memory-margin 20480`: nothing loads until `los` / `los load` / pi's model picker asks; a load that would leave less than 20 GiB of GPU memory free (room for a game) evicts the idle least-recently-used model, or queues while every resident model is busy. The resource cap (`llamacpp_cap` in `profile.toml`, see `shared/_cap.sh`) replaces the 20 GiB with (100 - cap)% of the GPU memory and scales the thread count |
 | `:7080` | `llama-autorouter.service` | `127.0.0.1` (loopback) | `auto` + every `:7070` id | `autorouter.mjs` (node, no deps): the `auto` alias that resolves per request to a model the box can serve now — see [The auto router](#the-auto-router) |
 
 One router since 2026-11-06. Before that there were three (light `:7070` with autoload,
@@ -34,9 +35,9 @@ Everything under `~/models/llama` is advertised, so that directory holds ONLY se
 models: drafts live in `~/models/drafts`, the Laya encoder in `~/models/laya`, parked
 weights in `~/models/retired`.
 
-The Mac runs a single router too (launchd agent, `osx.ini`), with autoload. It also runs the
-auto router on loopback `:7080` (launchd agent `com.zeachco.llama-autorouter`, installed by
-`osx/install-autorouter.sh`).
+The Mac runs a single router too (launchd agent, `osx.plist`), with autoload. It also runs
+the auto router on loopback `:7080` (launchd agent `com.zeachco.llama-autorouter`,
+installed by `osx/install-autorouter.sh`).
 
 ## The auto router
 
@@ -58,8 +59,8 @@ virtual model, `auto`, resolved **per request**:
 4. only other models resident → the one with the largest context;
 5. nothing resident → load `AUTOROUTER_DEFAULT` (`Qwen4-35B-A3B-Q4_K_M`) on the router and wait.
 
-`GET /v1/routing` shows the live decision (candidates, free GTT, loadavg, reason). The
-`auto` card in `GET /v1/models` mirrors the router's card shape for the current target
+`GET /v1/routing` shows the live decision (candidates, free GTT, loadavg, reason). The `auto`
+card in `GET /v1/models` mirrors the router's card shape for the current target
 (`status.args`, `architecture`, `context_length`), so `bin/llamacpp-sync` and pi's
 `llamacpp-discover` extension consume it unchanged: the `llamacpp-auto` provider is pi's
 default on this box (`llamacpp-auto/auto`), and a session collects the routed model's context
@@ -74,7 +75,7 @@ router holds nothing, so pi's self-heal (load-before-run) works through it.
 `auto-small`, `auto-fast` and `auto-smart` resolve to the first model of the tier that the
 router reports `loaded` or `sleeping` (preference order). A tier never loads anything. If no
 member is resident, the request fails with 503 `tier_empty`, and the message lists the members
-that exist but are not loaded, with the `los-load` command for each. Set the members with
+that exist but are not loaded, with the `los load` command for each. Set the members with
 `AUTOROUTER_TIER_<NAME>="a,b,c"` in `llama-autorouter.service` (an empty value removes a tier;
 a new name adds `auto-<name>`). Defaults are in the `TIERS` constant of `autorouter/config.mjs`. The
 tier cards are in `GET /v1/models`, and `GET /v1/routing` shows each tier's resident and missing
@@ -117,7 +118,7 @@ The gate fails closed. Where no arbiter answers (the mac has none), and for the 
 the arbiter does not cover, it reads the router itself (`/v1/models`, `/slots?model=…&autoload=false`)
 and blocks the `subagent` call unless a free slot is proven; its header has the rule.
 
-## Keeping a loaded model loaded (Arch)
+## Keeping a loaded model loaded
 
 `--no-models-autoload` means a model only ever becomes resident because something asked, so
 the interesting failure is the opposite one: the model you loaded disappearing while a client
@@ -125,27 +126,32 @@ is still using it. On 2026-11-06 that happened three times in a day, and it was 
 `sleep-idle-seconds` — it was **systemd-oomd killing the whole router unit** under user-slice
 memory pressure (the router is the largest holder, so it is the cgroup it picks). `Restart=on-failure`
 brings the router back in ~5 s, and `--no-models-autoload` means it comes back **empty**, so
-every client gets 400 "model is not loaded" until a human runs `los-load`. Three things close
+every client gets 400 "model is not loaded" until something loads again. Three things close
 that gap, in order of how much they cost:
 
 | Mechanism | Where | What it does |
 | --- | --- | --- |
 | Don't be the victim | `llama-router.service` | `ManagedOOMPreference=omit` takes the unit out of oomd's candidate list (the victim moves to something recoverable, e.g. a browser); `OOMPolicy=continue` keeps the router and its other models up if the kernel OOM killer picks a child |
-| Replay profile + resident set | `startup-profile.ini` + `los-snapshot.timer` → `los-restore`, `llama-router-restore.service` | The startup profile (`llamacpp/archlinux/startup-profile.ini`) declares the baseline set — the `thinking`, `classifier` and `summary` roles — and a minute-by-minute snapshot records what was resident (`${XDG_STATE_HOME:-~/.local/state}/llamacpp/resident`). On every router start — boot, crash, oom-kill, restart — that came up empty, los-restore loads the profile first, then the recorded ids the profile does not list, and only what fits in free GTT with `LOS_RESTORE_HEADROOM_GIB` (default 16) left for the desktop. `LOS_RESTORE=0` opts out |
+| Replay profile + resident set | `startup-profile.ini` + the los daemon | The startup profile (`llamacpp/archlinux/startup-profile.ini`) declares the baseline set — the `thinking`, `classifier` and `summary` roles — and the los daemon records what was resident (`${XDG_STATE_HOME:-~/.local/state}/los/resident`) every tick. When it sees the router come up empty — boot, crash, oom-kill, restart (the router process's start time tells) — it loads the profile first, then the recorded ids the profile does not list, and only what fits in free GTT with `LOS_RESTORE_HEADROOM_GIB` (default 16) left for the desktop. `LOS_RESTORE=0` opts out |
 | Heal the session | `configs/pi/.pi/agent/extensions/llamacpp-discover.ts` | Before a run starts, pi checks its own model against the router and reloads it (same memory gate as picking it) instead of letting the request fail — the wait is visible, the error is not |
 
 This is deliberately *not* autoload: the replay set is the startup profile plus what you had
-loaded, `los-drain` empties the snapshot (the profile comes back on the next start anyway),
+loaded, `los drain` empties the snapshot (the profile comes back on the next start anyway),
 and a router that already has something resident is left alone.
+
+The whole mechanism — the daemon, the TUI, the control API, the state files, the verbs — is
+specified in [specs/los.md](../specs/los.md). In short: `los` is the TUI, `los load/unload/
+drain/check/restart/tts` the verbs, and `los daemon` the one process that watches the router
+and keeps the intent files.
 
 ## How a request flows
 
 `llama-server` runs in **router mode** (no `-m`): it spawns a **child process per model** (a
 crash/OOM kills that child, not the endpoint) and proxies by the request's `model` field. On
-the Arch box a model has to be loaded first (`los`, `los-load`, `POST /models/load`, or picking
+the Arch box a model has to be loaded first (`los`, `los load`, `POST /models/load`, or picking
 it in pi); a request for an unloaded model is refused with 400. The Mac autoloads on first
 request. Model ids come from the directory/preset entry name, not the filename — check
-`GET /v1/models` rather than guessing.
+`GET /v1/models` (or `los models`) rather than guessing.
 
 ## Presets (`.ini`)
 
@@ -158,12 +164,12 @@ Three preset-only keys are not CLI args: `load-on-startup`, `stop-timeout`, `ded
 Two ordinary CLI args do most of the work of sharing one GPU between agents, and both are set
 per model in `models.ini` (2026-10-11): `sleep-idle-seconds` makes an idle child release its
 weights and KV and reload on the next request (so idle fan-out models stop pinning GTT; the
-router reports such a model as `sleeping`, which the `los` menu and `framework-rgb` must never
-probe with `/slots`, because that both wakes it and resets the idle timer — which is why
-nothing has actually slept on this box in 30 days of journal while `framework-rgb@<user>`
-polls every 2 s), and `kv-unified-per-slot` caps what one chat can
-take out of a shared KV pool (so one long conversation cannot starve the other slots).
-`models.ini`'s comments carry the measured load and re-ingest costs behind the values.
+router reports such a model as `sleeping`, which `los` and `framework-rgb` must never probe
+with `/slots`, because that both wakes it and resets the idle timer — which is why nothing has
+actually slept on this box in 30 days of journal while `framework-rgb@<user>` polls every 2 s),
+and `kv-unified-per-slot` caps what one chat can take out of a shared KV pool (so one long
+conversation cannot starve the other slots). `models.ini`'s comments carry the measured load and
+re-ingest costs behind the values.
 
 Per-slot context is `c / np` unless `kv-unified = true` — raising `np` without `kv-unified`
 silently quarters what a slot can actually hold, while clients keep advertising the full window
@@ -175,20 +181,21 @@ and fail mid-conversation. `bin/llamacpp-audit` enforces this invariant.
 fetch          llamacpp/<os>/fetch-models*.sh        resumable HF downloads into ~/models/llama (plus non-router models such as `~/models/laya`)
 fetch missing  bin/llamacpp-fetch-missing            plans the full recipe, including heavy models, then offers all missing models in fzf. Only selected models are fetched, and choices are per-run. In Herdr, `--ask --select-out` runs the picker in the visible pane and passes the selected recipe rows to the download workspace.
 verify         llamacpp/shared/verify-models.sh      SHA-256 vs the HF sidecar recorded at fetch
-check          los-check (llamacpp/shared/_llama.sh) the preset ini's sections vs the router's live ids: a dead section (ini declares a model the router does not serve) fails, a served model with no section is informational
-serve          router serves --models-dir            loads on request only (Arch); LLAMA_CACHE pinned so the cache cannot add models
+check          los check                             the preset ini's sections vs the router's live ids: a dead section (ini declares a model the router does not serve) fails, a served model with no section is informational
+serve          router serves --models-dir            loads on request only (Arch); LLAMA_CACHE pinned so the cache cannot add models. (`los serve` runs it in the foreground for dev.)
 sync clients   bin/llamacpp-sync  rebuilds pi/opencode model defs from /v1/models (incl. the `auto` alias from :7080)
 alias          llama-autorouter.service (:7080)  resolves `auto` per request to a resident model ([The auto router](#the-auto-router))
 pi discovery   configs/pi/.pi/agent/extensions/llamacpp-discover.ts  pi re-reads the router's /v1/models itself at startup (models.json = offline fallback) and loads a picked model when it fits
-restart all    los-restart-all    (los → restart) restarts the router daemon, reachable or not
+restart        los restart                           restarts the router daemon, reachable or not
 audit          bin/llamacpp-audit                    ~/models vs INI presets vs client configs must agree
 ```
 
 Marking several models in `los` loads them **4 at a time** (`LOS_LOAD_PARALLEL`; `=1` restores
 the serial batch). Each model is its own child process, so the router parallelizes loads whether
-the menu does or not — serializing there only added the sum of the load times. What is kept: a
+the TUI does or not — serializing there only added the sum of the load times. What is kept: a
 failing round still stops the batch (memory), and `los` still runs every unload as a group
-before the first load. What is not metered: up to 4 loads allocate at once, so the preview's
+before the first load (a marked "unload GLM + load qwen3.8" is a swap, and it only fits if the
+memory is freed first). What is not metered: up to 4 loads allocate at once, so the preview's
 fits / does-NOT-fit line is the only brake before you mark a batch.
 
 Laya is kept outside the llama.cpp router tiers because it is a ggmlc decision/encoder model,
@@ -221,18 +228,20 @@ daemon's blob store).
 `update.sh` (per-OS) runs from the variant setup on every `dotfiles_update`: fast-forwards
 `~/dev/llama.cpp` and rebuilds when the build is stale, tracked by a **stamp file written only
 after a successful build** (never mtime comparison). After a successful build it restarts the
-router by itself, without asking: it restarts when the router holds no model, and leaves it on the
-old binary (with a reminder listing what is resident) when it holds one. A router it cannot reach
-counts as loaded, never as idle. Nothing here waits for input, so no `dotfiles_update` hangs. It
-never rewrites history; on the Arch box it is additionally gated to Strix Halo hardware. Knobs:
-`LLAMACPP_SKIP_UPDATE`, `LLAMACPP_BUILD_FORCE`, `LLAMACPP_REF`, `LLAMACPP_BUILD_JOBS`,
-`LLAMACPP_RESTART` (`1` restart whatever is loaded, `0` never restart).
+router by itself, without asking: it restarts when the router holds no model, and leaves it on
+the old binary (with a reminder listing what is resident) when it holds one. A router it cannot
+reach counts as loaded, never as idle. Nothing here waits for input, so no `dotfiles_update`
+hangs. It never rewrites history; on the Arch box it is additionally gated to Strix Halo
+hardware. Knobs: `LLAMACPP_SKIP_UPDATE`, `LLAMACPP_BUILD_FORCE`, `LLAMACPP_REF`,
+`LLAMACPP_BUILD_JOBS`, `LLAMACPP_RESTART` (`1` restart whatever is loaded, `0` never restart).
 Why the stamp file exists: a half-finished rebuild once served a build six days older than the
 checkout, and only new-architecture models failed.
 
 ## Deep documentation
 
+- [specs/los.md](../specs/los.md) — the los daemon/TUI spec: commands, control API, state
+  files, replay semantics, install.
 - [docs/ryzen-llm-setup.md](../docs/ryzen-llm-setup.md) — the Strix Halo runbook: GTT unlock,
   backend choice (Vulkan vs ROCm), speculative decoding, per-model measurements, incidents.
-- File headers are the local manual: `models.ini` explains every model's budget, `_los_menu.sh`
-  explains the menu's safety properties, `install.sh` (per-OS) explains the service contract.
+- File headers are the local manual: `models.ini` explains every model's budget, `specs/los.md`
+  explains the daemon's safety properties, `install.sh` (per-OS) explains the service contract.

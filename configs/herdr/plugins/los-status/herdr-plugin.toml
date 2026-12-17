@@ -1,35 +1,35 @@
-# los-status: local-AI load at a glance, the same indicators as the `los` menu
-# (busy/total slots per loaded model, green idle / yellow partial / red maxed) plus
-# amdgpu temperature, GPU busy and GTT usage. Herdr plugins (v1) cannot add a sidebar
-# section, so this ships as a pane (split or popup) and a one-line tab-bar summary
-# (see `los-status --line`; wired by bin/herdr-config ensure-los-status).
+# los-status: the herdr face of the los daemon (llamacpp OS -- see specs/los.md).
+# The daemon does the watching and the reporting (tab label, sidebar tokens); this
+# plugin only provides the entry points herdr needs: the once-per-session startup
+# hook, the `los` tab (the TUI), and the resources popup. The python reporter that
+# used to live here is gone -- one process watches the router now.
 id = "zeachco.los-status"
 name = "los status"
-version = "0.1.0"
+version = "0.2.0"
 min_herdr_version = "0.9.0"
 description = "llama.cpp slots, Kokoro, GPU temp/load/memory"
 platforms = ["linux", "macos"]  # macOS: slot counts only, no GPU sysfs
 
-# Once per Herdr session start: open the los tab (in the "monitoring" workspace) so the
-# sidebar entry comes back on its own. Skipped when a "resources" agent exists.
+# Once per Herdr session start: open the los tab (in the "monitoring" workspace)
+# so the sidebar entry comes back on its own. Skipped when a "resources" agent
+# exists. `los herdr startup` is idempotent.
 [[startup]]
-command = ["python3", "los-status", "--startup"]
+command = ["./los-startup"]
 
-# The `los` menu in its own tab, with the reporter beside it and nvtop in the last third (see
-# los() and _los_menu_gpu_pane in llamacpp/shared/_los_menu.sh): that pair is what the sidebar
-# "resources" entry and the "los - busy/total slots" tab label come from. Typing `los` elsewhere
-# focuses this tab instead of opening a second one, so a tab opened by this hook also picks up
-# the GPU split on the next `los` (it is guarded on the tab still having one pane).
+# The los TUI in its own tab. The daemon renames the tab "los - busy/total slots"
+# and feeds the sidebar tokens; typing `los` elsewhere focuses this tab instead of
+# opening a second one (the TUI does the handover, LOS_TAB=1 marks this one).
 [[panes]]
 id = "los"
 title = "los"
 placement = "tab"
 command = ["./los-tab"]
 
+# The one-screen resources view: the daemon's numbers, rendered once.
 [[panes]]
 id = "peek"
 title = "resources"
 placement = "popup"
 width = 44
 height = 12
-command = ["python3", "los-status", "--once", "--wait"]
+command = ["./los-peek"]

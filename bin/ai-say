@@ -17,7 +17,7 @@ It never loads the model on its own. Kokoro shares this box's one budget (RAM) w
 llama.cpp router, and a load is ~1 GiB plus a few seconds of every core -- too expensive
 for a nicety asked for mid-turn. So `ai-say` speaks only against a model that is ALREADY
 loaded (asked the daemon: loaded true), and says so and exits 3 otherwise. Load it with
-`los-tts load` (or the `kokoro` row in `los`); `los-tts speak` and KOKORO_ALLOW_LOAD=1
+`los tts load` (or the `kokoro` row in `los`); `los tts speak` and KOKORO_ALLOW_LOAD=1
 are the explicit opt-ins that may still load it.
 
 Rebuilt from bash in Python 2026-12-09 (complexity-pass backlog 07-language.md):
@@ -411,7 +411,7 @@ def kokoro_state():
 
 def gate_message(state):
     print("ai-say: kokoro is not loaded (%s), so nothing was spoken -- ai-say does not load it." % state, file=sys.stderr)
-    print("  make it talk:  los-tts load        (or the 'kokoro' row in the los menu)", file=sys.stderr)
+    print("  make it talk:  los tts load        (or the 'kokoro' row in the los menu)", file=sys.stderr)
     print("  one-off load:  KOKORO_ALLOW_LOAD=1 ai-say TEXT", file=sys.stderr)
 
 

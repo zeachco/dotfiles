@@ -105,27 +105,48 @@ keys_table() {
   ' "$HERDR_KEYMAP"
 }
 
-# The los-status plugin (configs/herdr/plugins/los-status): local-AI load at a glance.
-# Three pieces, each idempotent: the plugin link (its panes), a one-line summary in
-# the tab bar (`[ui] tab_bar_right`, re-run every few seconds, plain text only), and a
-# prefix+g popup with the coloured per-model view. The GPU numbers are amdgpu sysfs, so
-# on macOS only the slot counts show (the reporter clears $res). The [[keys.command]] table is appended rather than patched because
-# toml_set only knows single keys and ensure-keys replaces only the [keys] table.
+# The los-status plugin (configs/herdr/plugins/los-status): the herdr face of the
+# los daemon (specs/los.md). Three pieces, each idempotent: the plugin link (its
+# panes), a one-line summary in the tab bar (`[ui] tab_bar_right`, re-run every
+# few seconds, plain text only), and a prefix+g popup with the coloured view. The
+# GPU numbers are amdgpu sysfs, so on macOS only the slot counts show. The daemon
+# does the reporting now (tab label + sidebar tokens); these commands only render.
+# The [[keys.command]] table is appended rather than patched because toml_set only
+# knows single keys and ensure-keys replaces only the [keys] table.
 LOS_STATUS_DIR="$DOTFILES_PATH/configs/herdr/plugins/los-status"
 ensure_los_status() {
   command -v herdr >/dev/null 2>&1 || return 0
+  # The los binary lives on the local-model boxes (llamacpp/los/setup.sh); on a box
+  # without it there is nothing to wire.
+  command -v los >/dev/null 2>&1 || return 0
   herdr plugin list 2>/dev/null | grep -q zeachco.los-status \
     || herdr plugin link "$LOS_STATUS_DIR" >/dev/null
   toml_set ui tab_bar_right \
-    "[{ type = \"command\", command = \"python3 $LOS_STATUS_DIR/los-status --line\", interval_seconds = 3, timeout_seconds = 5 }, { type = \"datetime\", format = \"%H:%M\" }]"
-  # Agent sidebar rows for the tokens the pane reports ($res, $m1..$m10). Every other
-  # agent leaves them unreported, so for them these rows simply do not render.
+    "[{ type = \"command\", command = \"los status --line\", interval_seconds = 3, timeout_seconds = 5 }, { type = \"datetime\", format = \"%H:%M\" }]"
+  # Agent sidebar rows for the tokens the daemon reports ($res, $m1..$m10). Every
+  # other agent leaves them unreported, so for them these rows simply do not render.
   local rows='[["state_icon", "machine", "workspace", "tab"], ["agent"], [{ token = "$res", dim = true }]'
   local i rules='rules = [{ starts_with = "○", fg = "#a6e3a1" }, { starts_with = "◐", fg = "#f9e2af" }, { starts_with = "●", fg = "#f38ba8" }]'
   for i in 1 2 3 4 5 6 7 8 9 10; do rows="$rows, [{ token = \"\$m$i\", $rules }]"; done
   toml_set ui.sidebar.agents rows "$rows]"
-  if ! grep -q 'los-status --once --wait' "$HERDR_CONFIG"; then
-    printf '\n[[keys.command]]\nkey = "prefix+g"\ntype = "popup"\ncommand = "python3 %s/los-status --once --wait"\ndescription = "local AI load (los status)"\nwidth = 48\nheight = 12\n' "$LOS_STATUS_DIR" >>"$HERDR_CONFIG"
+  # Drop the popup block wired to the old python reporter, if this config still has
+  # one, so the new block below is the only prefix+g popup.
+  if grep -q 'los-status --once --wait' "$HERDR_CONFIG"; then
+    awk '
+      /^\[\[keys\.command\]\]$/ { hold = 1; buf = ""; next }
+      hold {
+        buf = buf $0 "\n"
+        if ($0 ~ /^height = /) {
+          hold = 0
+          if (buf !~ /los-status --once --wait/) printf "%s", buf
+        }
+        next
+      }
+      { print }
+    ' "$HERDR_CONFIG" >"$HERDR_CONFIG.tmp" && mv "$HERDR_CONFIG.tmp" "$HERDR_CONFIG"
+  fi
+  if ! grep -q 'los status --once --wait' "$HERDR_CONFIG"; then
+    printf '\n[[keys.command]]\nkey = "prefix+g"\ntype = "popup"\ncommand = "los status --once --wait"\ndescription = "local AI load (los status)"\nwidth = 48\nheight = 12\n' >>"$HERDR_CONFIG"
   fi
   reload
   echo "Herdr los-status: linked, tab bar line, agent sidebar rows, prefix+g popup"

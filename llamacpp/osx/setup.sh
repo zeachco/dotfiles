@@ -79,6 +79,11 @@ bash "$SCRIPT_DIR/install.sh" ||
 bash "$SCRIPT_DIR/install-autorouter.sh" ||
   echo -e "${FAIL}llama auto router install failed${NORM}"
 
+# The los daemon (specs/los.md): build + install the binary and its launchd agent.
+# Incremental: a dotfiles_update with no los source change relinks nothing.
+bash "$SCRIPT_DIR/../los/setup.sh" ||
+  echo -e "${FAIL}los daemon install failed${NORM}"
+
 # The model set (~43 GB) is NOT fetched here by default. install_profile runs this
 # file on every `dotfiles_update`, there is no consent step anywhere in the setup
 # flow, and the router does not need models to start -- verifying it boots and

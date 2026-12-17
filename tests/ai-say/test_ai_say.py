@@ -631,26 +631,6 @@ class TestSocketPathRule(SayTest):
         self.assertEqual(len(speaks), 1)
         self.assertEqual(speaks[0]["text"], "hello")
 
-    def test_los_tts_socket_mirror_follows_the_rule(self):
-        """llamacpp/shared/_llama.sh carries the same rule for los-tts; source it and
-        check all three branches."""
-        llama = os.path.join(REPO, "llamacpp", "shared", "_llama.sh")
-
-        def sock(env):
-            proc = subprocess.run(
-                ["bash", "-c", 'source "$1"; _los_tts_socket', "bash", llama],
-                env=env, capture_output=True, text=True, timeout=10)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            return proc.stdout.strip()
-
-        base = dict(os.environ)
-        base.pop("KOKORO_SOCKET", None)
-        base["XDG_RUNTIME_DIR"] = "/some/xdg"
-        self.assertEqual(sock(base), "/some/xdg/kokoro-tts.sock")
-        base.pop("XDG_RUNTIME_DIR")
-        self.assertEqual(sock(base), "/tmp/kokoro-tts-%d.sock" % os.getuid())
-        base["KOKORO_SOCKET"] = "/custom/k.sock"
-        self.assertEqual(sock(base), "/custom/k.sock")
 
 
 if __name__ == "__main__":

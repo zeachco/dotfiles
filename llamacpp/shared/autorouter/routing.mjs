@@ -67,10 +67,10 @@ export async function route() {
       return { ...obs, target: DEFAULT_MODEL, card, reason: `nothing resident; loaded ${DEFAULT_MODEL}` };
     }
     if (s === "failed") {
-      throw new HttpError(503, `${DEFAULT_MODEL} failed to load on the router; check: los-load ${DEFAULT_MODEL}`);
+      throw new HttpError(503, `${DEFAULT_MODEL} failed to load on the router; check: los load ${DEFAULT_MODEL}`);
     }
   }
-  throw new HttpError(503, `timed out waiting for ${DEFAULT_MODEL} to load; check: los-load ${DEFAULT_MODEL}`);
+  throw new HttpError(503, `timed out waiting for ${DEFAULT_MODEL} to load; check: los load ${DEFAULT_MODEL}`);
 }
 
 /**
@@ -98,7 +98,7 @@ export async function observeTier(alias) {
 
 /** The 503 for a tier with nothing resident: names what to load by hand. */
 export function tierEmptyError(d) {
-  const load = d.missing.map((id) => `los-load ${id}`).join("  |  ");
+  const load = d.missing.map((id) => `los load ${id}`).join("  |  ");
   const parts = [`${d.alias}: no model of this tier is loaded.`];
   if (d.missing.length > 0) parts.push(`Available but not loaded: ${d.missing.join(", ")}. Load one: ${load}`);
   else parts.push("None of its models exist on the router.");

@@ -47,6 +47,12 @@ bash "$SCRIPT_DIR/update.sh" ||
 bash "$SCRIPT_DIR/install.sh" ||
   echo -e "\033[0;31mllama router install failed\033[0m"
 
+# The los daemon (specs/los.md): build + install the binary and its unit, retire
+# the resume pair it replaced, seed the measured-footprint cache. Incremental: a
+# dotfiles_update with no los source change relinks nothing.
+bash "$SCRIPT_DIR/../los/setup.sh" ||
+  echo -e "\033[0;31mlos daemon install failed\033[0m"
+
 # Refresh pi's llamacpp provider from the live router. Only on the Strix Halo box
 # -- the CPU half of that gate is the hardware gate at the top of this file, so only
 # the omarchy half is left here: the provider points at THIS machine, and on any other

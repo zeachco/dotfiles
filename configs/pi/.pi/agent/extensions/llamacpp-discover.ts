@@ -19,10 +19,10 @@
  *
  * Selecting a llamacpp model that the router reports `unloaded` (the router runs
  * --no-models-autoload, so a request would fail with 400 "model is not loaded") loads
- * it the way `los-load` does — POST /models/load, then poll until `loaded` — but only
+ * it the way `los load` does — POST /models/load, then poll until `loaded` — but only
  * when it fits: its footprint (the figure `los` measured when it was last resident, or
  * its weights on disk) is checked against free GPU memory (amdgpu GTT via sysfs). When
- * it does not fit, or the check is impossible, pi warns and prints the `los-load`
+ * it does not fit, or the check is impossible, pi warns and prints the `los load`
  * command to run by hand instead of OOMing the box under someone else's model.
  *
  * Self-healing: before a run starts, the current llamacpp model is checked against the
@@ -105,7 +105,7 @@ const ROUTERS =
 				: [LOCAL_ROUTER, AUTO_ROUTER];
 /** The router's own endpoints (POST /models/load, …) live beside /v1, not under it. */
 const routerRoot = (baseUrl: string) => baseUrl.replace(/\/v1\/?$/, "");
-/** `los-load` targets :7070 unless told otherwise, so only that URL is bare. */
+/** `los load` targets :7070 unless told otherwise, so only that URL is bare. */
 const DEFAULT_ROUTER = LOCAL_ROUTER.baseUrl;
 
 const FETCH_TIMEOUT_MS = 3000;
@@ -116,8 +116,8 @@ const LOAD_POLL_MS = 3000;
 // every load a failure. ~9 s of grace at LOAD_POLL_MS.
 const LOAD_GRACE_POLLS = 3;
 const LOAD_TIMEOUT_MS = 10 * 60 * 1000;
-/** Written by the `los` menu whenever it sees a model resident: id<TAB>bytes pinned as GTT. */
-const MEASURED_TSV = join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "los-menu", "resident.tsv");
+/** Written by the los daemon whenever it sees a model resident: id<TAB>bytes pinned as GTT. */
+const MEASURED_TSV = join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "los", "resident.tsv");
 const DEFAULT_CONTEXT = 131_072;
 const DEFAULT_MAX_TOKENS = 16_384;
 const PI_HIDDEN = /^gemma-4-/i;
@@ -316,8 +316,8 @@ function footprint(live: LiveModel): { need: number; measured: boolean } {
 }
 
 function loadCommand(baseUrl: string, id: string): string {
-	// los-load targets :7070 by default; any other router needs the override.
-	return baseUrl === DEFAULT_ROUTER ? `los-load ${id}` : `LOS_URL=${routerRoot(baseUrl)} los-load ${id}`;
+	// los load targets :7070 by default; any other router needs the override.
+	return baseUrl === DEFAULT_ROUTER ? `los load ${id}` : `LOS_URL=${routerRoot(baseUrl)} los load ${id}`;
 }
 
 async function routerStatus(baseUrl: string, id: string): Promise<LiveModel | undefined> {
@@ -502,11 +502,11 @@ export default function (pi: ExtensionAPI) {
 	// kills when the user slice is under pressure (three times on 2026-11-06). Restart brings
 	// it back in ~5 s and --no-models-autoload makes it come back with NOTHING resident, so
 	// the next request of a live session used to fail with 400 "model is not loaded".
-	// systemd's los-restore reloads the recorded set in the background; this makes the same
+	// the los daemon replays the recorded set in the background; this makes the same
 	// recovery work for a session that is in front of someone, and makes it wait instead of
 	// surfacing a provider error: one cheap GET before the run, and if the model this session
 	// is on is unloaded, load it and wait -- with the same memory gate as model_select, so a
-	// model that does not fit is a warning with the los-load command, not an OOM.
+	// model that does not fit is a warning with the los load command, not an OOM.
 	//
 	// The cooldown is per process and throttles only the status check, never the reload (that
 	// is awaited here, so the run starts against a resident model). before_agent_start fires
@@ -526,7 +526,7 @@ export default function (pi: ExtensionAPI) {
 			state = (await routerStatus(r.baseUrl, model.id))?.status?.value;
 		} catch {
 			// The router is not answering to a status probe right now. Do not block a run on
-			// that: the request itself will say what happened, and los-restore is on it.
+			// that: the request itself will say what happened, and the daemon replay is on it.
 			return;
 		}
 		if (state === "unloaded") {

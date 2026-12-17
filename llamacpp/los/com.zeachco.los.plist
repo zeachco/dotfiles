@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  TEMPLATE -- installed to ~/Library/LaunchAgents by setup.sh in this directory.
+
+  launchd performs NO variable expansion: @HOME@ is substituted at install time.
+  The los daemon on macOS: same job as the systemd unit (specs/los.md), minus the
+  GTT/fdinfo reads, which have no macOS equivalent and degrade to no-ops.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.zeachco.los</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>@HOME@/.local/bin/los</string>
+    <string>daemon</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>@HOME@</string>
+
+  <!-- launchd hands agents /usr/bin:/bin:/usr/sbin:/sbin and reads no shell
+       profile; the daemon shells out to herdr/systemctl at most, both standard. -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+
+  <!-- Aqua, like the router: the daemon feeds the herdr session, which lives in
+       the GUI session. -->
+  <key>LimitLoadToSessionType</key>
+  <array>
+    <string>Aqua</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <!-- Unconditional restart: the daemon is the one process that must not stay
+       down (the replay and the herdr reporting die with it). launchd throttles
+       respawns, so a permanent failure shows up as a slow crash loop in the log. -->
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <!-- One file for both streams; launchd does not rotate these. -->
+  <key>StandardOutPath</key>
+  <string>@HOME@/Library/Logs/los/daemon.log</string>
+  <key>StandardErrorPath</key>
+  <string>@HOME@/Library/Logs/los/daemon.log</string>
+</dict>
+</plist>

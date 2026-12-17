@@ -65,6 +65,8 @@ Three things close the gap, cheapest first (table in
    autoload: the set is what you had loaded, `los-drain` empties it, `LOS_RESTORE=0` opts out,
    and a router that already has something resident is left alone. `GET /v1/models` is one of
    the endpoints that bypass sleep and post no task, so the poller cannot keep a model awake.
+   (2026-12-17: the snapshot + replay moved into the los daemon — `los.service`; the timer and
+   the restore unit are retired, the semantics above are unchanged. See specs/los.md.)
 3. **Heal the session in front of someone.** pi's `llamacpp-discover` extension now checks its
    own model against the router in `before_agent_start` and reloads it -- same memory gate as
    picking it, so an ill-fitting model is still a warning plus the `los-load` command -- which
@@ -97,19 +99,15 @@ priority short of a root helper. See `bin/gpu-cap` for why clocks are the wrong 
 - `~/dev/llama.cpp` on **`master`**, built in `build/` with **`GGML_VULKAN=ON`,
   `GGML_HIP=OFF`** — Vulkan only. `llamacpp/archlinux/update.sh` fast-forwards and
   rebuilds it on every `dotfiles_update`; see "Keeping the build current" below.
-- `llamacpp/shared/_llama.sh` defines the foreground **server** launcher `los-server` over the
-  `_los_router` helper, plus the verbs `los-load` / `los-drain`, which talk to a router that is
-  already running, and `los-models` / `los-check`, which list the served ids and diff the
-  preset ini's sections against them (dead sections fail; sectionless models are
-  informational). The original fzf launcher over the old inference
-  daemon's model list was deleted along with that daemon — see "Retiring the old inference
-  daemon".
-- `llamacpp/shared/_los_menu.sh` defines **`los`**, one fzf menu over the router: drain
-  idle / load / unload / logs, then every model with its state. Hovering previews the model's
-  `.ini` section, context and slot layout, KV layout, and what it costs to load. See "The `los`
-  menu" below. (Plain `los` was the light-tier launcher until 2026-09-10; it is now
-  `los-server-light`, and the `los-server-*` prefix marks the three that start a server rather
-  than inspect one.)
+- The whole control layer is the **los binary** (`llamacpp/los/`, Rust; spec:
+  [specs/los.md](../specs/los.md)): `los` is the TUI (one list of every model with state,
+  memory and a preview; marked batches; drain idle; restart), `los daemon` is the background
+  process (systemd --user unit `los.service`) that watches the router, keeps the resident
+  snapshot + measured footprints, replays them when the router comes up empty, and feeds
+  herdr. The verbs are `los load` / `los unload` / `los drain [--idle]` / `los models` /
+  `los check` / `los restart` / `los tts` / `los status`; `los serve` runs the router in the
+  foreground for dev. The old `_llama.sh` verbs, the `_los_menu.sh` fzf menu and the
+  `los-status` python reporter were deleted 2026-12-17 — see "The `los` TUI and daemon" below.
 - `~/models/llama/DeepSeek-V4-Flash-chat-v2/…-chat-v2-imatrix-fixed.gguf` — **90.9 GiB** published
   hand-tuned mixed quant (layers 37–42 experts Q4_K, other expert layers IQ2_XXS gate/up,
   Q2_K down, attn-proj/shared-experts/output Q8). Fetched from
@@ -163,7 +161,7 @@ Design consequences, each one paid for by that:
   `GET /v1/models` on `:7070`: no resident model → restart; any resident model (loaded,
   loading, or sleeping) → leave the old binary running and print the ids plus the restart
   command. A router it cannot reach counts as loaded, never as idle. A resident model is
-  minutes of ingest, and los-snapshot would replay the whole resident set right after a
+  minutes of ingest, and the los daemon would replay the whole resident set right after a
   restart, so an empty router is the only restart that costs nothing. Worth doing at the next
   break when it declines: the router forks a child per model, so after a relink a newly
   loaded child runs new code under a parent still mapped to the old. `LLAMACPP_RESTART=1`
@@ -268,93 +266,82 @@ then open a new shell — an existing shell keeps the old `AI_LLAMA_URL`); and
 `/slots?model=…&autoload=false` every 2 s (`POLL_SECONDS`) — that is the steady "proxying
 request" line in the router journal, not a client.
 
-## The `los` menu
+## The `los` TUI and daemon
 
-`los` (in `llamacpp/shared/_los_menu.sh`) is one fzf entry point over all three routers. The
-los-* verbs are still the scriptable interface and the menu calls them; this exists because
-remembering which of `los-load` / `los-drain` / `los-server-heavy` did what was the actual
-friction.
+Since 2026-12-17 the whole control layer is one Rust binary, `los` (`llamacpp/los/`, spec:
+[specs/los.md](../specs/los.md)): a daemon that watches the router and a TUI that shows what
+it sees. The fzf menu, the los-* shell verbs and the python reporter it replaced are gone.
 
 ```
-GPU 33.1 GiB free of 125.1 GiB GTT  ·  1 loaded (DeepSeek-V4-Flash-chat-v2)
-  drain idle        unload what nobody is generating on
-  refresh           read the router again and redraw this menu
-  load              pick from the models that are not resident
-  unload            pick from the models that are resident
-  logs              follow a router's journal
-  ──────────────────────────────────────────
-  heavy  DeepSeek-V4-Flash-chat-v2   busy      91.5 GiB GTT
-  light  qwen3.8                     unloaded  15.7 GiB on disk
+GPU 33.1 GiB free of 125.1 GiB GTT  ·  75 C  ·  gpu 93%  ·  2/8 slots
+  0/4  Qwen3-4B-Q4_K_M          loaded    11.8 GiB GTT
+  1/8  Qwen4-35B-A3B-Q4_K_M     busy      46.7 GiB GTT
+       DeepSeek-V4-Flash-chat-v2  unloaded  90.9 GiB on disk
 ```
 
-Enter on a model toggles it; the actions open a filtered sub-picker. **Tab marks several
-models** — in the main list and in the load/unload pickers alike. Hovering anything
-previews it — for a model: its `.ini` section, resolved context and slot count, whether the KV
-pool is shared (`kv-unified`) or split per slot, KV quantization, offload, live slot state, and
-what it costs to load.
+`los` is the TUI: every model with its state, slots and memory, a preview carrying the `.ini`
+section, context and slot layout, KV layout and what it costs to load, marked batches
+(`space` marks, `enter` toggles), `D` drain idle, `R` restart, `/` filter. `los daemon` is the
+background process (systemd --user `los.service`, launchd agent on the Mac); `los load`,
+`los unload`, `los drain`, `los models`, `los check`, `los restart`, `los tts`, `los status`
+are the verbs scripts and shells use, and `los serve` runs the router in the foreground for
+dev.
 
 Three details that make it safe to open while the box is busy:
 
-- **Everything comes from one `/v1/models` call per tier.** The router reports `status.args`
+- **Everything comes from one `/v1/models` call per router.** The router reports `status.args`
   and `status.preset` for *unloaded* models too, so a 91 GiB model previews its full
-  configuration without being touched. Previews are pre-rendered files, so hovering never
-  re-queries a router.
+  configuration without being touched. The daemon polls every 2 s; the TUI renders the daemon's
+  snapshot, so hovering never re-queries a router.
 - **`&autoload=false` on every `/slots` probe.** A model can unload between the `/v1/models`
   snapshot and the liveness probe; without the guard, asking a router for slot state *reloads*
-  the model. Opening a menu must never trigger a multi-GiB load. Same guard `framework-rgb`
-  polls with (see "Ports").
-- **The `logs` action follows the daemons**, i.e. the systemd `--user` units in the Ports table.
-  A tier started by hand with `los-server-<tier>` is not a unit and has no journal — its output
-  goes to the terminal it was started in.
+  the model. Opening a view must never trigger a multi-GiB load. Sleeping models are never
+  probed at all. Same guard `framework-rgb` polls with (see "Ports").
 - **Footprints are measured, never estimated.** (Since 2026-11-07 the router measures too: `--models-memory-margin`.) Weights-on-disk badly understates what a model
   needs — `qwen3.8` is 15.7 GiB of weights and ~40 GiB resident once its KV pool exists. Real
   GTT is read from the child's fdinfo (amdgpu pins GPU memory outside RSS, so `ps` shows ~42 MiB
-  for a 91 GiB model) and cached in `~/.cache/los-menu/resident.tsv`, so an unloaded model shows
+  for a 91 GiB model) and cached in `~/.cache/los/resident.tsv` (the old menu's
+  `~/.cache/los-menu/resident.tsv` was merged into it on install), so an unloaded model shows
   `needs 27.1 GiB to load — fits, 33.1 GiB free` from the last time it was actually resident. A
   model never yet loaded says so rather than guessing: KV cost per token is arch-specific (MLA,
-  hybrid attention, quantized KV all change it) and a wrong guess is what OOMs the box.
+  hybrid attention, quantized KV all change it) and a wrong guess is what OOMs the box. pi's
+  `llamacpp-discover` reads the same file for its memory gate.
 
 Two rules make a multi-selection predictable. **Unloads always run before loads**, whatever
 order you marked things in: marking "unload GLM" and "load qwen3.8" together is a *swap*, and
 it only fits if the memory is freed first — the routers share no budget, so obeying selection
 order here is exactly the OOM below. And **a failed load stops the batch**, because the cause is
-almost always memory and every later load would fail identically. Actions can't be marked
-alongside models (they are one at a time); the separator row is ignored rather than an error.
+almost always memory and every later load would fail identically. Loads go in rounds of
+`LOS_LOAD_PARALLEL` (default 4).
 
 `drain idle` unloads only models with no slot generating, so it will not kill a request in
 flight. It is **not** a fence: autoload means the next request pulls a model straight back. To
-keep a tier down for a heavy session, stop its unit. See the incident below.
+keep a model down for a heavy session, `los drain` it and leave it down. See the incident below.
 
-### Herdr: `los` in its own tab, and the `resources` sidebar entry
+### Herdr: the `los` tab, and the `resources` sidebar entry
 
-Inside Herdr, `los` opens the menu in a **new tab** (`herdr tab create`, then `los; exit` in it;
-`LOS_TAB=1` marks the copy that draws the menu) — **or focuses the los tab already open**, because
-the reporter renames whatever tab holds the menu and a second one would report the same numbers.
-Either way it runs a reporter beside the menu,
-`configs/herdr/plugins/los-status/los-status --report`, every 2 s:
+Inside Herdr, typing `los` in any pane **focuses the open `los` tab** or creates one
+(`LOS_TAB=1` marks the tab, so a re-typed `los` does not stack a second TUI). The daemon is
+the reporter now — one process, no reporter shell — and every 2 s it:
 
-- the tab is renamed `los - <busy>/<total> slots` (loaded models' slots plus Kokoro's one);
-- the pane registers itself as an agent named `resources` and reports `$res` (temp / gpu busy
-  / GTT used) and `$m1..$m10`, one per loaded model and Kokoro — `○` idle, `◐` generating, `●`
-  every slot busy — which the agents sidebar renders as extra rows (green / yellow / red rules
-  written by `bin/herdr-config ensure-los-status`). Herdr plugins (v1) cannot draw sidebar UI;
-  a pane-as-agent with tokens is the way in, so the entry lives as long as the tab does;
-- the fzf header is refreshed over fzf's `--listen` socket (`change-header`), which leaves
-  marked rows alone. The list itself is still the snapshot taken when the menu opened.
-- the tab is menu **plus** monitor: `nvtop` gets the last third (`herdr pane split --direction
-  right --ratio $LOS_GPU_RATIO`, default 0.6667 = the menu's share; `LOS_GPU_CMD` overrides what
-  runs there). The split happens before fzf starts — `pane split` resizes synchronously and fzf
-  reads the size at startup, so the menu opens narrow rather than being resized mid-draw — and
-  only while the tab is a single pane, because that shell carries `LOS_TAB=1` and without the
-  guard every Esc-and-retype would stack another nvtop.
+- renames every tab labelled `los` to `los - <busy>/<total> slots` (loaded models' slots plus
+  Kokoro's one), only when the label changed;
+- finds the pane registered as the `resources` agent (the TUI registers its pane when it opens)
+  and reports `$res` (temp / gpu busy / GTT used) and `$m1..$m10`, one per loaded model and
+  Kokoro — `○` idle, `◐` generating, `●` every slot busy — which the agents sidebar renders as
+  extra rows (green / yellow / red rules written by `bin/herdr-config ensure-los-status`).
+  Herdr plugins (v1) cannot draw sidebar UI; a pane-as-agent with tokens is the way in;
+- feeds nothing else: the TUI refreshes itself from the daemon's snapshot, so there is no
+  fzf `--listen` header push anymore, and there is no nvtop split — the GPU numbers live in
+  the TUI's header.
 
-The reporter dies with the menu (RETURN trap). The plugin (`herdr plugin link`, done by
-`ensure-los-status`) has a `[[startup]]` hook that opens that tab in the `monitoring` workspace
-once per Herdr server start, so the sidebar entry comes back on its own; its `los` pane runs
-`los-tab`, which restores `HOME` and friends (plugin commands get a minimal environment) and
-starts the login shell. Also: a plain tab-bar line (`los-status --line`; Herdr strips ANSI
-there) and a **prefix+g** popup. Same `&autoload=false` rule everywhere: `/slots` is probed only
-for models reporting `loaded`.
+The plugin (`herdr plugin link`, done by `ensure-los-status`) has a `[[startup]]` hook
+(`los herdr startup`) that opens the tab in the `monitoring` workspace once per Herdr server
+start, so the sidebar entry comes back on its own; its `los` pane runs `los-tab`, which
+restores `HOME` and friends (plugin commands get a minimal environment) and starts the login
+shell. Also: a plain tab-bar line (`los status --line`; Herdr strips ANSI there) and a
+**prefix+g** popup (`los status --once --wait`). Same `&autoload=false` rule everywhere:
+`/slots` is probed only for models reporting `loaded`.
 
 ## The heavy tier
 
@@ -368,8 +355,8 @@ and GLM — every other live session then pays a multi-minute reload the moment 
 
 What a separate router does **not** buy is memory. The routers do not coordinate: with qwen3.8 +
 GLM resident on :7070 (~60 GiB) a Flash-Next load on :7072 simply fails on the GPU. So a heavy
-session is explicit: `los-drain` (unloads every model on :7070, keeps the router up), then
-`los-load <model>` — or, inside pi, `/llama` after a one-time `/login llama.cpp` pointed at
+session is explicit: `los drain` (unloads every model on :7070, keeps the router up), then
+`los load <model>` — or, inside pi, `/llama` after a one-time `/login llama.cpp` pointed at
 `http://127.0.0.1:7072` (pi's built-in router UI; it lists, loads and unloads). Selecting an
 unloaded heavy model in pi gives `400 model is not loaded`; that is the tier refusing, not a bug. The light models reload on demand afterwards. That trade — an explicit step
 instead of a surprise eviction — is the whole point of the tier.
@@ -392,7 +379,7 @@ Two lessons, both load-bearing for how the tiers are used:
    PLE table makes it the designated victim regardless of which router caused the pressure,
    and anything else large (a browser) is collateral. Do not expect `MemoryMax=` on a unit to
    help; it cannot see the GTT either.
-2. **`los-drain` before a heavy load is necessary but not sufficient.** Nothing stops another
+2. **`los drain` before a heavy load is necessary but not sufficient.** Nothing stops another
    client from re-loading light models *during* the heavy session; that is exactly what
    happened. The routers are independent processes with no shared budget. Until a heavy
    session also fences the light tier (stop it, or make it refuse loads), the failure mode is
@@ -452,7 +439,7 @@ the number that decides whether a heavy "brain" can drive light-tier workers.
 heavy tier and are opt-in downloads because together they add roughly 190 GiB on disk. Qwen
 uses the previously measured UD-IQ4_XS setup. GLM uses UD-Q2_K_XL so its roughly 101 GiB of
 weights can fit on this 128 GiB box. Neither should be loaded beside the light tier; run
-`los-drain` before loading either one. GLM-5.3-Flash needs the upstream GLM-5-Next llama.cpp
+`los drain` before loading either one. GLM-5.3-Flash needs the upstream GLM-5-Next llama.cpp
 support PR until that support lands in master.
 
 Reading: for *agentic* work — an orchestrator that emits plans/briefs/tool calls and fans out
@@ -569,7 +556,7 @@ The two former false positives are fixed too: the pi web-search package is gone 
 > the 62.5 GiB cap are historical from here on. Do NOT raise the light tier's `--models-max` back to 5:
 > the plan (2026-11-04) is to run GLM-5.3-Flash + GLM-4.7-Flash on the heavy router instead
 > of qwen3.8, which needs the unlocked cap for itself. Step one is a measured load of 5.3
-> alone (`los-drain`, `los-load GLM-5.3-Flash`); only if it lands well under ~95 GiB does
+> alone (`los drain`, `los load GLM-5.3-Flash`); only if it lands well under ~95 GiB does
 > the heavy service get `--models-max 2` and a smaller `[GLM-4.7-Flash-UD-Q4_K_XL]` KV
 > (c=32768, np=1, ~18 GiB) beside it. History: the drop-in was first staged on the previous install and wiped by the
 > 2026-09-14 reinstall; the 62.5 GiB cap is what the 2026-10-11 OOM hit.

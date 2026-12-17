@@ -56,7 +56,6 @@ install make gnumake # nixpkgs attribute is gnumake
 install cmake
 install zsh
 install s-tui # cli tool for CPU benchmarks
-install nvtop nvtopPackages.full # nixpkgs splits nvtop per GPU; `full` ships every backend
 install btop
 install flatpak
 install fd

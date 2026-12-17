@@ -76,7 +76,6 @@ stow_link alacritty
 stow_link alacritty-osx
 stow_link herdr
 stow_link nvim
-install nvtop # per-process GPU/VRAM usage (supports AMDGPU)
 install himalaya        # CLI email client
 install slack slack-cli # Slack CLI (the cask `slack-cli` ships the `slack` command)
 

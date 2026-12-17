@@ -1,0 +1,14 @@
+#!/bin/sh
+# Startup hook for the los-status plugin: herdr runs plugin commands with a
+# minimal environment, so restore the basics from the passwd entry first, then
+# run the once-per-session hook. The hook opens the los tab in the monitoring
+# workspace unless a "resources" agent already exists -- the daemon takes it from
+# there (specs/los.md).
+if [ -z "$HOME" ]; then
+  HOME=$(getent passwd "$(id -u)" | cut -d: -f6); export HOME
+fi
+[ -n "$USER" ] || { USER=$(id -un); export USER; }
+[ -n "$XDG_RUNTIME_DIR" ] || { XDG_RUNTIME_DIR="/run/user/$(id -u)"; export XDG_RUNTIME_DIR; }
+PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
+export PATH
+exec los herdr startup

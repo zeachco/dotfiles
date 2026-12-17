@@ -9,7 +9,7 @@
  * so nothing in this path ever loads the model:
  *
  *   - the tool is declared only while the daemon (bin/kokoro-serve, kokoro-tts.service)
- *     reports `loaded` — the model is resident because YOU loaded it (los-tts load, the
+ *     reports `loaded` — the model is resident because YOU loaded it (los tts load, the
  *     `kokoro` row in `los`, or KOKORO_PRELOAD=1 on the unit)
  *   - when it is not loaded, the tool is withdrawn from the active set, so the model never
  *     sees it and never spends a call on it
@@ -48,7 +48,7 @@ const PROBE_MS = 1000;
 /** Two probes in the same breath (session_start then the first run) are one probe. */
 const CACHE_MS = 5000;
 
-const HOW_TO_LOAD = "load it with los-tts load (or the 'kokoro' row in the los menu)";
+const HOW_TO_LOAD = "load it with los tts load (or the 'kokoro' row in los)";
 
 type TtsState = "loaded" | "unloaded" | "none";
 
@@ -159,7 +159,7 @@ export default function (pi: ExtensionAPI) {
 		mark(ctx.ui);
 	});
 
-	// Fires once per run: picks up `los-tts load` (and los-drain) in a session that is
+	// Fires once per run: picks up `los tts load` (and los drain) in a session that is
 	// already open, without a /reload. Subagents load this extension too, so the probe
 	// stays cheap and cached (CACHE_MS) unless something actually asks.
 	pi.on("before_agent_start", async (_event, ctx) => {
