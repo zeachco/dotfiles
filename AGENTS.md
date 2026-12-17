@@ -107,6 +107,15 @@ management. This file keeps only the map and the gotchas.
   on top of upstream master, cross-compiled in CI), checking the sha256 and the PIE/bionic
   linkage. The termux variant seeds `~/.config/herdr/config.toml` directly (there is no Stow
   link for configs/herdr on the phone) and then applies `herdr-config`.
+- **Termux runs a community-built opencode.** opencode's official npm package ships only
+  darwin, linux (glibc and musl) and windows binaries. The musl linux-arm64 build is a static
+  non-PIE ELF, which Android refuses to exec from app storage, and the glibc build needs a
+  loader Termux does not have. `bin/opencode-termux` installs the native Android build the
+  murafdev/opencode-termux port publishes in CI (OpenCode 2 as a single bionic PIE binary),
+  checking the archive and the binary against the release SHA256SUMS and re-checking the
+  PIE/bionic linkage. The termux variant keeps `~/.config/opencode` a real directory, then
+  Stows the package, so the seeded `opencode.json` links into place and opencode's own state
+  files stay out of the repo.
 - **The Herdr server inherits a launchd environment on macOS** (Alacritty is started by launchd:
   `PATH=/usr/bin:/bin:/usr/sbin:/sbin`), so plugin commands and `[[keys.command]]` entries can
   only spawn things in those four directories unless the server was started with a real

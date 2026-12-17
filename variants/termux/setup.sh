@@ -114,6 +114,20 @@ if command -v herdr &>/dev/null; then
   "$DOT_DIR/bin/herdr-config" ensure-los-status
 fi
 
+# opencode: the same exec problem as herdr -- the official npm package ships
+# only darwin/linux/windows binaries, and the musl linux-arm64 one is a static
+# non-PIE ELF that Android refuses to exec from app storage. The glibc build
+# needs a loader Termux does not have. bin/opencode-termux installs the native
+# Android build the murafdev/opencode-termux port publishes in CI, checking the
+# sha256 and the PIE/bionic linkage. The config is already seeded by the shared
+# setup and re-pointed above; keep ~/.config/opencode a real directory so Stow
+# links each tracked entry on its own and opencode's state files (auth, storage)
+# stay out of the repo, then Stow the package as the Arch and rpi3 variants do.
+"$DOT_DIR/bin/opencode-termux" ||
+  echo -e "${WARN}opencode install failed; the configs are linked and opencode works once the binary exists${NORM}"
+unfold_dir "$HOME/.config/opencode"
+stow_link opencode
+
 echo "Termux setup complete!"
 echo "Don't forget to:"
 echo "1. Install Termux:API app from F-Droid for enhanced functionality"

@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# opencode-termux -- install opencode on Termux/Android.
+#
+# Why this exists: opencode's official npm package ships only darwin, linux
+# (glibc, musl) and windows binaries. The musl linux-arm64 build is a static,
+# non-PIE ELF, and Android refuses to exec it from app-writable storage
+# ("unexpected e_type"); the glibc build needs a glibc loader Termux does not
+# have. Upstream tracks Android support but publishes no Android binary.
+#
+# So the binary comes from a community port that builds opencode for
+# Android/aarch64/bionic in CI: murafdev/opencode-termux (a fork of
+# Spectra010s/opencode-termux) ships OpenCode 2 as a single native Bun binary,
+# with the Android 11+ heap-pointer-tagging fix and checksums published next
+# to the release. This script installs the newest release and checks both the
+# archive and the extracted binary against the release SHA256SUMS, then
+# re-checks the PIE/bionic linkage here, because a glibc or non-PIE binary
+# cannot run on this phone.
+#
+# The config side is separate: the shared setup seeds configs/opencode from
+# its tracked template and llamacpp-sync fills the models in; the termux
+# variant Stows the package so ~/.config/opencode points at the repo.
+#
+# Usage:
+#   opencode-termux            install the newest release (skip if opencode exists)
+#   opencode-termux --force    reinstall even if opencode is already on PATH
+set -euo pipefail
+
+REPO="murafdev/opencode-termux"
+DEST="${PREFIX:-/data/data/com.termux/files/usr}/bin/opencode"
+
+[ "$(uname -m)" = "aarch64" ] || {
+  echo "opencode-termux: no Android build for $(uname -m); this script installs aarch64" >&2
+  exit 1
+}
+
+force=0
+[ "${1:-}" = "--force" ] && force=1
+
+if [ "$force" -eq 0 ] && command -v opencode >/dev/null 2>&1; then
+  echo "opencode already installed: $(command -v opencode) ($(opencode --version 2>/dev/null | head -1))"
+  echo "use --force to reinstall"
+  exit 0
+fi
+
+for tool in curl jq sha256sum tar; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "opencode-termux: $tool is required" >&2; exit 1; }
+done
+
+# The newest release. The workflow publishes the archive and a SHA256SUMS
+# file; the archive holds one file, the opencode binary.
+release="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest")" || {
+  echo "opencode-termux: can't reach the GitHub release for $REPO" >&2
+  exit 1
+}
+tag="$(printf '%s' "$release" | jq -r '.tag_name')"
+archive_url="$(printf '%s' "$release" | jq -r '.assets[].browser_download_url' | grep -E 'opencode-.*-android-aarch64.*\.tar\.gz$' | head -1)"
+sums_url="$(printf '%s' "$release" | jq -r '.assets[].browser_download_url' | grep -E '/SHA256SUMS$' | head -1)"
+[ -n "$archive_url" ] && [ -n "$sums_url" ] || {
+  echo "opencode-termux: release $tag has no archive or SHA256SUMS asset" >&2
+  exit 1
+}
+
+echo "installing opencode $tag from $REPO into $DEST ..."
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+curl -fsSL -o "$tmp/$(basename "$archive_url")" "$archive_url"
+curl -fsSL -o "$tmp/SHA256SUMS" "$sums_url"
+
+# Verify a file against the release SHA256SUMS ("<hash>  <name>" lines; the
+# archive is listed under its own name, the binary under the bare name it has
+# after extraction).
+verify() {
+  local file="$1" name="$2" want got
+  want="$(awk -v n="$name" '$2 == n { print $1 }' "$tmp/SHA256SUMS" | head -1)"
+  [ -n "$want" ] || { echo "opencode-termux: SHA256SUMS has no entry for $name" >&2; exit 1; }
+  got="$(sha256sum "$file" | cut -d' ' -f1)"
+  [ "$want" = "$got" ] || {
+    echo "opencode-termux: sha256 mismatch for $name (want $want, got $got)" >&2
+    exit 1
+  }
+}
+
+archive_name="$(basename "$archive_url")"
+verify "$tmp/$archive_name" "$archive_name"
+
+tar -xzf "$tmp/$archive_name" -C "$tmp"
+bin_entries="$(tar -tzf "$tmp/$archive_name" | wc -l)"
+[ "$bin_entries" -eq 1 ] || {
+  echo "opencode-termux: expected one file in the archive, got $bin_entries" >&2
+  exit 1
+}
+binary="$tmp/$(tar -tzf "$tmp/$archive_name")"
+verify "$binary" "$(basename "$binary")"
+
+# Belt and braces: re-check the binary is a bionic-linked PIE, because a
+# glibc or non-PIE binary cannot run on this phone.
+if command -v readelf >/dev/null 2>&1; then
+  readelf -h "$binary" 2>/dev/null | grep -q "Type:.*DYN" || {
+    echo "opencode-termux: downloaded binary is not PIE, it cannot run on Android" >&2
+    exit 1
+  }
+  readelf -d "$binary" 2>/dev/null | grep -q "NEEDED.*libc.so" || {
+    echo "opencode-termux: downloaded binary is not linked against bionic libc.so" >&2
+    exit 1
+  }
+fi
+
+mkdir -p "$(dirname "$DEST")"
+install -m 755 "$binary" "$DEST"
+echo "installed $("$DEST" --version 2>/dev/null | head -1) -> $DEST"
