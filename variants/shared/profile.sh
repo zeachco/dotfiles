@@ -132,7 +132,7 @@ alias converse="$DOT_DIR/bin/converse"
 # which is also how memories get off (they come from the openpi-memory package).
 # pi has no per-package flag, so other extensions (llamacpp-discover, slot-gate,
 # herdr reporters, …) are off under pii too.
-alias pii="pi --no-skills --no-context-files --no-extensions"
+alias pii="PI_MODEL_ALLOWLIST='*' pi --no-skills --no-context-files --no-extensions"
 alias gpu-cap="$DOT_DIR/bin/gpu-cap"
 alias llamacpp-sync="$DOT_DIR/bin/llamacpp-sync"
 # Cross-checks ~/models vs the INI presets vs the client configs. Run it after adding
