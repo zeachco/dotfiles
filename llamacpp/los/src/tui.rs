@@ -438,10 +438,13 @@ impl App {
     /// every other op; the three autorouter actions write the overrides file
     /// (the autorouter picks it up on its own, no restart).
     fn run_action(&mut self, action: Action) {
-        let Some(menu) = self.menu.take() else { return };
+        // A load/unload refused because another op is in flight leaves the
+        // menu open: the user can pick again once the box is free. Closing
+        // it first made the refused action look like it did nothing at all.
         if matches!(action, Action::Load | Action::Unload) && self.busy.is_some() {
             return;
         }
+        let Some(menu) = self.menu.take() else { return };
         self.status.clear();
         match action {
             Action::Load => self.run_ops(vec![Op::Load { id: menu.id }]),
@@ -1045,25 +1048,33 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
                 .join("  ·  ")
         })
         .unwrap_or_default();
-    let text = if let Some(busy) = &app.busy {
-        Line::from(Span::styled(format!(" {busy}"), *YEL))
-    } else if !app.filter.is_empty() {
-        // The filter is the default mode now: what you type narrows the list.
-        Line::from(vec![
-            Span::styled("/", *YEL),
-            Span::raw(app.filter.clone()),
-        ])
+    // One line, two channels: the transient message (busy, ops from any
+    // client, the last action's status) and the filter chip. The filter used
+    // to take the whole line, which hid the confirmation of an action run
+    // while filtering -- and filtering is the default mode, so that was the
+    // common case. The message wins; the filter rides along as a chip.
+    let mut spans: Vec<Span> = Vec::new();
+    if let Some(busy) = &app.busy {
+        spans.push(Span::styled(format!(" {busy}"), *YEL));
     } else if !ops_line.is_empty() {
-        Line::from(Span::styled(format!(" {ops_line}"), *YEL))
+        spans.push(Span::styled(format!(" {ops_line}"), *YEL));
     } else if !app.status.is_empty() {
-        Line::from(Span::styled(format!(" {}", app.status), *DIM))
-    } else {
-        Line::from(Span::styled(
-            " type to filter · tab mark · enter actions · ^D drain · ^R restart · F1 help · esc quit",
-            *DIM,
-        ))
-    };
-    frame.render_widget(Paragraph::new(text), area);
+        spans.push(Span::styled(format!(" {}", app.status), *DIM));
+    }
+    if spans.is_empty() {
+        if app.filter.is_empty() {
+            spans.push(Span::styled(
+                " type to filter · tab mark · enter actions · ^D drain · ^R restart · F1 help · esc quit",
+                *DIM,
+            ));
+        } else {
+            spans.push(Span::styled("/", *YEL));
+            spans.push(Span::raw(app.filter.clone()));
+        }
+    } else if !app.filter.is_empty() {
+        spans.push(Span::styled(format!("  /{}", app.filter), *YEL));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 fn draw_help(frame: &mut Frame, area: Rect) {
