@@ -47,45 +47,18 @@ docker() {
 # The router's environment lives in its plist's EnvironmentVariables, so nothing needs
 # re-applying here on each shell start.
 #
-# These are los-PREFIXED helpers, deliberately not a redefinition of `los` --
-# llamacpp/shared/_llama.sh owns `los-server` (alias `los-server-light`) as the foreground
-# launcher and `los` is the fzf menu in _los_menu.sh; these wrap the launchd agent instead.
+# The control layer is the los binary (llamacpp/los, specs/los.md): `los` (TUI),
+# `los status`, `los models`, `los load/unload/drain`, `los restart`, `los tts`.
+# These are the macOS-only leftovers with no binary equivalent; the los-* verbs
+# that used to live in llamacpp/shared/_llama.sh are gone with it.
 LOS_LABEL="com.zeachco.llama-router"
-LOS_URL="http://127.0.0.1:7070"
 LOS_LOG="$HOME/Library/Logs/llama-router/router.log"
-# los-models and los-check moved to llamacpp/shared/_llama.sh (2026-12-14): both OSes
-# run the same router shape now, and the shared file picks osx.ini here on its own.
 
 _los_target() { echo "gui/$(id -u)/$LOS_LABEL"; }
-
-# Loaded? running? answering? A climbing pid with a non-zero "last exit code" is the
-# crash-loop signature (KeepAlive + ThrottleInterval 10).
-los-status() {
-  launchctl print "$(_los_target)" 2>/dev/null |
-    grep -E '^[[:space:]]+(state|pid|program|last exit) ' ||
-    { echo "$LOS_LABEL is not loaded"; return 1; }
-  echo "--- $LOS_URL/health ---"
-  curl -fsS --max-time 3 "$LOS_URL/health" || echo "(no answer on $LOS_URL)"
-}
-
-# kickstart -k restarts whether or not the job is currently running, which
-# `launchctl stop` followed by `start` does not reliably do.
-los-restart() {
-  launchctl kickstart -k "$(_los_target)" && echo "restarted $LOS_LABEL"
-}
 
 # stdout and stderr share one file on purpose: a failed model load interleaves banners
 # (stdout) with the actual error (stderr), and split files lose the ordering.
 los-logs() { tail -n "${1:-80}" -f "$LOS_LOG"; }
-
-# Which ids are currently RESIDENT. --models-max is 4 and only three models exist, so
-# the router never evicts (eviction is by model COUNT, never bytes): los-unload is the
-# only way to give memory back.
-los-loaded() { curl -fsS "$LOS_URL/models" | jq .; }
-los-unload() {
-  curl -fsS -X POST "$LOS_URL/models/unload" \
-    -H 'content-type: application/json' -d "{\"model\":\"$1\"}"
-}
 
 # The Metal wired limit is the binding constraint on how many models fit. It resets to
 # 0 on every reboot, which is why com.zeachco.iogpu-limit exists to re-apply it.

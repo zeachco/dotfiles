@@ -9,7 +9,6 @@ install make
 install cmake # llama.cpp configure/build
 install zsh
 install s-tui # cli tool for CPU benchmarks
-install nvtop # per-process GPU/VRAM usage (supports AMDGPU)
 # llama.cpp Vulkan backend BUILD deps (the driver alone is not enough). Declared here
 # so they cannot silently drift: vulkan-headers was removed by hand on 2026-08-25 and
 # every llama.cpp rebuild failed for two weeks without anyone seeing why.
@@ -84,7 +83,7 @@ stow_link nvim
 unfold_dir "$HOME/.config/opencode/skills"
 stow_link opencode
 
-# pi opens on the `auto` alias (llama-autorouter.service, :7080): one endpoint that
+# pi opens on the `auto` alias (:7080, served by the los daemon): one endpoint that
 # resolves to whichever model the box can serve now, so the session never pins a
 # model the router may have evicted. The pick is only re-asserted here so a re-run
 # restores it after a checkout; both keys are git-stripped (filter.pi-settings)

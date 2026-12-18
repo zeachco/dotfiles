@@ -16,7 +16,7 @@
  * flight. An agent hits the model every 20-60 s and runs tools in between, so
  * `/slots` reads all-idle while six agents are alive. The number to respect is
  * "agents alive", not "slots busy now". So this extension decides nothing on its
- * own: it asks the lease arbiter in the auto router (`llamacpp/shared/autorouter.mjs`),
+ * own: it asks the lease arbiter in the los daemon's request path (`llamacpp/los`),
  * one shared authority for every pane, every harness and every nightly run.
  * Read it by hand with `bin/subslots`.
  *
@@ -78,7 +78,7 @@
  *   SLOT_GATE_OFF          1 disables the gate
  *
  * On the Arch box the arbiter must run, or every `llamacpp-auto` child is refused:
- *   systemctl --user restart llama-autorouter.service
+ *   systemctl --user restart los.service
  * Reaches a running pi only after a pi restart (extensions load at startup).
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";

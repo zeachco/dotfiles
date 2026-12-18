@@ -1,0 +1,288 @@
+// Where everything lives. One decision per knob, same defaults as the bash layer
+// this replaces (_llama.sh, _los_menu.sh, los-status), so a machine moves over
+// without re-configuring anything.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub fn home() -> PathBuf {
+    std::env::var("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/root"))
+}
+
+pub fn dot_dir() -> PathBuf {
+    std::env::var("DOT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home().join("dotfiles"))
+}
+
+pub fn is_mac() -> bool {
+    cfg!(target_os = "macos")
+}
+
+/// The router base URL. Same default as every caller had: http://127.0.0.1:7070.
+pub fn router_url() -> String {
+    std::env::var("LOS_URL").unwrap_or_else(|_| "http://127.0.0.1:7070".into())
+}
+
+/// Control socket. Same path rule as bin/kokoro-serve: LOS_SOCKET wins; else
+/// $XDG_RUNTIME_DIR/los.sock; else /tmp/los-<uid>.sock (the uid suffix keeps the
+/// /tmp fallback from colliding with another user's daemon).
+pub fn socket_path() -> PathBuf {
+    if let Ok(p) = std::env::var("LOS_SOCKET") {
+        return PathBuf::from(p);
+    }
+    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR")
+        && !dir.is_empty()
+    {
+        return Path::new(&dir).join("los.sock");
+    }
+    PathBuf::from(format!("/tmp/los-{}.sock", uid()))
+}
+
+pub fn uid() -> u32 {
+    #[cfg(unix)]
+    {
+        unsafe { libc::getuid() }
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+
+/// The preset ini each box's router runs with (llamacpp/archlinux/models.ini,
+/// llamacpp/osx/osx.ini). `los check` diffs its sections against the live ids.
+pub fn preset_ini() -> PathBuf {
+    let dir = if is_mac() { "osx" } else { "archlinux" };
+    let name = if is_mac() { "osx.ini" } else { "models.ini" };
+    dot_dir().join("llamacpp").join(dir).join(name)
+}
+
+/// The startup profile: the baseline roles (thinking / classifier / summary) the
+/// daemon replays when the router comes up empty. Arch only in practice; the file
+/// simply does not exist on the Mac, and a missing profile is a no-op, not an error.
+pub fn profile_ini() -> PathBuf {
+    dot_dir()
+        .join("llamacpp")
+        .join("archlinux")
+        .join("startup-profile.ini")
+}
+
+/// The resident snapshot: what was loaded when the daemon last saw the router.
+/// Replays after a router restart, together with the profile.
+pub fn state_file() -> PathBuf {
+    if let Ok(p) = std::env::var("LOS_STATE_FILE") {
+        return PathBuf::from(p);
+    }
+    let base = std::env::var("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home().join(".local").join("state"));
+    base.join("los").join("resident")
+}
+
+/// Measured footprints: id -> bytes pinned as GTT, recorded whenever a model is
+/// seen resident. Closer than weights-on-disk (KV + compute buffers included) and
+/// what the fits/does-NOT-fit verdict in the TUI is computed from. pi's
+/// llamacpp-discover.ts reads this same file for its memory gate.
+pub fn cache_file() -> PathBuf {
+    if let Ok(p) = std::env::var("LOS_CACHE_FILE") {
+        return PathBuf::from(p);
+    }
+    let base = std::env::var("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home().join(".cache"));
+    base.join("los").join("resident.tsv")
+}
+
+/// The autorouter's overrides file: the los TUI writes it (auto default,
+/// auto-load off, out of the auto-* tiers) and the autorouter (llamacpp/shared/
+/// autorouter) reads it back, so `los` can steer the `auto` alias without
+/// touching the unit's env. AUTOROUTER_OVERRIDES wins; else
+/// $XDG_CONFIG_HOME/autorouter/overrides.json.
+pub fn autorouter_overrides() -> PathBuf {
+    if let Ok(p) = std::env::var("AUTOROUTER_OVERRIDES") {
+        return PathBuf::from(p);
+    }
+    let base = std::env::var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home().join(".config"));
+    base.join("autorouter").join("overrides.json")
+}
+
+/// LOS_RESTORE=0 opts out of the replay entirely (the snapshot still records).
+pub fn restore_enabled() -> bool {
+    std::env::var("LOS_RESTORE").map(|v| v != "0").unwrap_or(true)
+}
+
+/// GiB of GPU memory kept free for the desktop during a replay (LOS_RESTORE_HEADROOM_GIB).
+pub fn headroom_gib() -> f64 {
+    std::env::var("LOS_RESTORE_HEADROOM_GIB")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(16.0)
+}
+
+/// Poll interval of the daemon and the TUI's refresh rate (LOS_STATUS_INTERVAL).
+pub fn interval() -> Duration {
+    let secs: f64 = std::env::var("LOS_STATUS_INTERVAL")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2.0);
+    Duration::from_secs_f64(secs.max(0.5))
+}
+
+/// The daemon's full-gather heartbeat. The daemon no longer gathers blindly on
+/// every interval: the SSE subscription (/models/sse) and the 1 s /slots poll
+/// wake it when something changed, and the full observation -- model list, GPU,
+/// TTS, metrics, the replay and snapshot checks -- runs on a wake, a slot flip,
+/// or this heartbeat (LOS_HEARTBEAT).
+pub fn heartbeat() -> Duration {
+    let secs: f64 = std::env::var("LOS_HEARTBEAT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10.0);
+    Duration::from_secs_f64(secs.max(2.0))
+}
+
+/// How many models a marked batch may load at once (LOS_LOAD_PARALLEL). Each model
+/// is its own llama-server child, so the router parallelizes loads whether we do or
+/// not; this only bounds how many tens-of-GiB pulls race each other for RAM/disk.
+pub fn load_parallel() -> usize {
+    std::env::var("LOS_LOAD_PARALLEL")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n: &usize| *n >= 1)
+        .unwrap_or(4)
+}
+
+// ---- the request path (:7080, the old node autorouter's port) --------------------
+//
+// The daemon doubles as the HTTP front for every request: `auto` and the
+// auto-* tiers resolve here, every request is logged to the daemon's journal,
+// and the slot leases live here. The env names are the autorouter's own, so a
+// unit that set them keeps working unchanged; the defaults match the ones the
+// node autorouter shipped with. See specs/los.md "The request path".
+
+/// The proxy's bind host: AUTOROUTER_HOST, else loopback.
+pub fn proxy_host() -> String {
+    std::env::var("AUTOROUTER_HOST").unwrap_or_else(|_| "127.0.0.1".into())
+}
+
+/// The proxy port: AUTOROUTER_PORT, else 7080. 0 turns the request path off
+/// (the daemon then only watches the router, the old shape).
+pub fn proxy_port() -> u16 {
+    std::env::var("AUTOROUTER_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(7080)
+}
+
+/// What `auto` loads when nothing is resident: AUTOROUTER_DEFAULT, else the
+/// box's main model. Same default the node autorouter shipped with.
+pub fn auto_default() -> String {
+    std::env::var("AUTOROUTER_DEFAULT").unwrap_or_else(|_| "Qwen4-35B-A3B-Q4_K_M".into())
+}
+
+/// What `auto` prefers while resident: AUTOROUTER_MAIN, else the default above.
+pub fn auto_main() -> String {
+    std::env::var("AUTOROUTER_MAIN").unwrap_or_else(|_| auto_default())
+}
+
+/// The fast sibling `auto` falls back to under memory pressure: AUTOROUTER_FAST.
+pub fn auto_fast() -> String {
+    std::env::var("AUTOROUTER_FAST").unwrap_or_else(|_| auto_default())
+}
+
+/// Free-GTT GiB at which `auto` stays on the main model (below it, the fast
+/// sibling): AUTOROUTER_SWITCH_GIB, else 48.
+pub fn switch_gib() -> f64 {
+    std::env::var("AUTOROUTER_SWITCH_GIB")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(48.0)
+}
+
+/// The auto-* tiers: AUTOROUTER_TIER_<NAME>="a,b,c" (preference order) replaces
+/// a default tier; an empty value removes it. The defaults are the ones the
+/// node autorouter shipped with (the Mac's plist overrides them per box).
+pub fn tiers() -> Vec<(String, Vec<String>)> {
+    let mut tiers: Vec<(String, Vec<String>)> = vec![
+        ("auto-small".into(), vec!["gemma-4-E2B-it-GGUF".into()]),
+        (
+            "auto-fast".into(),
+            vec!["GLM-4.7-Flash-UD-Q4_K_XL".into(), "Qwen4-35B-A3B-Q4_K_M".into()],
+        ),
+        (
+            "auto-smart".into(),
+            vec![
+                "Qwen4-35B-A3B-Q4_K_M".into(),
+                "Qwen4-35B-A3B-Q8_0".into(),
+                "DeepSeek-V4-Flash-chat-v2".into(),
+            ],
+        ),
+    ];
+    for (key, value) in std::env::vars() {
+        let Some(name) = key.strip_prefix("AUTOROUTER_TIER_") else { continue };
+        if name.is_empty() {
+            continue;
+        }
+        let alias = format!("auto-{}", name.to_lowercase().replace('_', "-"));
+        let ids: Vec<String> = value
+            .split(',')
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .collect();
+        if ids.is_empty() {
+            tiers.retain(|(a, _)| *a != alias);
+        } else if let Some(t) = tiers.iter_mut().find(|(a, _)| *a == alias) {
+            t.1 = ids;
+        } else {
+            tiers.push((alias, ids));
+        }
+    }
+    tiers
+}
+
+/// Slot leases: one slot is held back for the session driving the work and for
+/// a human who opens a pane: AUTOROUTER_SLOT_HEADROOM, else 1.
+pub fn slot_headroom() -> usize {
+    std::env::var("AUTOROUTER_SLOT_HEADROOM")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1)
+}
+
+/// A client-asked lease TTL inside [15 s, 10 min], else the default 90 s:
+/// AUTOROUTER_SLOT_TTL_MS.
+pub fn lease_ttl_ms(asked: Option<f64>) -> u64 {
+    const MIN: f64 = 15_000.0;
+    const MAX: f64 = 600_000.0;
+    let default = std::env::var("AUTOROUTER_SLOT_TTL_MS")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(90_000.0)
+        .max(MIN)
+        .min(MAX);
+    match asked {
+        Some(v) if v.is_finite() && v >= MIN && v <= MAX => v as u64,
+        _ => default as u64,
+    }
+}
+
+/// How the arbiter counts usage: AUTOROUTER_SLOT_ACCOUNT="lease+busy" takes
+/// the larger of the two (conservative), else leases only.
+pub fn slots_account_lease_busy() -> bool {
+    std::env::var("AUTOROUTER_SLOT_ACCOUNT").as_deref() == Ok("lease+busy")
+}
+
+/// The router's systemd user unit (Linux). macOS has its own launchd label; the
+/// restart action picks the right one at runtime.
+pub fn router_unit() -> &'static str {
+    "llama-router.service"
+}
+
+pub fn launchd_target(unit: &str) -> String {
+    format!("gui/{}/com.zeachco.{}", uid(), unit.trim_end_matches(".service"))
+}

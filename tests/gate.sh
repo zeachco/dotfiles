@@ -48,11 +48,18 @@ done < <(git ls-files)
 # So every file that can be sourced when a shell starts is also checked with
 # zsh -n: the profiles, the partials they source, the llamacpp helpers those
 # partials load, and utils.sh (the archlinux and nixos profiles source it).
-for f in variants/*/profile.sh variants/shared/_*.sh \
-         llamacpp/shared/_llama.sh llamacpp/shared/_los_menu.sh \
-         llamacpp/shared/_models.sh utils.sh; do
+for f in variants/*/profile.sh variants/shared/_*.sh utils.sh; do
   zsh -n "$f" 2>/dev/null || { echo "ZSH FAIL: $f"; fails=$((fails + 1)); }
 done
+
+# --- rust ----------------------------------------------------------------
+# llamacpp/los (the los daemon/TUI) is Rust. cargo is not on every box this gate
+# runs on, so it is checked when present and noted as skipped when not -- the
+# binary installs from source on the two local-model boxes, which both have it.
+if command -v cargo >/dev/null 2>&1; then
+  cargo check --quiet --manifest-path llamacpp/los/Cargo.toml --all-targets 2>/dev/null \
+    || { echo "CARGO FAIL: llamacpp/los"; fails=$((fails + 1)); }
+fi
 
 # --- lua -----------------------------------------------------------------
 while IFS= read -r f; do
@@ -78,9 +85,9 @@ done < <(git ls-files '*.ts')
 
 # --- python --------------------------------------------------------------
 # Shebang-based like the shell sweep, not extension-based: bin/ai-say,
-# bin/kokoro-serve, bin/llamacpp-audit, bin/llamacpp-sync and the los-status
-# plugin are Python without a .py suffix, and an extension-only sweep would
-# never see them. *.py files join by extension even without a shebang.
+# bin/kokoro-serve and bin/llamacpp-* are Python without a .py suffix, and an
+# extension-only sweep would never see them. *.py files join by extension even
+# without a shebang.
 # py_compile writes a .pyc next to the source by default; point it at one
 # throwaway file so the working tree stays clear (no __pycache__).
 while IFS= read -r f; do
@@ -124,8 +131,6 @@ if [ "${1:-}" = "--tests" ]; then
   python3 -B tests/llamacpp-sync/test_sync.py || fails=$((fails + 1))
   echo "== tests/audit (llamacpp-audit: local-router filter, preset cascade, context maths; temp trees only) =="
   python3 -B tests/audit/test_audit.py || fails=$((fails + 1))
-  echo "== tests/models (the shared /v1/models reader: modes, both status shapes, rc; no network) =="
-  python3 -B tests/models/test_filter.py || fails=$((fails + 1))
   echo "== tests/ai-loop (loop logic: chat log, notes, prompts, events; temp git trees, fake gh) =="
   python3 -B tests/ai-loop/test_ai_loop.py || fails=$((fails + 1))
   echo "== tests/update-sync (dotfiles_update guard: dirty/unpushed abort, clean pass; temp repos) =="

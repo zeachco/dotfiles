@@ -16,7 +16,7 @@ absolute path (`$HOME/dotfiles/bin/…`), and a few are exposed as shell aliases
 | `llamacpp-audit`       | Read-only cross-check of `~/models` vs the INI presets vs the client configs; `--remote` also parses every GGUF and compares it to HF sizes | Cross-platform |
 | `subslots`             | Answers "how many subagents can I start right now?" from the auto router's lease arbiter: total slots, leased, headroom, free, and who holds them (`pi:<pid>`, `work-agent`, `cron`…). A lease is held for as long as an agent lives, so unlike llama.cpp's `/slots` it counts agents, not requests in flight — an idle-between-calls agent still occupies its slot. `--watch` refreshes every 2 s, `--json` for scripts, `AUTOROUTER_URL` for another port. Read-only; needs `jq` | Local-LLM boxes |
 | `listen`               | Streaming speech-to-text to stdout (faster-whisper in a venv; `mock` provider for tests)                                   | Linux (pulse) / macOS |
-| `ai-say`               | Local text-to-speech via Kokoro TTS (`KOKORO_VOICE` knob), through the `kokoro-serve` socket. The shell function `say` still works but prints a deprecation warning. Speaks only while the model is ALREADY loaded and never loads it itself (exit 3 with `los-tts load` when it is not; `KOKORO_ALLOW_LOAD=1` opts in, and also enables the in-process fallback for boxes without the daemon) | Linux / macOS   |
+| `ai-say`               | Local text-to-speech via Kokoro TTS (`KOKORO_VOICE` knob), through the `kokoro-serve` socket. The shell function `say` still works but prints a deprecation warning. Never loads the model itself: it speaks with the resident model when one is loaded, otherwise falls back to the system TTS (`say` on macOS, `espeak-ng`/`espeak` on Linux; `SAY_TTS` overrides, empty disables the fallback and restores the old exit-3 with `los-tts load`). `KOKORO_ALLOW_LOAD=1` opts in to loading, and also enables the in-process fallback for boxes without the daemon | Linux / macOS   |
 | `kokoro-serve`         | Resident Kokoro daemon behind `$XDG_RUNTIME_DIR/kokoro-tts.sock` (`kokoro-tts.service`, installed by setup). ~1 GiB loaded; unload/reload from `los` (the `kokoro` row, `los-drain`, `los-tts`) without stopping it; `KOKORO_IDLE_SECONDS` for a sleep timer | Linux (systemd) |
 | `converse`             | Push-to-talk voice loop: `listen` → opencode → `ai-say` in one terminal                                                       | Linux / macOS   |
 | `gpu-cap`              | Pin/release the iGPU shader clock (amdgpu DPM masking) via pkexec — global to the GPU, used to throttle llama.cpp         | Strix Halo only |
@@ -43,6 +43,7 @@ python3.11 -m venv ~/.local/share/kokoro-tts && ~/.local/share/kokoro-tts/bin/pi
 ## Tests
 
 `ai-say` has a test suite: `python3 -B tests/ai-say/test_ai_say.py`. It runs against fake
-`pactl`/`pw-play` and a fake Kokoro daemon on a Unix socket, so no sound card and no
-model are needed; it covers the gate, both speech paths, and the ducking state machine
-(owner election, overlap, stale repair, churn sweep, SIGTERM cleanup).
+`pactl`/`pw-play`/`espeak-ng` and a fake Kokoro daemon on a Unix socket, so no sound card
+and no model are needed; it covers the gate, the system-TTS fallback, both Kokoro speech
+paths, and the ducking state machine (owner election, overlap, stale repair, churn sweep,
+SIGTERM cleanup).

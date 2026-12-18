@@ -5,6 +5,9 @@ export SUDO_EDITOR="$EDITOR"
 export PATH="/usr/local/bin:$PATH"
 
 PATH=$PATH:$HOME/.cargo/bin
+# The los daemon/TUI installs here (llamacpp/los/setup.sh); macOS sessions do not
+# always have it on PATH.
+PATH=$PATH:$HOME/.local/bin
 
 # mise: the tools of a project are not on PATH until the shell hook runs. Activate
 # it here so `mise use` and the tools of a mise.toml work without a manual step.
@@ -363,10 +366,8 @@ _set gt "git_test"
 # Source media streaming utilities
 [[ -f "$DOT_DIR/variants/shared/_streaming.sh" ]] && source "$DOT_DIR/variants/shared/_streaming.sh"
 
-# Source llama.cpp utilities -- _llama.sh owns the launchers and verbs, _los_menu.sh the
-# `los` fzf menu that fronts them (and calls back into los-load, so order matters).
-[[ -f "$DOT_DIR/llamacpp/shared/_llama.sh" ]] && source "$DOT_DIR/llamacpp/shared/_llama.sh"
-[[ -f "$DOT_DIR/llamacpp/shared/_los_menu.sh" ]] && source "$DOT_DIR/llamacpp/shared/_los_menu.sh"
+# The llama.cpp control layer is the los daemon + TUI (llamacpp/los, specs/los.md):
+# the `los` binary on PATH replaces the old _llama.sh verbs and _los_menu.sh menu.
 
 power() {
   upower -i /org/freedesktop/UPower/devices/battery_BAT0 | grep 'state\|percentage'

@@ -18,8 +18,8 @@
 # ask for at most that many; if it says 0, wait or run the child in this session.
 #
 # AUTOROUTER_URL overrides the router (default http://127.0.0.1:7080). Needs jq.
-# The lease policy and its knobs are in the header of
-# llamacpp/shared/autorouter.mjs.
+# The lease policy and its knobs are in the header of llamacpp/los
+# (the daemon's request path, specs/los.md).
 
 set -uo pipefail
 
@@ -45,7 +45,7 @@ show() {
   local raw="$1"
   if [[ "$MODE" == "json" ]]; then printf '%s\n' "$raw" | jq .; return; fi
   if [[ -z "$raw" || "$raw" == "null" ]]; then
-    printf '%ssubslots: no answer from %s -- is llama-autorouter.service running?%s\n' "$RED" "$BASE" "$OFF" >&2
+    printf '%ssubslots: no answer from %s -- is los.service running?%s\n' "$RED" "$BASE" "$OFF" >&2
     return 1
   fi
   printf '%s' "$raw" | jq -r '

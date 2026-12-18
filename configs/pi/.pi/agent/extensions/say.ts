@@ -1,25 +1,21 @@
 /**
- * say — Kokoro TTS tool, offered only while Kokoro is already loaded.
+ * say — text-to-speech tool: Kokoro when it is loaded, the system TTS otherwise.
  *
  * Lets the model speak a short, natural English summary of what it just did, through
- * ~/dotfiles/bin/ai-say (Kokoro TTS + pw-play, fully local).
+ * ~/dotfiles/bin/ai-say (fully local).
  *
  * The gate: Kokoro-82M is ~1 GiB of RAM and a few seconds of every core to load, on a box
  * whose one budget is RAM shared with the llama.cpp router. A summary is not worth that,
  * so nothing in this path ever loads the model:
  *
- *   - the tool is declared only while the daemon (bin/kokoro-serve, kokoro-tts.service)
- *     reports `loaded` — the model is resident because YOU loaded it (los-tts load, the
- *     `kokoro` row in `los`, or KOKORO_PRELOAD=1 on the unit)
- *   - when it is not loaded, the tool is withdrawn from the active set, so the model never
- *     sees it and never spends a call on it
- *   - execute() re-checks and refuses anyway, and runs bin/ai-say with KOKORO_ALLOW_LOAD=0, so
- *     neither the daemon nor the in-process fallback can load the model for us
+ *   - bin/ai-say runs with KOKORO_ALLOW_LOAD=0: it speaks with the resident Kokoro model
+ *     when the daemon (bin/kokoro-serve, kokoro-tts.service) reports it loaded, and falls
+ *     back to the system TTS (macOS `say`, Linux `espeak-ng`) when it is not. The fallback
+ *     voice is robotic, but the summary is still heard.
+ *   - the tool is always in the active set; the footer says which voice is armed.
  *
  * State is re-probed on session_start and before every run (the socket answers in ~1 ms),
- * so loading Kokoro from `los` makes `say` show up on the next message without a /reload.
- * Removing it is safe; it is added back only if this extension was the one that took it
- * away, so a preset that deliberately left `say` out keeps it out.
+ * so the footer follows `los tts load` / `los drain` without a /reload.
  */
 
 import { execFile } from "node:child_process";
@@ -47,8 +43,6 @@ const SOCKET = kokoroSocket();
 const PROBE_MS = 1000;
 /** Two probes in the same breath (session_start then the first run) are one probe. */
 const CACHE_MS = 5000;
-
-const HOW_TO_LOAD = "load it with los-tts load (or the 'kokoro' row in the los menu)";
 
 type TtsState = "loaded" | "unloaded" | "none";
 
@@ -119,29 +113,12 @@ function speak(text: string, signal: AbortSignal): Promise<{ ok: boolean; output
 export default function (pi: ExtensionAPI) {
 	let state: TtsState = "none";
 	let probedAt = 0;
-	/** True while `say` is out of the active set because we took it out (unloaded kokoro). */
-	let withheld = false;
 
 	async function probe(force = false): Promise<TtsState> {
 		if (!force && Date.now() - probedAt < CACHE_MS) return state;
-		state = await kokoroState();
+		const now = await kokoroState();
+		state = now;
 		probedAt = Date.now();
-		return state;
-	}
-
-	/** Declare `say` iff kokoro is loaded; put back only what this function took away. */
-	async function sync(force = false): Promise<TtsState> {
-		const now = await probe(force);
-		const active = pi.getActiveTools();
-		if (now === "loaded") {
-			if (withheld) {
-				if (!active.includes(TOOL)) pi.setActiveTools([...active, TOOL]);
-				withheld = false;
-			}
-		} else if (active.includes(TOOL)) {
-			pi.setActiveTools(active.filter((name) => name !== TOOL));
-			withheld = true;
-		}
 		return now;
 	}
 
@@ -149,21 +126,21 @@ export default function (pi: ExtensionAPI) {
 	// (the extension runs from a bundled pi, with no type declarations on disk).
 	type Ui = { setStatus(key: string, value: string | undefined): void; theme: { fg(color: string, text: string): string } };
 
-	/** What the gate decided, for the footer: shown only when speech is armed. */
+	/** Which voice is armed, for the footer: Kokoro when loaded, the system TTS otherwise. */
 	function mark(ui: Ui) {
-		ui.setStatus("say", state === "loaded" ? ui.theme.fg("dim", "say:ready") : undefined);
+		ui.setStatus("say", ui.theme.fg("dim", state === "loaded" ? "say:kokoro" : "say:system"));
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
-		await sync(true);
+		await probe(true);
 		mark(ctx.ui);
 	});
 
-	// Fires once per run: picks up `los-tts load` (and los-drain) in a session that is
-	// already open, without a /reload. Subagents load this extension too, so the probe
+	// Fires once per run: picks up `los tts load` (and los drain) in a session that is
+	// already open, without a /reload. Subagents also load this extension, so the probe
 	// stays cheap and cached (CACHE_MS) unless something actually asks.
 	pi.on("before_agent_start", async (_event, ctx) => {
-		await sync();
+		await probe();
 		mark(ctx.ui);
 	});
 
@@ -173,12 +150,14 @@ export default function (pi: ExtensionAPI) {
 		description: [
 			"Speak a short summary of what you just did, out loud, in natural spoken English.",
 			"Call this once after finishing a unit of work (a fix, a feature, a test run).",
+			"The voice is the local Kokoro model when it is loaded, and the system TTS",
+			"(espeak-ng on Linux, say on macOS) when it is not: a robotic voice, but still spoken.",
 			"Write for listening, not reading: one or two sentences, plain words, no markdown,",
 			"no code identifiers, no file paths (say 'the fetch script', not '/home/.../fetch.sh').",
 			"Example: \"Fixed the broken theme reload, and all 12 tests pass.\"",
 		].join(" "),
 		promptGuidelines: [
-			"say speaks only while the local Kokoro TTS model is loaded; if it reports the model is not loaded, stop calling it and say nothing out loud.",
+			"say always speaks: with Kokoro when the model is loaded, with the system TTS otherwise.",
 		],
 		parameters: Type.Object({
 			text: Type.String({
@@ -206,20 +185,9 @@ export default function (pi: ExtensionAPI) {
 				};
 			}
 
-			// The tool is only declared while loaded, but a drain can land between the
-			// declaration and this call; never let the speak below load the model instead.
-			if ((await sync(true)) !== "loaded") {
-				return {
-					content: [
-						{
-							type: "text" as const,
-							text: `say: kokoro is not loaded, so nothing was spoken (it does not load itself). ${HOW_TO_LOAD}.`,
-						},
-					],
-					details: {},
-				};
-			}
-
+			// KOKORO_ALLOW_LOAD=0 is set inside speak(): a drain between the probe and
+			// this call must not turn into a model load; ai-say falls back to the system
+			// TTS instead.
 			const result = await speak(text, signal);
 			return {
 				content: [
@@ -233,17 +201,12 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	// Manual entry point for testing: /say <text>. Always available, so the message it
-	// gives when kokoro is down is the answer to "why is my agent mute?".
+	// Manual entry point for testing: /say <text>. Kokoro when loaded, system TTS otherwise.
 	pi.registerCommand("say", {
-		description: "Speak text with Kokoro TTS (only while the model is loaded)",
+		description: "Speak text (Kokoro TTS when the model is loaded, system TTS otherwise)",
 		handler: async (args, ctx) => {
 			if (!args.trim()) {
 				ctx.ui.notify("Usage: /say <text>", "warning");
-				return;
-			}
-			if ((await sync(true)) !== "loaded") {
-				ctx.ui.notify(`say: kokoro is not loaded, and it is not loaded here. ${HOW_TO_LOAD}`, "warning");
 				return;
 			}
 			const result = await speak(args.trim(), new AbortController().signal);

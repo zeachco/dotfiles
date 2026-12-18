@@ -1,0 +1,710 @@
+// The client side: every `los <verb>` that replaces a los-* shell function.
+// Each one asks the daemon first (one process driving the box, one load gate);
+// the read-only verbs and the load/unload pair fall back to talking to the
+// router directly when the daemon is not there, so a shell helper never dies
+// because a daemon did.
+
+use std::io::Write;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::{api, config, daemon, fmt, gpu, router, tts};
+
+const DIM: &str = "\x1b[2m";
+const GRN: &str = "\x1b[32m";
+const YEL: &str = "\x1b[33m";
+const RED: &str = "\x1b[31m";
+const BOLD: &str = "\x1b[1m";
+const OFF: &str = "\x1b[0m";
+
+/// Call the daemon. Err means "the daemon is not there" (the caller falls back);
+/// an Ok reply still carries {"ok": false, "error": ...} for an op the daemon
+/// refused.
+fn call(req: Value, timeout: Duration) -> Result<Value, String> {
+    api::call(&config::socket_path(), req, timeout)
+}
+
+fn is_ok(v: &Value) -> bool {
+    v.get("ok").and_then(|b| b.as_bool()) == Some(true)
+}
+
+fn err_of(v: &Value) -> String {
+    v.get("error").and_then(|e| e.as_str()).unwrap_or("failed").to_string()
+}
+
+/// LOS_URL (or AI_LLAMA_URL) set means "that router, not this box's daemon": the
+/// verb drives that URL directly, so an override can never act on the wrong router.
+fn override_url() -> Option<String> {
+    std::env::var("LOS_URL")
+        .or_else(|_| std::env::var("AI_LLAMA_URL"))
+        .ok()
+        .filter(|u| !u.is_empty())
+}
+
+// ---- status --------------------------------------------------------------------
+
+fn snapshot_from_daemon() -> Option<daemon::Snapshot> {
+    let v = call(json!({"op": "status"}), Duration::from_secs(5)).ok()?;
+    if !is_ok(&v) {
+        return None;
+    }
+    serde_json::from_value(v.get("snapshot")?.clone()).ok()
+}
+
+fn colour(busy: usize, total: usize) -> &'static str {
+    if busy == 0 {
+        GRN
+    } else if busy >= total {
+        RED
+    } else {
+        YEL
+    }
+}
+
+fn count(busy: usize, total: usize) -> String {
+    if total > 0 {
+        format!("{busy}/{total}")
+    } else {
+        "\u{2013}".into()
+    }
+}
+
+/// The plain one-liner for herdr's tab bar: no colour (herdr strips ANSI).
+pub fn line(snap: &daemon::Snapshot) -> String {
+    let mut bits: Vec<String> = Vec::new();
+    if let Some(t) = snap.gpu.temp_c {
+        bits.push(format!("{t}C"));
+    }
+    if let Some(b) = snap.gpu.busy_pct {
+        bits.push(format!("gpu {b}%"));
+    }
+    if let (Some(used), Some(total)) = (snap.gpu.gtt_used, snap.gpu.gtt_total)
+        && total > 0
+    {
+        bits.push(format!("mem {}%", 100 * used / total));
+    }
+    for m in &snap.models {
+        if m.state != "loaded" {
+            continue;
+        }
+        if let Some(s) = m.slots {
+            bits.push(format!("{} {}", fmt::short(&m.id, 18), count(s.busy, s.total)));
+        }
+    }
+    if let Some(t) = &snap.tts
+        && t.loaded
+    {
+        bits.push(format!("kokoro {}/1", t.busy.min(1)));
+    }
+    bits.join(" \u{b7} ")
+}
+
+/// The coloured box: the old los-status render, same shape.
+fn render(snap: &daemon::Snapshot) {
+    let mut bits: Vec<String> = Vec::new();
+    if let Some(t) = snap.gpu.temp_c {
+        bits.push(format!("temp: {t} C"));
+    }
+    if let Some(b) = snap.gpu.busy_pct {
+        bits.push(format!("gpu: {b}%"));
+    }
+    if let (Some(used), Some(total)) = (snap.gpu.gtt_used, snap.gpu.gtt_total)
+        && total > 0
+    {
+        bits.push(format!("mem: {}%", 100 * used / total));
+    }
+    let mut out = format!("{}resources{}\n{}{}{}\n", BOLD, OFF, DIM, bits.join("  "), OFF);
+    let loaded: Vec<&router::Model> = snap.models.iter().filter(|m| m.state == "loaded").collect();
+    let slotw = loaded.iter().map(|m| m.slots.map(|s| count(s.busy, s.total).len()).unwrap_or(3)).max().unwrap_or(3);
+    for m in &loaded {
+        let (busy, total) = m.slots.map(|s| (s.busy, s.total)).unwrap_or((0, 0));
+        out.push_str(&format!(
+            "{}{:<width$} {}{}\n",
+            colour(busy, total),
+            fmt::short(&m.id, 40),
+            count(busy, total),
+            OFF,
+            width = 40usize.saturating_sub(slotw)
+        ));
+    }
+    if let Some(t) = &snap.tts
+        && t.loaded
+    {
+        out.push_str(&format!(
+            "{}{:width$} {}/1{}\n",
+            if t.busy > 0 { RED } else { GRN },
+            "kokoro",
+            t.busy.min(1),
+            OFF,
+            width = 40usize.saturating_sub(slotw)
+        ));
+    }
+    if loaded.is_empty() && snap.tts.as_ref().map(|t| !t.loaded).unwrap_or(true) {
+        out.push_str(&format!("{DIM}nothing loaded{OFF}\n"));
+    }
+    // The same warnings the TUI shows: a view that hides them is not honest.
+    for w in &snap.warnings {
+        out.push_str(&format!("{RED} ! {w}{OFF}\n"));
+    }
+    print!("{out}");
+}
+
+pub fn status(args: &[String]) -> i32 {
+    let wait = args.iter().any(|a| a == "--wait");
+    let snap = match snapshot_from_daemon() {
+        Some(s) => s,
+        None => {
+            // No daemon: read the box directly, read-only.
+            let mut s = daemon::gather(&config::router_url());
+            s.from_daemon = false;
+            s
+        }
+    };
+    if args.iter().any(|a| a == "--line") {
+        println!("{}", line(&snap));
+        return 0;
+    }
+    if !args.iter().any(|a| a == "--once") && !wait {
+        // The looping view (the old default): redraw every interval.
+        let interval = config::interval();
+        loop {
+            let s = snapshot_from_daemon().unwrap_or_else(|| {
+                let mut s = daemon::gather(&config::router_url());
+                s.from_daemon = false;
+                s
+            });
+            print!("\x1b[H\x1b[2J");
+            render(&s);
+            std::io::stdout().flush().ok();
+            std::thread::sleep(interval);
+        }
+    }
+    render(&snap);
+    if wait {
+        eprintln!("\n{DIM}[any key]{OFF}");
+        let _ = crossterm_poll_keypress();
+    }
+    0
+}
+
+/// Block until a key is pressed (the popup's --wait). crossterm comes in with
+/// ratatui; raw mode + one byte read is all it takes.
+fn crossterm_poll_keypress() -> std::io::Result<()> {
+    use ratatui::crossterm::event::{self, Event, KeyEventKind};
+    use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+    enable_raw_mode()?;
+    let result = loop {
+        if event::poll(Duration::from_millis(200))?
+            && let Event::Key(k) = event::read()?
+            && k.kind == KeyEventKind::Press
+        {
+            break Ok(());
+        }
+    };
+    let _ = disable_raw_mode();
+    result
+}
+
+// ---- models --------------------------------------------------------------------
+
+/// The id/status layer every script used to get from _los_model_ids:
+///   (default)     one id per line
+///   --resident    loaded, loading or sleeping
+///   --loaded      loaded right now (safe to probe /slots with)
+///   --status      "<id><TAB><state>" per line
+///
+/// LOS_URL (or AI_LLAMA_URL) set means "that router, not this box's daemon":
+/// the list is read directly from it, so an override can never return the wrong
+/// router's ids.
+pub fn models(args: &[String]) -> i32 {
+    let mode = if args.contains(&"--resident".to_string()) {
+        "resident"
+    } else if args.contains(&"--loaded".to_string()) {
+        "loaded"
+    } else if args.contains(&"--status".to_string()) {
+        "status"
+    } else {
+        "all"
+    };
+    let models: Vec<router::Model> = if let Some(url) = override_url() {
+        match router::models(&url, Duration::from_secs(5)) {
+            Some(ms) => ms,
+            None => {
+                eprintln!("los models: {url} did not answer /v1/models");
+                return 2;
+            }
+        }
+    } else if let Ok(v) = call(json!({"op": "status"}), Duration::from_secs(5)) {
+        if is_ok(&v) {
+            let snap: daemon::Snapshot =
+                serde_json::from_value(v.get("snapshot").cloned().unwrap_or_default()).unwrap_or_default();
+            if !snap.router_up {
+                eprintln!("los models: {} did not answer /v1/models", snap.router_url);
+                return 2;
+            }
+            snap.models
+        } else {
+            router::models(&config::router_url(), Duration::from_secs(5)).unwrap_or_else(|| {
+                eprintln!("los models: {} did not answer /v1/models", config::router_url());
+                std::process::exit(2);
+            })
+        }
+    } else {
+        match router::models(&config::router_url(), Duration::from_secs(5)) {
+            Some(ms) => ms,
+            None => {
+                eprintln!("los models: {} did not answer /v1/models", config::router_url());
+                return 2;
+            }
+        }
+    };
+    for m in &models {
+        let keep = match mode {
+            "resident" => router::is_resident(&m.state),
+            "loaded" => m.state == "loaded",
+            _ => true,
+        };
+        if !keep {
+            continue;
+        }
+        if mode == "status" {
+            println!("{}\t{}", m.id, m.state);
+        } else {
+            println!("{}", m.id);
+        }
+    }
+    0
+}
+
+// ---- load / unload ---------------------------------------------------------------
+
+/// One model in or out, with the listing-when-no-args behaviour los-load had.
+pub fn load(args: &[String]) -> i32 {
+    let Some(id) = args.first() else {
+        // No args: list what the router has and what is loaded.
+        let url = override_url().unwrap_or_else(config::router_url);
+        let models = router::models(&url, Duration::from_secs(5));
+        match models {
+            Some(ms) => {
+                for m in &ms {
+                    println!("  {:<40} {}", m.id, m.state);
+                }
+                return 0;
+            }
+            None => {
+                eprintln!("los load: {url} did not answer /v1/models");
+                return 1;
+            }
+        }
+    };
+    eprint!("los: loading {id} ... ");
+    std::io::stderr().flush().ok();
+    let result = if let Some(url) = override_url() {
+        // Direct: the override names a router the daemon does not watch.
+        if let Err(e) = router::load(&url, id, Duration::from_secs(30)) {
+            Err(e)
+        } else {
+            router::wait_loaded(&url, id, Duration::from_secs(5))
+        }
+    } else {
+        match call(json!({"op": "load", "model": id}), Duration::from_secs(660)) {
+            Ok(v) if is_ok(&v) => Ok(v.get("state").and_then(|s| s.as_str()).unwrap_or("loaded").to_string()),
+            Ok(v) => Err(err_of(&v)),
+            Err(_) => {
+                // Daemon not there: do it directly, the way los-load always did.
+                if let Err(e) = router::load(&config::router_url(), id, Duration::from_secs(30)) {
+                    Err(e)
+                } else {
+                    router::wait_loaded(&config::router_url(), id, Duration::from_secs(5))
+                }
+            }
+        }
+    };
+    match result {
+        Ok(state) => {
+            if state == "sleeping" {
+                println!("is resident but asleep -- the first request wakes it");
+            } else {
+                println!("loaded");
+            }
+            0
+        }
+        Err(e) => {
+            println!();
+            eprintln!("los: {id}: {e}");
+            1
+        }
+    }
+}
+
+pub fn unload(args: &[String]) -> i32 {
+    let Some(id) = args.first() else {
+        eprintln!("usage: los unload <model>");
+        return 1;
+    };
+    let result = if let Some(url) = override_url() {
+        router::unload(&url, id, Duration::from_secs(30))
+    } else {
+        match call(json!({"op": "unload", "model": id}), Duration::from_secs(60)) {
+            Ok(v) if is_ok(&v) => Ok(()),
+            Ok(v) => Err(err_of(&v)),
+            Err(_) => router::unload(&config::router_url(), id, Duration::from_secs(30)),
+        }
+    };
+    match result {
+        Ok(()) => {
+            println!("unload {id} ... ok");
+            0
+        }
+        Err(e) => {
+            eprintln!("unload {id} ... FAILED ({e})");
+            1
+        }
+    }
+}
+
+// ---- drain -------------------------------------------------------------------------
+
+pub fn drain(args: &[String]) -> i32 {
+    let idle = args.contains(&"--idle".to_string());
+    let result = if let Some(url) = override_url() {
+        // Direct: the override names a router the daemon does not watch.
+        direct_drain(idle, &url, false)
+    } else {
+        let op = if idle { "drain-idle" } else { "drain" };
+        match call(json!({"op": op}), Duration::from_secs(120)) {
+            Ok(v) if is_ok(&v) => Ok(v),
+            Ok(v) => Err(err_of(&v)),
+            Err(_) => direct_drain(idle, &config::router_url(), true),
+        }
+    };
+    match result {
+        Ok(v) => {
+            // One message shape for both modes and both paths (daemon or
+            // direct): the full drain used to say nothing at all on success.
+            if let Some(n) = v.get("drained").and_then(|n| n.as_u64()) {
+                if n == 0 {
+                    println!("nothing{} to drain", if idle { " idle" } else { "" });
+                } else {
+                    println!("drained {n}");
+                }
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("los drain: {e}");
+            1
+        }
+    }
+}
+
+/// The old los-drain / drain-idle behaviour, driven directly. `with_tts` is only
+/// set for the local router: an override names a remote one, and the Kokoro
+/// daemon here is not part of it.
+fn direct_drain(idle: bool, url: &str, with_tts: bool) -> Result<Value, String> {
+    let mode = if idle { "loaded" } else { "resident" };
+    let ms = router::models(url, Duration::from_secs(5)).ok_or_else(|| format!("{url} unreachable"))?;
+    let mut errors = Vec::new();
+    let mut drained = 0usize;
+    for m in ms.iter().filter(|m| {
+        (mode == "resident" && router::is_resident(&m.state)) || (mode == "loaded" && m.state == "loaded")
+    }) {
+        if idle {
+            match m.slots.or_else(|| router::probe_slots(url, &m.id, Duration::from_secs(5))) {
+                Some(s) if s.busy > 0 => {
+                    eprintln!("skip {} ({} slot(s) generating)", m.id, s.busy);
+                    continue;
+                }
+                None => {
+                    eprintln!("skip {} (slot state unknown)", m.id);
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        print!("unload {} ... ", m.id);
+        std::io::stdout().flush().ok();
+        match router::unload(url, &m.id, Duration::from_secs(30)) {
+            Ok(()) => {
+                println!("ok");
+                drained += 1;
+            }
+            Err(e) => {
+                println!("FAILED");
+                errors.push(format!("{}: {e}", m.id));
+            }
+        }
+    }
+    if with_tts
+        && let Some(t) = tts::status()
+        && t.loaded
+        && (!idle || t.busy == 0)
+    {
+        print!("unload kokoro (tts) ... ");
+        std::io::stdout().flush().ok();
+        match tts::control("unload") {
+            Ok(()) => {
+                println!("ok");
+                drained += 1;
+            }
+            Err(e) => {
+                println!("FAILED ({e})");
+                errors.push(format!("kokoro: {e}"));
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(json!({"ok": true, "drained": drained}))
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+// ---- restart / snapshot / check -----------------------------------------------------
+
+pub fn restart(_args: &[String]) -> i32 {
+    match call(json!({"op": "restart"}), Duration::from_secs(90)) {
+        Ok(v) if is_ok(&v) => {
+            println!("restarted {}", config::router_unit());
+            0
+        }
+        Ok(v) => {
+            eprintln!("los restart: {}", err_of(&v));
+            1
+        }
+        Err(_) => {
+            // No daemon: restart the unit directly.
+            match daemon_restart_direct() {
+                Ok(()) => {
+                    println!("restarted {}", config::router_unit());
+                    0
+                }
+                Err(e) => {
+                    eprintln!("los restart: {e}");
+                    1
+                }
+            }
+        }
+    }
+}
+
+fn daemon_restart_direct() -> Result<(), String> {
+    if config::is_mac() {
+        let target = config::launchd_target(config::router_unit());
+        let st = std::process::Command::new("launchctl")
+            .args(["kickstart", "-k", &target])
+            .status()
+            .map_err(|e| e.to_string())?;
+        if st.success() {
+            Ok(())
+        } else {
+            Err(format!("launchctl kickstart -k {target} failed"))
+        }
+    } else {
+        let st = std::process::Command::new("systemctl")
+            .args(["--user", "restart", config::router_unit()])
+            .status()
+            .map_err(|e| e.to_string())?;
+        if st.success() {
+            Ok(())
+        } else {
+            Err(format!("systemctl --user restart {} failed", config::router_unit()))
+        }
+    }
+}
+
+pub fn snapshot(_args: &[String]) -> i32 {
+    match call(json!({"op": "snapshot"}), Duration::from_secs(15)) {
+        Ok(v) if is_ok(&v) => {
+            let ids = v.get("resident").and_then(|r| r.as_array()).cloned().unwrap_or_default();
+            let ids: Vec<String> = ids.iter().filter_map(|v| v.as_str().map(String::from)).collect();
+            println!(
+                "snapshot: {} -> {}",
+                config::state_file().display(),
+                if ids.is_empty() { "nothing".to_string() } else { ids.join(", ") }
+            );
+            0
+        }
+        Ok(v) => {
+            eprintln!("los snapshot: {}", err_of(&v));
+            1
+        }
+        Err(_) => {
+            // Direct: read the router, write the file.
+            match router::models(&config::router_url(), Duration::from_secs(5)) {
+                Some(ms) => {
+                    let ids: Vec<String> = ms
+                        .iter()
+                        .filter(|m| router::is_resident(&m.state))
+                        .map(|m| m.id.clone())
+                        .collect();
+                    crate::state::write_snapshot(&ids);
+                    println!(
+                        "snapshot: {} -> {}",
+                        config::state_file().display(),
+                        if ids.is_empty() { "nothing".to_string() } else { ids.join(", ") }
+                    );
+                    0
+                }
+                None => {
+                    eprintln!("los snapshot: {} did not answer /v1/models", config::router_url());
+                    1
+                }
+            }
+        }
+    }
+}
+
+pub fn check(_args: &[String]) -> i32 {
+    let ini = config::preset_ini();
+    let v = match call(json!({"op": "check"}), Duration::from_secs(15)) {
+        Ok(v) => v,
+        Err(_) => {
+            // Direct: the sections vs the ids, the way los-check did.
+            let sections = gpu::ini_sections(&ini);
+            let ids: Vec<String> = router::models(&config::router_url(), Duration::from_secs(5))
+                .map(|ms| ms.into_iter().map(|m| m.id).collect())
+                .unwrap_or_default();
+            let dead: Vec<String> = sections.iter().filter(|s| !ids.contains(s)).cloned().collect();
+            let sectionless: Vec<String> = ids.iter().filter(|i| !sections.contains(i)).cloned().collect();
+            return report_check(&dead, &sectionless, &ini);
+        }
+    };
+    if let Some(obj) = v.get("dead").and_then(|d| d.as_array()) {
+        let dead: Vec<String> = obj.iter().filter_map(|v| v.as_str().map(String::from)).collect();
+        let sectionless: Vec<String> = v
+            .get("sectionless")
+            .and_then(|s| s.as_array())
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        report_check(&dead, &sectionless, &ini)
+    } else {
+        eprintln!("los check: {}", err_of(&v));
+        1
+    }
+}
+
+fn report_check(dead: &[String], sectionless: &[String], ini: &std::path::Path) -> i32 {
+    if dead.is_empty() && sectionless.is_empty() {
+        println!("los check: the sections in {} match the router's model ids", ini.display());
+        return 0;
+    }
+    let mut rc = 0;
+    if !dead.is_empty() {
+        eprintln!("los check: ini sections the router does not serve (ignored -- fix the name,");
+        eprintln!("           add the model, or drop the section):");
+        for d in dead {
+            eprintln!("  {d}");
+        }
+        rc = 1;
+    }
+    if !sectionless.is_empty() {
+        println!("los check: served models with no section in {} (running on [*] defaults):", ini.display());
+        for s in sectionless {
+            println!("  {s}");
+        }
+    }
+    rc
+}
+
+// ---- tts ---------------------------------------------------------------------------
+
+pub fn tts_cmd(args: &[String]) -> i32 {
+    let op = args.first().map(|s| s.as_str()).unwrap_or("status");
+    match op {
+        "status" | "load" | "unload" => {
+            let v = match call(json!({"op": "tts", "action": op}), Duration::from_secs(130)) {
+                Ok(v) => v,
+                Err(_) => match op {
+                    "status" => match tts::status() {
+                        Some(t) => json!({"ok": true, "tts": t}),
+                        None => json!({"ok": false, "error": format!("no daemon at {}", tts::socket_path().display())}),
+                    },
+                    a => match tts::control(a) {
+                        Ok(()) => json!({"ok": true}),
+                        Err(e) => json!({"ok": false, "error": e}),
+                    },
+                },
+            };
+            if !is_ok(&v) {
+                eprintln!("los tts: {}", err_of(&v));
+                return 1;
+            }
+            if op != "status" {
+                println!("kokoro {op} ... ok");
+                return 0;
+            }
+            if let Some(t) = v.get("tts") {
+                let loaded = t.get("loaded").and_then(|v| v.as_bool()).unwrap_or(false);
+                let busy = t.get("busy").and_then(|v| v.as_u64()).unwrap_or(0);
+                let rss = t.get("rss_mb").and_then(|v| v.as_u64()).unwrap_or(0);
+                let idle = t.get("idle_s").and_then(|v| v.as_u64()).unwrap_or(0);
+                let loads = t.get("loads").and_then(|v| v.as_u64()).unwrap_or(0);
+                let spoken = t.get("spoken_s").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let idle_unload = t.get("idle_unload_s").and_then(|v| v.as_u64());
+                let state = if busy > 0 {
+                    format!("busy ({busy} speaking)")
+                } else if loaded {
+                    "loaded".into()
+                } else {
+                    "unloaded".into()
+                };
+                println!(
+                    "kokoro  {:<9} rss {rss} MiB  idle {idle}s  loads {loads}  spoken {spoken:.0}s{}",
+                    state,
+                    match idle_unload {
+                        // 0 is the daemon's "off": it never unloads on its own.
+                        Some(0) => "  (idle-unload off)".to_string(),
+                        Some(s) => format!("  (idle-unload {s}s)"),
+                        None => String::new(),
+                    }
+                );
+            }
+            0
+        }
+        "speak" => {
+            // An explicit "speak now" from a human: allow the load `ai-say`
+            // refuses to trigger.
+            let text = &args[1..];
+            if text.is_empty() {
+                eprintln!("los tts speak TEXT");
+                return 1;
+            }
+            let ai_say = config::dot_dir().join("bin").join("ai-say");
+            let status = std::process::Command::new(ai_say)
+                .args(text)
+                .env("KOKORO_SOCKET", tts::socket_path())
+                .env("KOKORO_ALLOW_LOAD", "1")
+                .status();
+            match status {
+                Ok(s) if s.success() => 0,
+                _ => 1,
+            }
+        }
+        "-h" | "--help" => {
+            println!("los tts [status|load|unload|speak TEXT]   the resident Kokoro TTS (kokoro-tts.service)");
+            println!("                                      (unloaded = silent: plain 'say' will not load it)");
+            0
+        }
+        _ => {
+            eprintln!("los tts: unknown action {op}");
+            1
+        }
+    }
+}
+
+// ---- herdr --------------------------------------------------------------------------
+
+pub fn herdr_cmd(args: &[String]) -> i32 {
+    match args.first().map(|s| s.as_str()) {
+        Some("startup") => {
+            crate::herdr::startup();
+            0
+        }
+        _ => {
+            eprintln!("usage: los herdr startup");
+            1
+        }
+    }
+}

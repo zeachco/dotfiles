@@ -1,0 +1,1600 @@
+// The TUI: `los` with no args. One list of every model the router serves plus
+// the Kokoro row, a preview that carries everything the fzf preview carried,
+// and a GPU header -- the nvtop pane the old menu split off is gone; the GPU
+// story lives here now.
+//
+// It is a thin client over the daemon: the snapshot arrives every second, so
+// rows update while you look at them and marks (keyed by model id) survive the
+// refresh. With no daemon, the TUI reads the box directly and says so.
+
+use std::collections::HashSet;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use std::sync::LazyLock;
+
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::{DefaultTerminal, Frame};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::fmt::{self, gib};
+use crate::{api, config, daemon, herdr, router, tts};
+
+static GRN: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Green));
+static YEL: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Yellow));
+static RED: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Red));
+static DIM: LazyLock<Style> = LazyLock::new(|| Style::default().add_modifier(Modifier::DIM));
+static BOLD: LazyLock<Style> = LazyLock::new(|| Style::default().add_modifier(Modifier::BOLD));
+
+/// The Kokoro row's id. It is not a router model, but it shares the list, the
+/// marks and the batch, so the id lives here once instead of as a literal.
+const TTS_ID: &str = "kokoro";
+
+// ---- the handover ---------------------------------------------------------------
+
+/// Inside herdr, `los` does not draw in place: it focuses the open `los` tab,
+/// or creates one. LOS_TAB=1 marks "this IS the tab", which is what keeps a
+/// re-typed `los` from stacking a second TUI in the same pane. Returns Some(code)
+/// when the handover happened and the TUI must not start.
+fn herdr_handover() -> Option<i32> {
+    let pane = std::env::var("HERDR_PANE_ID").ok().filter(|p| !p.is_empty())?;
+    if std::env::var("LOS_TAB").is_ok() {
+        // The tab's own copy: claim the "resources" agent for this pane so the
+        // daemon feeds the sidebar tokens here.
+        herdr::register_agent(&pane);
+        return None;
+    }
+    if let Some((tab, _, _)) = herdr::los_tabs().into_iter().next() {
+        if herdr::focus_tab(&tab) {
+            return Some(0);
+        }
+        eprintln!("los: could not focus the open los tab ({tab})");
+        return Some(1);
+    }
+    match herdr::create_tab(&["los"]) {
+        Some(_) => Some(0),
+        None => {
+            eprintln!("los: herdr tab create failed");
+            Some(1)
+        }
+    }
+}
+
+// ---- the app state -----------------------------------------------------------------
+
+struct Row {
+    id: String,
+    is_tts: bool,
+    /// loaded | sleeping | unloaded | busy (derived, for display only)
+    state: String,
+    model: Option<router::Model>,
+}
+
+#[derive(Clone)]
+enum Op {
+    Unload { id: String },
+    Load { id: String },
+    Tts { action: String },
+}
+
+enum Msg {
+    Progress(String),
+    Done(String),
+}
+
+/// The autorouter's overrides file (see config::autorouter_overrides): what the
+/// `auto` alias and the `auto-*` tiers serve, edited here from the TUI. The
+/// autorouter re-reads it on its own cache interval, so a write here takes
+/// effect within seconds without a restart.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Overrides {
+    /// The model `auto` loads when nothing is resident (and prefers while it
+    /// is): the autorouter lets this win over its env default and main.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default: Option<String>,
+    /// Models `auto` never picks: the "auto-load" toggle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    excluded: Vec<String>,
+    /// Models no `auto-*` tier serves: "removed from auto-lama".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unlisted: Vec<String>,
+    /// The models the user starred in the list: display only (the routing
+    /// policy never reads it), so the default state of every model is
+    /// unfavourited and the ⭐ stays meaningful.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    favorites: Vec<String>,
+}
+
+fn read_overrides() -> Overrides {
+    std::fs::read_to_string(config::autorouter_overrides())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// Atomic (tmp + rename), same rule as the daemon's state files: the autorouter
+/// may read at any moment and must never see a half-written intent.
+fn write_overrides(ov: &Overrides) -> Result<(), String> {
+    let path = config::autorouter_overrides();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let body = serde_json::to_string_pretty(ov).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// What the enter menu can do to the selected row.
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Load,
+    Unload,
+    /// Make this the autorouter's `auto` default.
+    SetDefault,
+    /// Toggle the "auto-load" (auto candidate) flag.
+    ToggleAutoload,
+    /// Toggle the auto-* tier membership ("auto-lama").
+    ToggleUnlisted,
+    /// Star the row in the list (display only).
+    ToggleFavorite,
+}
+
+/// The open enter menu: one model's actions, plus the cursor.
+struct Menu {
+    id: String,
+    options: Vec<Action>,
+    sel: usize,
+}
+
+struct App {
+    snap: Option<daemon::Snapshot>,
+    daemon_up: bool,
+    /// The daemon's version stamp and build time, from its `status` reply:
+    /// compared with the TUI's own to spot a daemon running an older build
+    /// (the footer offers ^u to restart it). None until the first reply.
+    daemon_version: Option<String>,
+    daemon_build_secs: Option<u64>,
+    selected: String,
+    marked: HashSet<String>,
+    filter: String,
+    show_help: bool,
+    status: String,
+    busy: Option<String>,
+    menu: Option<Menu>,
+    overrides: Overrides,
+    rx: Receiver<Msg>,
+    tx: Sender<Msg>,
+    last_fetch: Instant,
+    /// The list's visible height in rows, set on every draw: the PgUp/PgDn
+    /// step, so a page move always matches what is on screen.
+    view_h: usize,
+}
+
+impl App {
+    fn new() -> App {
+        let (tx, rx) = mpsc::channel();
+        App {
+            snap: None,
+            daemon_up: true,
+            daemon_version: None,
+            daemon_build_secs: None,
+            selected: String::new(),
+            marked: HashSet::new(),
+            filter: String::new(),
+            show_help: false,
+            status: String::new(),
+            busy: None,
+            menu: None,
+            overrides: Overrides::default(),
+            rx,
+            tx,
+            last_fetch: Instant::now() - Duration::from_secs(10),
+            view_h: 10,
+        }
+    }
+
+    /// The rows to show: filtered, sorted busy-first, then loaded idle, sleeping,
+    /// unloaded that fit, unloaded that do not -- the old menu's order, with the
+    /// Kokoro row sorted in with them.
+    fn rows(&self) -> Vec<Row> {
+        let Some(snap) = &self.snap else { return Vec::new() };
+        let filter = self.filter.to_lowercase();
+        let mut rows: Vec<Row> = Vec::new();
+        for m in &snap.models {
+            if !filter.is_empty() && !m.id.to_lowercase().contains(&filter) {
+                continue;
+            }
+            let state = if m.state == "loaded" && m.slots.map(|s| s.busy > 0).unwrap_or(false) {
+                "busy".to_string()
+            } else {
+                m.state.clone()
+            };
+            rows.push(Row { id: m.id.clone(), is_tts: false, state, model: Some(m.clone()) });
+        }
+        if let Some(t) = &snap.tts
+            && (filter.is_empty() || TTS_ID.contains(&filter))
+        {
+            let state = if t.busy > 0 { "busy" } else if t.loaded { "loaded" } else { "unloaded" };
+            rows.push(Row { id: TTS_ID.into(), is_tts: true, state: state.to_string(), model: None });
+        }
+        let free = snap.free_gtt.unwrap_or(0);
+        let measured = &snap.measured;
+        let key = |r: &Row| -> (u8, u32, u32, String) {
+            match &r.model {
+                Some(m) if m.state == "loaded" => {
+                    let (tot, busy) = m.slots.map(|s| (s.total as u32, s.busy as u32)).unwrap_or((0, 0));
+                    // Busy-first: MAX - busy puts the most-generating model
+                    // first and the idle one last in the group, whatever the
+                    // totals. The old max(1).wrapping_neg tied busy=0 with
+                    // busy=1 and let the free-slot count break the tie: a
+                    // busy model on a big total sorted UNDER an idle one on
+                    // a small total.
+                    (0, u32::MAX - busy, tot - busy.min(tot), r.id.clone())
+                }
+                Some(m) if m.state == "sleeping" => (1, 0, 0, r.id.clone()),
+                Some(m) => {
+                    let need = measured.get(&m.id).copied().unwrap_or(m.bytes);
+                    let too_big = if need > 0 && free > 0 && need > free { 1 } else { 0 };
+                    ((2 + too_big) as u8, 0, 0, r.id.clone())
+                }
+                None => {
+                    // Kokoro: loaded sits UNDER the loaded models -- the
+                    // busy-first rank tops out at u32::MAX (the idle seat)
+                    // and no free-slot count reaches it, so MAX/MAX is the
+                    // group's last seat; unloaded goes with the loadable.
+                    if r.state == "loaded" || r.state == "busy" { (0, u32::MAX, u32::MAX, r.id.clone()) } else { (2, 0, 0, r.id.clone()) }
+                }
+            }
+        };
+        rows.sort_by_key(|r| key(r));
+        rows
+    }
+
+    fn visible_index(&self) -> usize {
+        let rows = self.rows();
+        rows.iter().position(|r| r.id == self.selected).unwrap_or(0).min(rows.len().saturating_sub(1))
+    }
+
+    fn fetch(&mut self) {
+        if self.last_fetch.elapsed() < Duration::from_millis(800) {
+            return;
+        }
+        self.last_fetch = Instant::now();
+        // The overrides file is tiny and local; re-read it with the snapshot so
+        // the menu labels and the preview stay honest after any edit (by us or
+        // by hand).
+        self.overrides = read_overrides();
+        match api::call(&config::socket_path(), json!({"op": "status"}), Duration::from_secs(2)) {
+            Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                if let Ok(s) = serde_json::from_value(v.get("snapshot").cloned().unwrap_or_default()) {
+                    self.snap = Some(s);
+                    self.daemon_up = true;
+                }
+                // The daemon's version stamp: an older daemon than this TUI
+                // means the binary was rebuilt and the daemon not restarted
+                // (the footer offers ^u for exactly that).
+                self.daemon_version = v.get("version").and_then(|x| x.as_str()).map(String::from);
+                self.daemon_build_secs = v.get("build_secs").and_then(|x| x.as_u64());
+            }
+            _ => {
+                // No daemon: read the box directly, read-only.
+                let mut s = daemon::gather(&config::router_url());
+                s.from_daemon = false;
+                self.snap = Some(s);
+                self.daemon_up = false;
+            }
+        }
+    }
+
+    fn drain_msgs(&mut self) {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                Msg::Progress(p) => self.busy = Some(p),
+                Msg::Done(d) => {
+                    self.busy = None;
+                    self.status = d;
+                }
+            }
+        }
+    }
+
+    /// Toggle the marked batch, or the single selected row. Unloads run BEFORE
+    /// loads, always: marking "unload GLM" and "load qwen3.8" together is a swap,
+    /// and it only fits if the memory is freed before the load is attempted.
+    fn toggle(&mut self, ids: Vec<(String, bool)>) {
+        // (id, is_tts); resident -> unload, else load.
+        if self.busy.is_some() {
+            return;
+        }
+        let mut ops: Vec<Op> = Vec::new();
+        let snap = self.snap.clone();
+        for (id, is_tts) in &ids {
+            let resident = if *is_tts {
+                snap.as_ref().and_then(|s| s.tts.as_ref()).map(|t| t.loaded).unwrap_or(false)
+            } else {
+                snap.as_ref()
+                    .and_then(|s| s.models.iter().find(|m| &m.id == id).map(|m| matches!(m.state.as_str(), "loaded" | "sleeping")))
+                    .unwrap_or(false)
+            };
+            if *is_tts {
+                ops.push(Op::Tts { action: if resident { "unload".into() } else { "load".into() } });
+            } else if resident {
+                ops.push(Op::Unload { id: id.clone() });
+            } else {
+                ops.push(Op::Load { id: id.clone() });
+            }
+        }
+        if ops.is_empty() {
+            return;
+        }
+        // Order: unloads first, then kokoro, then loads.
+        let rank = |op: &Op| match op {
+            Op::Unload { .. } => 0,
+            Op::Tts { .. } => 1,
+            Op::Load { .. } => 2,
+        };
+        ops.sort_by_key(|op| rank(op));
+        self.status.clear();
+        self.run_ops(ops);
+    }
+
+    fn run_ops(&mut self, ops: Vec<Op>) {
+        let tx = self.tx.clone();
+        let parallel = config::load_parallel();
+        self.busy = Some("working...".to_string());
+        std::thread::spawn(move || {
+            let socket = config::socket_path();
+            let url = config::router_url();
+            let via_daemon = api::call(&socket, json!({"op": "ping"}), Duration::from_secs(1)).is_ok();
+
+            // Unloads and kokoro first, one at a time; then loads in rounds of
+            // LOS_LOAD_PARALLEL. A failed load stops the batch: the cause is
+            // almost always memory, so the rest would fail the same way.
+            let mut unloads = Vec::new();
+            let mut loads = Vec::new();
+            for op in ops {
+                match op {
+                    Op::Load { .. } => loads.push(op),
+                    other => unloads.push(other),
+                }
+            }
+            for op in &unloads {
+                if !run_op(op, &tx, &socket, &url, via_daemon) {
+                    let _ = tx.send(Msg::Done("batch stopped -- see the failure above".into()));
+                    return;
+                }
+            }
+            let mut i = 0;
+            while i < loads.len() {
+                let round = &loads[i..(i + parallel).min(loads.len())];
+                let handles: Vec<_> = round
+                    .iter()
+                    .map(|op| {
+                        let tx = tx.clone();
+                        let socket = socket.clone();
+                        let url = url.clone();
+                        let op = op.clone();
+                        std::thread::spawn(move || run_op(&op, &tx, &socket, &url, via_daemon))
+                    })
+                    .collect();
+                let mut ok = true;
+                for h in handles {
+                    if !h.join().unwrap_or(false) {
+                        ok = false;
+                    }
+                }
+                if !ok {
+                    let _ = tx.send(Msg::Done("batch stopped -- a failed load is usually memory, so the rest would fail too".into()));
+                    return;
+                }
+                i += parallel;
+            }
+            let _ = tx.send(Msg::Done("done".into()));
+        });
+    }
+
+    /// Whether the row is resident (loaded or sleeping): the load/unload menu
+    /// entry and its label hang off this.
+    fn resident_of(&self, id: &str, is_tts: bool) -> bool {
+        if is_tts {
+            return self.snap.as_ref().and_then(|s| s.tts.as_ref()).map(|t| t.loaded).unwrap_or(false);
+        }
+        self.snap
+            .as_ref()
+            .and_then(|s| s.models.iter().find(|m| m.id == id).map(|m| matches!(m.state.as_str(), "loaded" | "sleeping")))
+            .unwrap_or(false)
+    }
+
+    /// The enter menu for the selected row: load or unload (whichever is the
+    /// opposite of the current state), plus the autorouter actions for a model.
+    fn open_menu(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        let rows = self.rows();
+        let Some(row) = rows.get(self.visible_index()) else { return };
+        let resident = self.resident_of(&row.id, row.is_tts);
+        let mut options = vec![if resident { Action::Unload } else { Action::Load }];
+        if !row.is_tts {
+            options.push(Action::SetDefault);
+            options.push(Action::ToggleAutoload);
+            options.push(Action::ToggleUnlisted);
+            options.push(Action::ToggleFavorite);
+        }
+        self.show_help = false;
+        self.menu = Some(Menu { id: row.id.clone(), options, sel: 0 });
+    }
+
+    /// One menu entry's label, reflecting the current override state. The
+    /// load/unload entry was already picked by the row state when the menu
+    /// opened, so it labels itself.
+    fn action_label(&self, action: Action, id: &str) -> String {
+        match action {
+            Action::Load => "load".into(),
+            Action::Unload => "unload".into(),
+            Action::SetDefault => {
+                if self.overrides.default.as_deref() == Some(id) {
+                    "clear the auto default".into()
+                } else {
+                    "set as the auto default".into()
+                }
+            }
+            Action::ToggleAutoload => {
+                if self.overrides.excluded.iter().any(|x| x == id) {
+                    "enable auto-load".into()
+                } else {
+                    "disable auto-load".into()
+                }
+            }
+            Action::ToggleUnlisted => {
+                if self.overrides.unlisted.iter().any(|x| x == id) {
+                    "add back to auto-lama".into()
+                } else {
+                    "remove from auto-lama".into()
+                }
+            }
+            Action::ToggleFavorite => {
+                if self.overrides.favorites.iter().any(|x| x == id) {
+                    "unfavorite".into()
+                } else {
+                    "favorite (star it in the list)".into()
+                }
+            }
+        }
+    }
+
+    /// Run the menu's selected action. Load/unload go through the daemon like
+    /// every other op; the three autorouter actions write the overrides file
+    /// (the autorouter picks it up on its own, no restart).
+    fn run_action(&mut self, action: Action) {
+        // A load/unload refused because another op is in flight leaves the
+        // menu open: the user can pick again once the box is free. Closing
+        // it first made the refused action look like it did nothing at all.
+        if matches!(action, Action::Load | Action::Unload) && self.busy.is_some() {
+            return;
+        }
+        let Some(menu) = self.menu.take() else { return };
+        self.status.clear();
+        match action {
+            Action::Load => self.run_ops(vec![Op::Load { id: menu.id }]),
+            Action::Unload => self.run_ops(vec![Op::Unload { id: menu.id }]),
+            _ => {
+                let mut ov = read_overrides();
+                let msg = match action {
+                    Action::SetDefault => {
+                        if ov.default.as_deref() == Some(menu.id.as_str()) {
+                            ov.default = None;
+                            format!("{} is no longer the auto default", menu.id)
+                        } else {
+                            ov.default = Some(menu.id.clone());
+                            format!("{} is now the auto default -- auto loads and prefers it", menu.id)
+                        }
+                    }
+                    Action::ToggleAutoload => {
+                        if let Some(pos) = ov.excluded.iter().position(|x| x == &menu.id) {
+                            ov.excluded.remove(pos);
+                            format!("auto-load enabled for {}", menu.id)
+                        } else {
+                            ov.excluded.push(menu.id.clone());
+                            format!("auto-load disabled for {} -- auto will not pick it", menu.id)
+                        }
+                    }
+                    Action::ToggleFavorite => {
+                        if let Some(pos) = ov.favorites.iter().position(|x| x == &menu.id) {
+                            ov.favorites.remove(pos);
+                            format!("{} is no longer starred", menu.id)
+                        } else {
+                            ov.favorites.push(menu.id.clone());
+                            format!("{} starred (display only; routing never reads it)", menu.id)
+                        }
+                    }
+                    _ => {
+                        if let Some(pos) = ov.unlisted.iter().position(|x| x == &menu.id) {
+                            ov.unlisted.remove(pos);
+                            format!("{} is back in auto-lama", menu.id)
+                        } else {
+                            ov.unlisted.push(menu.id.clone());
+                            format!("{} removed from auto-lama (the auto-* tiers)", menu.id)
+                        }
+                    }
+                };
+                match write_overrides(&ov) {
+                    Ok(()) => {
+                        self.overrides = ov;
+                        self.status = msg;
+                    }
+                    Err(e) => self.status = format!("could not write the autorouter overrides: {e}"),
+                }
+            }
+        }
+    }
+}
+
+/// One operation, run to completion. Returns false on failure (having already
+/// sent the failure message). Works with or without the daemon: without it, the
+/// router is driven directly.
+fn run_op(op: &Op, tx: &Sender<Msg>, socket: &std::path::Path, url: &str, via_daemon: bool) -> bool {
+    match op {
+        Op::Unload { id } => {
+            let _ = tx.send(Msg::Progress(format!("unloading {id}...")));
+            let r = if via_daemon {
+                api::call(socket, json!({"op": "unload", "model": id}), Duration::from_secs(60))
+                    .map(|v| v.get("ok").and_then(|b| b.as_bool()) == Some(true))
+                    .unwrap_or(false)
+            } else {
+                router::unload(url, id, Duration::from_secs(30)).is_ok()
+            };
+            if !r {
+                let _ = tx.send(Msg::Done(format!("unload {id} FAILED")));
+            }
+            r
+        }
+        Op::Tts { action } => {
+            let _ = tx.send(Msg::Progress(format!("kokoro {action}...")));
+            let r = tts::control(action).is_ok();
+            if !r {
+                let _ = tx.send(Msg::Done(format!("kokoro {action} FAILED")));
+            }
+            r
+        }
+        Op::Load { id } => {
+            let _ = tx.send(Msg::Progress(format!("loading {id}...")));
+            let r = if via_daemon {
+                match api::call(socket, json!({"op": "load", "model": id}), Duration::from_secs(660)) {
+                    Ok(v) => v.get("ok").and_then(|b| b.as_bool()) == Some(true),
+                    Err(_) => false,
+                }
+            } else {
+                router::load(url, id, Duration::from_secs(30)).is_ok()
+                    && router::wait_loaded(url, id, Duration::from_secs(5)).is_ok()
+            };
+            if !r {
+                let _ = tx.send(Msg::Done(format!("load {id} FAILED -- a failed load is usually memory; unload something and retry")));
+            }
+            r
+        }
+    }
+}
+
+// ---- drawing ------------------------------------------------------------------------
+
+fn draw(frame: &mut Frame, app: &mut App) {
+    let area = frame.area();
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(2), // header
+            Constraint::Min(3),    // list + preview
+            Constraint::Length(2), // warnings (the swap detector fills it; the layout is final)
+            Constraint::Length(1), // footer
+        ])
+        .split(area);
+
+    draw_header(frame, chunks[0], app);
+
+    let body = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(40), Constraint::Percentage(60)])
+        .split(chunks[1]);
+    // The list viewport height, for the PgUp/PgDn step (the borders are not rows).
+    app.view_h = body[0].height.saturating_sub(2) as usize;
+    draw_list(frame, body[0], app);
+    draw_preview(frame, body[1], app);
+    draw_warnings(frame, chunks[2], app);
+    draw_footer(frame, chunks[3], app);
+
+    if app.menu.is_some() {
+        draw_menu(frame, area, app);
+    }
+    if app.show_help {
+        draw_help(frame, area);
+    }
+}
+
+/// The slot bar: █ busy, ▒ free but holding a cached context, ░ free. The
+/// three shades of one block family render identically in every terminal font
+/// (the ▰/◒/▱ set did not: fonts substituted them into circles and slashes).
+/// Capped at 16 cells so a wide --parallel does not push the row apart.
+fn slot_bar(busy: usize, cached: usize, total: usize) -> String {
+    let total = total.min(16);
+    let busy = busy.min(total);
+    let cached = cached.min(total - busy);
+    let mut bar: String = "█".repeat(busy);
+    bar.push_str(&"▒".repeat(cached));
+    bar.push_str(&"░".repeat(total - busy - cached));
+    bar
+}
+
+fn unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// How many sparkline cells the header shows: the tail of the daemon's
+/// history (about 60 one-second samples), trimmed to what fits beside the
+/// tok/s figure.
+const SPARK_W: usize = 24;
+
+/// The tok/s history as a sparkline: the ramp's eight steps, scaled to the
+/// window's peak. A quiet window reads as a flat low line, a burst as a spike.
+fn sparkline(vals: &[f64]) -> String {
+    const RAMP: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    if vals.is_empty() {
+        return String::new();
+    }
+    let max = vals.iter().cloned().fold(0f64, f64::max);
+    if max <= 0.05 {
+        return "▁".repeat(vals.len());
+    }
+    vals.iter()
+        .map(|v| RAMP[((*v / max) * 7.0).clamp(0.0, 7.0) as usize])
+        .collect()
+}
+
+/// The slowest and fastest generating session, as (id, tok/s) pairs: None when
+/// nothing is generating. The header shows both when they differ, one when a
+/// single model generates.
+fn slowest_fastest(sessions: &[daemon::SessionSpeed]) -> Option<((String, f64), (String, f64))> {
+    let slow = sessions.iter().min_by(|a, b| a.tok_s.partial_cmp(&b.tok_s).unwrap_or(std::cmp::Ordering::Equal))?;
+    let fast = sessions.iter().max_by(|a, b| a.tok_s.partial_cmp(&b.tok_s).unwrap_or(std::cmp::Ordering::Equal))?;
+    Some(((slow.id.clone(), slow.tok_s), (fast.id.clone(), fast.tok_s)))
+}
+
+/// A row's status badge: the transient op phase with its elapsed time while an
+/// operation is in flight (from the TUI or any shell, via the daemon's op
+/// list), else the steady state. The router's own "loading" state (a load
+/// started outside the control API -- the replay, a manual POST) has no op to
+/// time, so it shows the plain "loading…".
+fn badge_of(r: &Row, ops: &[daemon::OpInfo], now: u64) -> (String, Style) {
+    if let Some(o) = ops.iter().find(|o| o.model == r.id) {
+        return match o.phase.as_str() {
+            "loading" => (format!("loading {}s", now.saturating_sub(o.started)), *YEL),
+            "unloading" => (format!("unloading {}s", now.saturating_sub(o.started)), *YEL),
+            _ => (o.phase.clone(), *YEL),
+        };
+    }
+    match r.state.as_str() {
+        "loaded" => ("loaded".to_string(), *GRN),
+        "busy" => ("busy".to_string(), *YEL),
+        "sleeping" => ("asleep".to_string(), *DIM),
+        "loading" => ("loading…".to_string(), *YEL),
+        _ => ("unloaded".to_string(), *DIM),
+    }
+}
+
+fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
+    let Some(snap) = &app.snap else {
+        frame.render_widget(Paragraph::new("los: waiting for the first observation..."), area);
+        return;
+    };
+    let mut spans: Vec<Span> = Vec::new();
+    // GPU free of total GTT: green > 16 GiB, yellow > 8, red below.
+    if let (Some(used), Some(total)) = (snap.gpu.gtt_used, snap.gpu.gtt_total) {
+        // Saturating: a sysfs read where used > total (a shrinking GTT window,
+        // a torn read) must not underflow into a wrap-around "free" figure.
+        let free = total.saturating_sub(used);
+        let style = if free > 16 * (1 << 30) {
+            *GRN
+        } else if free > 8 * (1 << 30) {
+            *YEL
+        } else {
+            *RED
+        };
+        spans.push(Span::styled(format!("GPU {} free", gib(free)), style));
+        spans.push(Span::raw(format!(" of {}", gib(total))));
+        spans.push(Span::raw(" GTT"));
+    }
+    if let Some(t) = snap.gpu.temp_c {
+        spans.push(Span::raw(format!("  ·  {t} C")));
+    }
+    if let Some(b) = snap.gpu.busy_pct {
+        spans.push(Span::raw(format!("  ·  gpu {b}%")));
+    }
+    // The overall slot bar: every loaded model's slots plus Kokoro (one
+    // sentence at a time, so it owns a single slot).
+    let mut busy = 0usize;
+    let mut total = 0usize;
+    let mut cached = 0usize;
+    for m in &snap.models {
+        if m.state == "loaded"
+            && let Some(s) = m.slots
+        {
+            busy += s.busy;
+            total += s.total;
+            cached += s.cached;
+        }
+    }
+    if let Some(t) = &snap.tts
+        && t.loaded
+    {
+        total += 1;
+        busy += t.busy.min(1) as usize;
+    }
+    if total > 0 {
+        let style = if busy == 0 { *GRN } else if busy >= total { *RED } else { *YEL };
+        spans.push(Span::styled(format!("  ·  {} {busy}/{total} slots", slot_bar(busy, cached, total)), style));
+    }
+    // The generation speed, from the daemon's metrics sample, with its
+    // sparkline: the last samples of the total, scaled to the window's peak.
+    // Hidden when the router runs without --metrics or nothing is generating.
+    if let Some(v) = snap.tok_s
+        && v >= 0.05
+    {
+        spans.push(Span::styled(format!("  ·  {v:.1} tok/s"), *GRN));
+        let hist = &snap.tok_s_history;
+        let tail = &hist[hist.len().saturating_sub(SPARK_W)..];
+        if !tail.is_empty() {
+            spans.push(Span::styled(format!(" {}", sparkline(tail)), *GRN));
+        }
+    }
+    let loaded: Vec<&str> = snap
+        .models
+        .iter()
+        .filter(|m| m.state == "loaded")
+        .map(|m| m.id.as_str())
+        .collect();
+    let mut line2: Vec<Span> = Vec::new();
+    if !loaded.is_empty() {
+        line2.push(Span::styled(format!("{} loaded", loaded.len()), *BOLD));
+        line2.push(Span::raw(format!(" ({})", loaded.join(", "))));
+    } else {
+        line2.push(Span::styled("nothing loaded", *DIM));
+    }
+    // The generating models' speeds: the slowest and the fastest session, so
+    // a box serving two models at once shows who is dragging. One generating
+    // model shows on its own.
+    if let Some((slow, fast)) = slowest_fastest(&snap.sessions) {
+        line2.push(Span::styled(format!("  ·  slow {} {:.1}", fmt::short(&slow.0, 16), slow.1), *YEL));
+        if fast.0 != slow.0 {
+            line2.push(Span::styled(format!("fast {} {:.1}", fmt::short(&fast.0, 16), fast.1), *GRN));
+        }
+    }
+    if let Some(t) = &snap.tts
+        && t.loaded
+    {
+        line2.push(Span::raw(format!("  ·  kokoro {} MiB", t.rss_mb)));
+    }
+    if snap.ops.iter().any(|o| o.phase == "restarting") {
+        line2.push(Span::styled("  ·  restarting the router...", *RED));
+    }
+    if !snap.router_up {
+        line2.push(Span::styled(format!("  ·  {} unreachable", snap.router_url), *RED));
+    }
+    if !app.daemon_up {
+        line2.push(Span::styled("  ·  daemon offline (direct read)", *YEL));
+    }
+    let para = Paragraph::new(vec![
+        Line::from(spans),
+        Line::from(line2),
+    ]);
+    frame.render_widget(para, area);
+}
+
+fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
+    let rows = app.rows();
+    // The emoji column, before the slot bar: 🏠 the auto default, ⭐ the
+    // models the user starred in the enter menu (display only; routing never
+    // reads it). Every model starts unfavourited, so the ⭐ stays meaningful.
+    // Kokoro carries none.
+    let emoji_of = |r: &Row| -> Option<&'static str> {
+        if r.is_tts {
+            return None;
+        }
+        if app.overrides.default.as_deref() == Some(r.id.as_str()) {
+            return Some("🏠");
+        }
+        if app.overrides.favorites.iter().any(|x| *x == r.id) {
+            return Some("⭐");
+        }
+        None
+    };
+    let any_emoji = rows.iter().any(|r| emoji_of(r).is_some());
+    let wid = rows.iter().map(|r| r.id.chars().count()).max().unwrap_or(10).max(10);
+    // Ops in flight (from any client: the TUI, `los load` in a shell): a row
+    // with one shows the transient phase instead of its steady state.
+    let ops = app.snap.as_ref().map(|s| s.ops.clone()).unwrap_or_default();
+    let now = unix_secs();
+    let badges: Vec<(String, Style)> = rows.iter().map(|r| badge_of(r, &ops, now)).collect();
+    // The prefix column: the slot bar plus the busy/total count. Kokoro gets
+    // one of its own ("0/1" -- it has a single slot and no busy telemetry),
+    // so every row reads the same way. Padded to the widest row's prefix so
+    // the badges and sizes line up.
+    let prefix_of = |r: &Row| -> (String, Style) {
+        match &r.model {
+            Some(m) if m.state == "loaded" => match m.slots {
+                Some(s) => {
+                    let style = if s.busy == 0 { *GRN } else if s.busy >= s.total { *RED } else { *YEL };
+                    (format!("{} {}/{}", slot_bar(s.busy, s.cached, s.total), s.busy, s.total), style)
+                }
+                None => ("      ".into(), *DIM),
+            },
+            Some(_) => ("      ".into(), *DIM),
+            None => {
+                let style = if r.state == "loaded" { *GRN } else { *DIM };
+                (format!("{} 0/1", slot_bar(0, 0, 1)), style)
+            }
+        }
+    };
+    let pw = rows.iter().map(|r| prefix_of(r).0.chars().count()).max().unwrap_or(8);
+    // The badge column sizes to the widest badge: the transient op phases are
+    // the widest ("unloading 30s"), and a fixed width pushed the size column
+    // out of alignment whenever one ran.
+    let bw = badges.iter().map(|b| b.0.chars().count()).max().unwrap_or(8);
+    let sel = app.visible_index();
+    let items: Vec<ListItem> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let marked = app.marked.contains(&r.id);
+            let selected = i == sel;
+            // The marks column: ▶ on the selected row, » on marked rows. Fixed
+            // width, so every row's columns stay aligned whichever marks it has.
+            let marks = format!(
+                "{}{} ",
+                if selected { "▶" } else { " " },
+                if marked { "»" } else { " " }
+            );
+            let (prefix, prefix_style) = prefix_of(r);
+            // The emoji column, before the slot bar. Once any row carries an
+            // emoji, every row reserves the column (three cells: the emoji and
+            // its space), so the bars line up; with no emoji at all the column
+            // disappears and the bars start at the left edge.
+            let emoji_span = match emoji_of(r) {
+                Some(e) => format!("{e} "),
+                None if any_emoji => "   ".to_string(),
+                None => String::new(),
+            };
+            let badge = &badges[i];
+            let size = match &r.model {
+                Some(m) => {
+                    if m.state == "loaded" {
+                        format!("{} GTT", gib(if m.gtt > 0 { m.gtt } else { m.bytes }))
+                    } else if m.state == "sleeping" {
+                        "no GTT, wakes on request".into()
+                    } else {
+                        format!("{} on disk", gib(m.bytes))
+                    }
+                }
+                None => app
+                    .snap
+                    .as_ref()
+                    .and_then(|s| s.tts.as_ref())
+                    .map(|t| format!("{} MiB RSS", t.rss_mb))
+                    .unwrap_or_default(),
+            };
+            let line = Line::from(vec![
+                Span::styled(marks, if selected || marked { *YEL } else { *DIM }),
+                Span::styled(emoji_span, prefix_style),
+                Span::styled(format!("{:<pw$}", prefix, pw = pw), prefix_style),
+                Span::raw("  "),
+                Span::styled(format!("{:<pad$}", r.id, pad = wid), *BOLD),
+                Span::raw("  "),
+                Span::styled(format!("{:<bw$}", badge.0, bw = bw), badge.1),
+                Span::styled(size, *DIM),
+            ]);
+            // The selected row is the only one with a filled background: bold,
+            // a grey block and the ▶ in the marks column. Marked rows keep only
+            // their », so the two cues never look alike.
+            let mut style = Style::default();
+            if selected {
+                style = style.bg(ratatui::style::Color::DarkGray).add_modifier(Modifier::BOLD);
+            }
+            ListItem::new(line).style(style)
+        })
+        .collect();
+    let mut state = ListState::default();
+    state.select(Some(app.visible_index()));
+    // The selection is drawn by the items themselves (background + ▶), so the
+    // List's own highlight stays empty and does not add a second cue.
+    // The title carries the active filter, so a filtered list never looks like
+    // models went missing: " models  ·  filter: qwen ".
+    let title = if app.filter.is_empty() {
+        " models ".to_string()
+    } else {
+        format!(" models  ·  filter: {} ", app.filter)
+    };
+    let list = List::new(items)
+        .block(Block::default().borders(Borders::ALL).title(title))
+        .highlight_style(Style::default())
+        .highlight_symbol("");
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
+fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
+    let rows = app.rows();
+    let text = match rows.get(app.visible_index()) {
+        Some(row) if row.is_tts => preview_tts(app),
+        Some(row) => preview_model(app, row.model.as_ref().unwrap()),
+        None => vec![Line::from(Span::styled("nothing to preview", *DIM))],
+    };
+    let para = Paragraph::new(text).wrap(Wrap { trim: false }).block(
+        Block::default().borders(Borders::ALL).title(" preview "),
+    );
+    frame.render_widget(para, area);
+}
+
+/// The enter menu: the selected model's actions in a small popup. Modal -- the
+/// event loop gives it every key until Esc closes it.
+fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
+    let Some(menu) = &app.menu else { return };
+    let labels: Vec<String> = menu.options.iter().map(|a| app.action_label(*a, &menu.id)).collect();
+    let width = (labels.iter().map(|l| l.chars().count()).max().unwrap_or(20).max(menu.id.chars().count() + 4) + 4) as u16;
+    let height = (labels.len() + 4) as u16;
+    let popup = centered(area, width.min(area.width), height.min(area.height));
+    frame.render_widget(Clear, popup);
+    let items: Vec<ListItem> = labels.into_iter().map(|l| ListItem::new(Line::from(l))).collect();
+    let mut state = ListState::default();
+    state.select(Some(menu.sel));
+    let list = List::new(items)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(format!(" {} ", menu.id))
+                .title_bottom(Line::from(" enter run · esc close ").alignment(ratatui::layout::Alignment::Center)),
+        )
+        .highlight_style((*BOLD).fg(Color::Yellow))
+        .highlight_symbol("▶ ");
+    frame.render_stateful_widget(list, popup, &mut state);
+}
+
+fn dim(lines: Vec<String>) -> Vec<Line<'static>> {
+    lines.into_iter().map(|l| Line::from(Span::styled(l, *DIM))).collect()
+}
+
+/// "  key       value" -- the preview's detail lines.
+fn kv(out: &mut Vec<Line<'static>>, k: &str, v: String) {
+    out.push(Line::from(format!("  {k:<10} {v}")));
+}
+
+fn preview_model(app: &App, m: &router::Model) -> Vec<Line<'static>> {
+    let Some(snap) = &app.snap else { return Vec::new() };
+    let mut out: Vec<Line> = vec![
+        Line::from(Span::styled(m.id.clone(), *BOLD)),
+        Line::from(""),
+    ];
+
+    kv(&mut out, "router", config::router_url());
+    kv(&mut out, "state", m.state.clone());
+    // The autorouter's view of this model, from the overrides file the menu
+    // edits: default, auto-load, and tier membership.
+    let mut roles: Vec<String> = Vec::new();
+    if app.overrides.default.as_deref() == Some(m.id.as_str()) {
+        roles.push("auto default".into());
+    }
+    if app.overrides.favorites.iter().any(|x| x == &m.id) {
+        roles.push("starred".into());
+    }
+    if app.overrides.excluded.iter().any(|x| x == &m.id) {
+        roles.push("auto-load off".into());
+    }
+    if app.overrides.unlisted.iter().any(|x| x == &m.id) {
+        roles.push("out of auto-lama".into());
+    }
+    if roles.is_empty() {
+        roles.push("auto candidate".into());
+    }
+    kv(&mut out, "autorouter", roles.join(" · "));
+    kv(&mut out, "weights", format!("{}{}", gib(m.bytes), if m.meta_size.is_some() { "" } else { "  (on disk)" }));
+    if m.gtt > 0 {
+        kv(&mut out, "resident", format!("{} pinned as GTT  (weights + KV)", gib(m.gtt)));
+    }
+    // The measured need against what is free -- the verdict that decides whether
+    // a load OOMs the box. Measured when last resident, never estimated.
+    let free = snap.free_gtt.unwrap_or(0);
+    if let Some(need) = snap.measured.get(&m.id).copied() {
+        let (verdict, style) = if free == 0 {
+            (String::new(), *DIM)
+        } else if need <= free {
+            (format!("  fits -- {} free", gib(free)), *GRN)
+        } else {
+            (format!("  does NOT fit -- only {} free, drain first", gib(free)), *RED)
+        };
+        out.push(Line::from(vec![
+            Span::raw(format!("  {:<10} {} to load", "", gib(need))),
+            Span::styled(verdict, style),
+        ]));
+        out.extend(dim(vec!["             measured when last resident, not estimated".into()]));
+    } else {
+        out.extend(dim(vec![
+            "  needs      unmeasured -- weights + a KV pool sized by ctx/kv-cache below;".into(),
+            "             load it once and this shows the real figure".into(),
+        ]));
+    }
+    let ctx = router::arg(&m.args, "--ctx-size")
+        .map(|s| s.to_string())
+        .or_else(|| m.n_ctx.map(|n| n.to_string()));
+    let par = router::arg(&m.args, "--parallel").unwrap_or("1").to_string();
+    if let Some(ctx) = &ctx {
+        let unified = m.args.iter().any(|a| a == "--kv-unified");
+        let cap = router::arg(&m.args, "--kv-unified-per-slot");
+        if unified {
+            if let Some(cap) = cap {
+                kv(&mut out, "kv pool", format!("shared -- one pool of {ctx}, any single chat capped at {cap}"));
+            } else {
+                kv(&mut out, "kv pool", format!("shared -- one pool, any single chat can use all {ctx}"));
+            }
+        } else {
+            let per = ctx.parse::<i64>().ok().map(|c| c / par.parse::<i64>().unwrap_or(1).max(1));
+            kv(&mut out, "kv pool", match per {
+                Some(p) if p > 0 => format!("split -- {p} tokens per slot, fixed"),
+                _ => "split -- ctx divided evenly per slot".into(),
+            });
+        }
+    }
+    kv(&mut out, "parallel", format!("{par} slot(s)"));
+    let ck = router::arg(&m.args, "--cache-type-k").unwrap_or("f16");
+    let cv = router::arg(&m.args, "--cache-type-v").unwrap_or("f16");
+    kv(&mut out, "kv cache", format!("{ck} / {cv}"));
+    if let Some(ngl) = router::arg(&m.args, "--n-gpu-layers") {
+        kv(&mut out, "offload", format!("{ngl} layers{}", if ngl == "999" { " (full GPU)" } else { "" }));
+    }
+    if let Some(s) = m.slots {
+        kv(&mut out, "slots", format!("{} total, {} generating, {} holding a cached context", s.total, s.busy, s.cached));
+        if s.busy > 0 {
+            out.push(Line::from(Span::styled("             IN USE -- unloading kills the request in flight", *YEL)));
+        } else if s.cached > 0 {
+            out.extend(dim(vec![format!("             idle, but {} cached chat(s) would be discarded", s.cached)]));
+        }
+    }
+    if let Some(path) = router::arg(&m.args, "--model") {
+        out.push(Line::from(""));
+        out.extend(dim(vec![path.to_string()]));
+    }
+    if !m.preset.trim().is_empty() {
+        out.push(Line::from(""));
+        out.extend(dim(vec!["---- preset section ----".into()]));
+        out.extend(dim(m.preset.trim().lines().map(|l| format!("  {l}")).collect()));
+    }
+    if m.state == "sleeping" {
+        out.push(Line::from(""));
+        out.extend(dim(vec![
+            "asleep (sleep-idle-seconds): weights and KV released, the child is still up.".into(),
+            "The first request reloads it (and re-ingests its chats). Enter stops the child.".into(),
+        ]));
+    }
+    out.push(Line::from(""));
+    out.push(Line::from(vec![
+        Span::styled("[enter] ", *BOLD),
+        Span::raw("actions for this model (load / unload / auto default / auto-load / auto-lama)"),
+    ]));
+    out
+}
+
+fn preview_tts(app: &App) -> Vec<Line<'static>> {
+    let Some(t) = app.snap.as_ref().and_then(|s| s.tts.as_ref()) else {
+        return vec![Line::from(Span::styled("no Kokoro daemon on this box", *DIM))];
+    };
+    let socket = tts::socket_path();
+    let state = if t.busy > 0 {
+        format!("busy -- {} sentence(s) being spoken", t.busy)
+    } else if t.loaded {
+        "loaded".into()
+    } else {
+        "unloaded".into()
+    };
+    let mut out: Vec<Line> = vec![
+        Line::from(Span::styled("kokoro (Kokoro-82M text-to-speech, bin/kokoro-serve)", *BOLD)),
+        Line::from(""),
+        Line::from(format!("  {:<10} kokoro-tts.service  (socket {})", "unit", socket.display())),
+        Line::from(format!("  {:<10} {state}", "state")),
+        Line::from(format!("  {:<10} {} MiB RSS  (system RAM, not GTT: CPU torch)", "resident", t.rss_mb)),
+        Line::from(format!(
+            "  {:<10} {}s{}",
+            "idle",
+            t.idle_s,
+            match t.idle_unload_s {
+                // 0 is the daemon's "off": it never unloads on its own (the
+                // unit sets KOKORO_IDLE_SECONDS=0); saying "after 0s" promised
+                // a reaper that does not run.
+                Some(0) | None => "  (never unloads on its own)".to_string(),
+                Some(s) => format!("  (unloads itself after {s}s)"),
+            }
+        )),
+        Line::from(format!("  {:<10} {:.0}s of audio over {} load(s)", "spoken", t.spoken_s, t.loads)),
+    ];
+    if let Some(load_s) = t.load_s {
+        out.push(Line::from(format!("  {:<10} {:.1}s", "last load", load_s)));
+    }
+    out.push(Line::from(""));
+    out.extend(dim(vec![
+        "Why it is here: `ai-say` keeps this process resident so a sentence costs ~0.2 s".into(),
+        "instead of a 7-9 s model load. Unloading frees ~700 MiB and keeps the daemon up;".into(),
+        "it also makes `ai-say` silent: it speaks only while the model is loaded and never".into(),
+        "loads it itself, so load it back here (or `los tts load`) to have speech.".into(),
+    ]));
+    if t.busy > 0 {
+        out.push(Line::from(""));
+        out.push(Line::from(Span::styled("IN USE -- unload is refused until the sentence ends", *YEL)));
+    }
+    out.push(Line::from(""));
+    out.push(Line::from(vec![Span::styled("[enter] ", *BOLD), Span::raw("actions for kokoro (load / unload)")]));
+    out
+}
+
+/// The warnings strip. One detector fills it today (the rising swap, mem.rs);
+/// the rest (slot contention, KV-cache fights, mid-session evictions) are
+/// planned -- specs/los.md "Warnings". The panel reserves its space either
+/// way and says "none" when nothing fired.
+fn draw_warnings(frame: &mut Frame, area: Rect, app: &App) {
+    let warnings: Vec<String> = app.snap.as_ref().map(|s| s.warnings.clone()).unwrap_or_default();
+    let block = Block::default().borders(Borders::TOP).title(" warnings ");
+    let para = if warnings.is_empty() {
+        Paragraph::new(Line::from(Span::styled(" none", *DIM))).block(block)
+    } else {
+        Paragraph::new(
+            warnings
+                .iter()
+                .map(|w| Line::from(Span::styled(format!(" ! {w}"), *YEL)))
+                .collect::<Vec<_>>(),
+        )
+        .block(block)
+    };
+    frame.render_widget(para, area);
+}
+
+/// The version skew: Some when the daemon runs a build other than this TUI's.
+/// A daemon that does not report a version at all predates the version stamp,
+/// which by definition makes it older. The footer offers ^u for the restart.
+fn skew(app: &App) -> Option<(String, Style)> {
+    if !app.daemon_up {
+        return None;
+    }
+    let Some(dv) = &app.daemon_version else {
+        return Some((format!(" daemon runs an older build (no version stamp) -- ^u restarts it"), *YEL));
+    };
+    if dv == crate::VERSION {
+        return None;
+    }
+    let older = app.daemon_build_secs.map(|s| s < crate::build_secs()).unwrap_or(true);
+    if older {
+        Some((format!(" daemon runs an older build ({dv}) -- ^u restarts it"), *YEL))
+    } else {
+        Some((format!(" daemon runs a different build ({dv}) -- ^u restarts it"), *YEL))
+    }
+}
+
+fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
+    // The footer is two zones: the message column (busy, ops, the skew notice,
+    // the last action's status, the filter chip) and the F1 help chip, pinned
+    // to the bottom right and always there -- the hint it advertises used to
+    // vanish whenever a filter or a status message took the line.
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Min(0), Constraint::Length(9)])
+        .split(area);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(" F1 help ", *DIM))).alignment(ratatui::layout::Alignment::Right),
+        cols[1],
+    );
+
+    // Ops in flight, from ANY client, as a second feedback channel next to the
+    // row badge: "loading X (12s)  ·  unloading Y (3s)". The row badge alone is
+    // easy to miss when the row is not where the eye is.
+    let ops_line = app
+        .snap
+        .as_ref()
+        .map(|s| {
+            s.ops
+                .iter()
+                .map(|o| {
+                    let el = unix_secs().saturating_sub(o.started);
+                    let what = if o.model.is_empty() {
+                        "restarting the router".to_string()
+                    } else {
+                        format!("{} {}", o.phase, o.model)
+                    };
+                    format!("{what} ({el}s)")
+                })
+                .collect::<Vec<_>>()
+                .join("  ·  ")
+        })
+        .unwrap_or_default();
+    // One line, two channels: the transient message (busy, ops from any
+    // client, the version skew, the last action's status) and the filter chip.
+    // The filter used to take the whole line, which hid the confirmation of an
+    // action run while filtering -- and filtering is the default mode, so that
+    // was the common case. The message wins; the filter rides along as a chip.
+    let mut spans: Vec<Span> = Vec::new();
+    if let Some(busy) = &app.busy {
+        spans.push(Span::styled(format!(" {busy}"), *YEL));
+    } else if !ops_line.is_empty() {
+        spans.push(Span::styled(format!(" {ops_line}"), *YEL));
+    } else if let Some((msg, style)) = skew(app) {
+        spans.push(Span::styled(msg, style));
+    } else if !app.status.is_empty() {
+        spans.push(Span::styled(format!(" {}", app.status), *DIM));
+    }
+    if spans.is_empty() {
+        if app.filter.is_empty() {
+            // esc clears the marks before it quits, so the hint says what esc
+            // actually does in this state instead of promising a quit that
+            // would only unmark.
+            let esc = if !app.marked.is_empty() { "esc unmark" } else { "esc quit" };
+            spans.push(Span::styled(
+                format!(" type to filter · tab mark · enter actions · ^D drain · ^R restart · {esc}"),
+                *DIM,
+            ));
+        } else {
+            spans.push(Span::styled("/", *YEL));
+            spans.push(Span::raw(app.filter.clone()));
+        }
+    } else if !app.filter.is_empty() {
+        spans.push(Span::styled(format!("  /{}", app.filter), *YEL));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), cols[0]);
+}
+
+fn draw_help(frame: &mut Frame, area: Rect) {
+    let text = vec![
+        Line::from(Span::styled(format!("los {}", crate::VERSION), *BOLD)),
+        Line::from(""),
+        Line::from("  type               filter as you type; backspace edits"),
+        Line::from("  up/down            move               home/end top/bottom"),
+        Line::from("  pgup/pgdn          move a screen"),
+        Line::from("  tab                mark a row"),
+        Line::from("  enter              actions for the selected model,"),
+        Line::from("                     or toggle the marked batch"),
+        Line::from("  ^D                 drain idle (unload what nobody is generating on)"),
+        Line::from("  ^R                 restart the router daemon"),
+        Line::from("  ^U                 restart the los daemon (after a rebuild)"),
+        Line::from("  F1                 this help"),
+        Line::from("  esc                clear filter/marks, then quit"),
+        Line::from("  ctrl-c             quit"),
+        Line::from(""),
+        Line::from(Span::styled("  The model actions write the autorouter's overrides file:", *DIM)),
+        Line::from(Span::styled("  \"auto default\" is what auto loads and prefers; auto-load keeps", *DIM)),
+        Line::from(Span::styled("  auto from picking the model; auto-lama is the auto-* tiers.", *DIM)),
+        Line::from(Span::styled("  favorite stars a row (display only; routing never reads it).", *DIM)),
+        Line::from(Span::styled("  In the list: 🏠 the auto default, ⭐ a starred model.", *DIM)),
+        Line::from(Span::styled("  Press F1 or esc to close.", *DIM)),
+    ];
+    // Size the box to the content: the old fixed 66x20 wrapped the two
+    // longest lines and clipped the popup's last rows. Two cells for the
+    // borders; centered() still clamps to the screen.
+    let width = text.iter().map(Line::width).max().unwrap_or(40) as u16 + 2;
+    let height = text.len() as u16 + 2;
+    let popup = centered(area, width, height);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(text).wrap(Wrap { trim: false }).block(
+            Block::default().borders(Borders::ALL).title(" help "),
+        ),
+        popup,
+    );
+}
+
+fn centered(area: Rect, width: u16, height: u16) -> Rect {
+    let y = area.height.saturating_sub(height) / 2;
+    let x = area.width.saturating_sub(width) / 2;
+    Rect {
+        x: x + area.x,
+        y: y + area.y,
+        width: width.min(area.width),
+        height: height.min(area.height),
+    }
+}
+
+// ---- the event loop --------------------------------------------------------------------
+
+pub fn run() -> i32 {
+    if let Some(code) = herdr_handover() {
+        return code;
+    }
+    let mut app = App::new();
+    let mut terminal: DefaultTerminal = ratatui::init();
+    let result = event_loop(&mut terminal, &mut app);
+    ratatui::restore();
+    result
+}
+
+fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
+    loop {
+        app.fetch();
+        app.drain_msgs();
+        terminal.draw(|frame| draw(frame, app)).ok();
+
+        // Poll with a timeout so the snapshot refresh and op messages keep moving
+        // even with no keypress.
+        if !event::poll(Duration::from_millis(250)).unwrap_or(false) {
+            continue;
+        }
+        let Event::Key(key) = event::read().unwrap_or(Event::Resize(0, 0)) else {
+            continue;
+        };
+        if key.kind != KeyEventKind::Press {
+            continue;
+        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && key.code == KeyCode::Char('c') {
+            return 0;
+        }
+
+        // The action menu is modal: it takes every key until Esc closes it.
+        if app.menu.is_some() {
+            match key.code {
+                KeyCode::Esc => app.menu = None,
+                KeyCode::Up | KeyCode::Char('k') => {
+                    if let Some(m) = &mut app.menu {
+                        m.sel = m.sel.saturating_sub(1);
+                    }
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if let Some(m) = &mut app.menu
+                        && m.sel + 1 < m.options.len()
+                    {
+                        m.sel += 1;
+                    }
+                }
+                KeyCode::Enter => {
+                    let action = app.menu.as_ref().map(|m| m.options[m.sel]);
+                    if let Some(act) = action {
+                        app.run_action(act);
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        // The help popup is modal too: it takes every key until F1 or Esc
+        // closes it, so typing never filters the list behind it.
+        if app.show_help {
+            match key.code {
+                KeyCode::Esc | KeyCode::F(1) => app.show_help = false,
+                _ => {}
+            }
+            continue;
+        }
+
+        // The global ops moved off plain letters: every printable character is
+        // a filter character now.
+        if ctrl {
+            match key.code {
+                KeyCode::Char('d') if app.busy.is_none() => {
+                    app.status.clear();
+                    let tx = app.tx.clone();
+                    app.busy = Some("draining idle...".into());
+                    std::thread::spawn(move || {
+                        let socket = config::socket_path();
+                        let done = match api::call(&socket, json!({"op": "drain-idle"}), Duration::from_secs(120)) {
+                            Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => "drain idle: done".to_string(),
+                            Ok(v) => format!("drain idle: {}", v.get("error").and_then(|e| e.as_str()).unwrap_or("failed")),
+                            Err(_) => "drain idle needs the daemon: systemctl --user start los.service".to_string(),
+                        };
+                        let _ = tx.send(Msg::Done(done));
+                    });
+                }
+                KeyCode::Char('r') if app.busy.is_none() => {
+                    app.status.clear();
+                    let tx = app.tx.clone();
+                    app.busy = Some("restarting the router...".into());
+                    std::thread::spawn(move || {
+                        let socket = config::socket_path();
+                        let done = match api::call(&socket, json!({"op": "restart"}), Duration::from_secs(90)) {
+                            Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => "router restarted".to_string(),
+                            Ok(v) => format!("restart: {}", v.get("error").and_then(|e| e.as_str()).unwrap_or("failed")),
+                            Err(e) => format!("restart: {e}"),
+                        };
+                        let _ = tx.send(Msg::Done(done));
+                    });
+                }
+                KeyCode::Char('u') if app.busy.is_none() => {
+                    // Restart the los daemon itself -- the way to pick up a
+                    // rebuilt binary (the footer's ^u offer). Not through the
+                    // control API: restarting it IS the point. The TUI keeps
+                    // running and reconnects on its next fetch.
+                    app.status.clear();
+                    let tx = app.tx.clone();
+                    app.busy = Some("restarting the los daemon...".into());
+                    std::thread::spawn(move || {
+                        let st = if config::is_mac() {
+                            std::process::Command::new("launchctl")
+                                .args(["kickstart", "-k", &format!("gui/{}/com.zeachco.los", config::uid())])
+                                .status()
+                        } else {
+                            std::process::Command::new("systemctl").args(["--user", "restart", "los.service"]).status()
+                        };
+                        let done = match st {
+                            Ok(s) if s.success() => "los daemon restarted".to_string(),
+                            Ok(_) => "could not restart the los daemon -- see the unit's logs".to_string(),
+                            Err(e) => format!("could not restart the los daemon: {e}"),
+                        };
+                        let _ = tx.send(Msg::Done(done));
+                    });
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        let rows = app.rows();
+        match key.code {
+            KeyCode::Esc => {
+                // The help popup closes in its own modal branch above; here
+                // esc only clears the filter, then the marks, then quits.
+                if !app.filter.is_empty() {
+                    app.filter.clear();
+                } else if !app.marked.is_empty() {
+                    app.marked.clear();
+                } else {
+                    return 0;
+                }
+            }
+            KeyCode::F(1) => app.show_help = !app.show_help,
+            KeyCode::Up => {
+                let i = app.visible_index();
+                if i > 0 {
+                    app.select_index(i - 1, &rows);
+                }
+            }
+            KeyCode::Down => {
+                let i = app.visible_index();
+                if i + 1 < rows.len() {
+                    app.select_index(i + 1, &rows);
+                }
+            }
+            KeyCode::Home => {
+                if let Some(r) = rows.first() {
+                    app.selected = r.id.clone();
+                }
+            }
+            KeyCode::End => {
+                if let Some(r) = rows.last() {
+                    app.selected = r.id.clone();
+                }
+            }
+            KeyCode::PageUp | KeyCode::PageDown => {
+                // One screenful, minus one row, so the row being left stays
+                // visible as context. Guard first: clamp(0, len - 1) panics
+                // on an empty (or fully filtered-out) list.
+                if !rows.is_empty() {
+                    let step = app.view_h.saturating_sub(1).max(1) as isize;
+                    let delta = if key.code == KeyCode::PageDown { step } else { -step };
+                    let target = (app.visible_index() as isize + delta).clamp(0, rows.len() as isize - 1);
+                    app.select_index(target as usize, &rows);
+                }
+            }
+            KeyCode::Backspace => {
+                app.filter.pop();
+            }
+            KeyCode::Tab => {
+                if let Some(r) = rows.get(app.visible_index())
+                    && !app.marked.remove(&r.id)
+                {
+                    app.marked.insert(r.id.clone());
+                }
+            }
+            KeyCode::Enter => {
+                if app.marked.is_empty() {
+                    // No marks: ask what to do with the selected model.
+                    app.open_menu();
+                } else {
+                    // Every mark, not just the visible ones: the marks are the
+                    // batch the user built, and a filter must not silently
+                    // drop part of it (the old code cleared the hidden marks
+                    // without acting on them).
+                    let mut marked: Vec<(String, bool)> =
+                        app.marked.iter().map(|id| (id.clone(), id == TTS_ID)).collect();
+                    marked.sort();
+                    app.toggle(marked);
+                    app.marked.clear();
+                }
+            }
+            // Filter-as-you-type: any plain character narrows the list, so
+            // q no longer quits (esc and ctrl-c do).
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::ALT) => {
+                app.filter.push(c);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl App {
+    fn select_index(&mut self, i: usize, rows: &[Row]) {
+        if let Some(r) = rows.get(i) {
+            self.selected = r.id.clone();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: &str, state: &str) -> Row {
+        Row { id: id.into(), is_tts: false, state: state.into(), model: None }
+    }
+
+    #[test]
+    fn badge_is_the_steady_state_without_an_op() {
+        assert_eq!(badge_of(&row("m", "loaded"), &[], 0).0, "loaded");
+        assert_eq!(badge_of(&row("m", "sleeping"), &[], 0).0, "asleep");
+        assert_eq!(badge_of(&row("m", "loading"), &[], 0).0, "loading…");
+        assert_eq!(badge_of(&row("m", "unloaded"), &[], 0).0, "unloaded");
+    }
+
+    fn loaded_model(id: &str, busy: usize, total: usize) -> router::Model {
+        router::Model {
+            id: id.into(),
+            state: "loaded".into(),
+            slots: Some(router::Slots { total, busy, cached: 0 }),
+            ..Default::default()
+        }
+    }
+
+    fn app_with(models: Vec<router::Model>, kokoro_loaded: bool) -> App {
+        let mut app = App::new();
+        app.snap = Some(daemon::Snapshot {
+            models,
+            tts: Some(tts::Tts { loaded: kokoro_loaded, ..Default::default() }),
+            ..Default::default()
+        });
+        app
+    }
+
+    #[test]
+    fn busy_models_lead_even_when_an_idle_ones_total_is_smaller() {
+        // The old key tied busy=0 with busy=1 (max(1).wrapping_neg) and let
+        // the free-slot count break the tie: a busy model on a big total
+        // could sort UNDER an idle model on a small one. Busy-first must not
+        // depend on the totals.
+        let app = app_with(vec![loaded_model("idle", 0, 4), loaded_model("busy", 1, 8)], false);
+        let rows = app.rows();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        let busy_at = ids.iter().position(|&i| i == "busy").unwrap();
+        let idle_at = ids.iter().position(|&i| i == "idle").unwrap();
+        assert!(busy_at < idle_at, "busy must lead idle: {ids:?}");
+    }
+
+    #[test]
+    fn a_loaded_kokoro_sits_under_the_loaded_models() {
+        // The row's own comment promises it; the key used to put it above
+        // every loaded model (its busy-first rank was 0, not the group's
+        // last seat).
+        let app = app_with(vec![loaded_model("idle", 0, 4)], true);
+        let rows = app.rows();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["idle", "kokoro"], "{ids:?}");
+    }
+
+    #[test]
+    fn badge_is_the_op_phase_with_elapsed_time() {
+        let ops = vec![daemon::OpInfo { model: "m".into(), phase: "unloading".into(), started: 100 }];
+        assert_eq!(badge_of(&row("m", "loaded"), &ops, 130).0, "unloading 30s");
+        // The elapsed time never goes negative, even if the clock is behind.
+        assert_eq!(badge_of(&row("m", "loaded"), &ops, 50).0, "unloading 0s");
+        // Another model's op does not touch this row.
+        let other = vec![daemon::OpInfo { model: "x".into(), phase: "loading".into(), started: 100 }];
+        assert_eq!(badge_of(&row("m", "loaded"), &other, 130).0, "loaded");
+    }
+}

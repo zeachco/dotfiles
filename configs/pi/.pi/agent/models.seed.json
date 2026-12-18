@@ -97,7 +97,7 @@
         },
         {
           "id": "gpt-oss-120b-MXFP4",
-          "name": "gpt-oss-120b MXFP4 + EAGLE3 (heavy tier -- los-drain first)",
+          "name": "gpt-oss-120b MXFP4 + EAGLE3 (heavy tier -- los drain first)",
           "contextWindow": 131072,
           "maxTokens": 16384,
           "input": [
@@ -122,7 +122,7 @@
         },
         {
           "id": "Qwen3.8-Flash-Next",
-          "name": "Qwen3.8-Flash-Next (heavy tier -- los-drain first)",
+          "name": "Qwen3.8-Flash-Next (heavy tier -- los drain first)",
           "contextWindow": 131072,
           "maxTokens": 16384,
           "input": [
@@ -138,7 +138,7 @@
         },
         {
           "id": "GLM-5.3-Flash",
-          "name": "GLM-5.3-Flash (heavy tier -- los-drain first)",
+          "name": "GLM-5.3-Flash (heavy tier -- los drain first)",
           "contextWindow": 65536,
           "maxTokens": 16384,
           "input": [
@@ -354,7 +354,7 @@
         },
         {
           "id": "gpt-oss-120b-MXFP4",
-          "name": "gpt-oss-120b MXFP4 + EAGLE3 (heavy tier -- los-drain first)",
+          "name": "gpt-oss-120b MXFP4 + EAGLE3 (heavy tier -- los drain first)",
           "contextWindow": 131072,
           "maxTokens": 16384,
           "input": [
@@ -379,7 +379,7 @@
         },
         {
           "id": "Qwen3.8-Flash-Next",
-          "name": "Qwen3.8-Flash-Next (heavy tier -- los-drain first)",
+          "name": "Qwen3.8-Flash-Next (heavy tier -- los drain first)",
           "contextWindow": 131072,
           "maxTokens": 16384,
           "input": [
@@ -395,7 +395,7 @@
         },
         {
           "id": "GLM-5.3-Flash",
-          "name": "GLM-5.3-Flash (heavy tier -- los-drain first)",
+          "name": "GLM-5.3-Flash (heavy tier -- los drain first)",
           "contextWindow": 65536,
           "maxTokens": 16384,
           "input": [

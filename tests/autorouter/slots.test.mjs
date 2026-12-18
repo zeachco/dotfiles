@@ -1,4 +1,5 @@
-// Slot-lease arbiter contract tests for llamacpp/shared/autorouter.mjs.
+// Slot-lease arbiter contract tests for the los daemon's request path
+// (llamacpp/los, the old node autorouter's contract).
 //
 // The arbiter is what every agent gate on this box trusts (pi's
 // llamacpp-slot-gate, opencode, the nightly jobs): free = total_slots -

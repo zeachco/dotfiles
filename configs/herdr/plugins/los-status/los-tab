@@ -1,8 +1,9 @@
 #!/bin/sh
-# Launcher for the plugin's "los" pane: Herdr starts plugin commands with a minimal
-# environment. Restore the basics from the passwd entry, then run the menu in the user's
-# interactive login shell (that is where the dotfiles profile defines los; bash on
-# Linux, zsh on macOS). LOS_TAB=1 tells los the tab already exists.
+# Launcher for the plugin's "los" pane: herdr starts plugin commands with a minimal
+# environment, so restore the basics from the passwd entry, then run the TUI in the
+# user's interactive login shell (that is where the dotfiles profile puts los on
+# PATH, and the user's LOS_URL and friends come with it). LOS_TAB=1 tells the TUI
+# the tab already exists -- it does not hand over to another one.
 if [ -z "$HOME" ]; then
   HOME=$(getent passwd "$(id -u)" | cut -d: -f6); export HOME
 fi

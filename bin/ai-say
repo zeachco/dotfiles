@@ -6,7 +6,7 @@ by hand (Python 3.11 + the venv under ~/.local/share/kokoro-tts):
     ~/.local/share/kokoro-tts/bin/pip install kokoro soundfile 'transformers<4.50'
 The transformers pin matters: 5.x needs torch>=2.6 and breaks on the pinned CPU build.
 
-Two paths, same voice:
+Two Kokoro paths, same voice:
   1. the resident daemon (bin/kokoro-serve behind kokoro-tts.service): one Unix-socket
      connection per sentence, float32 PCM back. A call costs the speech (~0.2 s for a
      sentence) instead of the 7-9 s torch import + model load.
@@ -15,10 +15,17 @@ Two paths, same voice:
 
 It never loads the model on its own. Kokoro shares this box's one budget (RAM) with the
 llama.cpp router, and a load is ~1 GiB plus a few seconds of every core -- too expensive
-for a nicety asked for mid-turn. So `ai-say` speaks only against a model that is ALREADY
-loaded (asked the daemon: loaded true), and says so and exits 3 otherwise. Load it with
-`los-tts load` (or the `kokoro` row in `los`); `los-tts speak` and KOKORO_ALLOW_LOAD=1
-are the explicit opt-ins that may still load it.
+for a nicety asked for mid-turn. So ai-say speaks only against a model that is ALREADY
+loaded (asked the daemon: loaded true) -- or with the system TTS fallback below when it
+is not. Load it with `los tts load` (or the `kokoro` row in `los`); `los tts speak`
+and KOKORO_ALLOW_LOAD=1 are the explicit opt-ins that may still load it.
+
+When the gate is closed (model not loaded, no KOKORO_ALLOW_LOAD), ai-say does not go
+silent: it falls back to the system TTS -- macOS `say`, otherwise `espeak-ng` (the most
+shipped Linux TTS; Omarchy ships it), then `espeak`. The voice is robotic, but the
+summary is still heard. `SAY_TTS` overrides the choice (a command line; empty = no
+fallback, back to the old exit-3 behavior). Only when the box has no system TTS at all
+does ai-say exit 3 with the load instructions.
 
 Rebuilt from bash in Python 2026-12-09 (complexity-pass backlog 07-language.md):
 same contract, same ducking algorithm, one language. The ducking state machine is
@@ -64,9 +71,51 @@ KOKORO_SPEAK = os.path.join(os.path.dirname(os.path.realpath(__file__)), "kokoro
 
 PW_PLAY = ["pw-play", "--raw", "--rate", "24000", "--channels", "1", "--format", "f32", "-"]
 
-if not shutil.which("pw-play"):
-    print("ai-say: pw-play is required to play speech (PipeWire on Linux)", file=sys.stderr)
-    sys.exit(1)
+
+def require_pw_play():
+    """The Kokoro paths play raw PCM through pw-play. Checked where it is used, not
+    at import: the system-TTS fallback does not need it (and macOS never has it)."""
+    if not shutil.which("pw-play"):
+        print("ai-say: pw-play is required to play Kokoro speech (PipeWire on Linux)", file=sys.stderr)
+        sys.exit(1)
+
+
+# ---- the system-TTS fallback -------------------------------------------------------
+# When Kokoro is not loaded, speak with whatever system TTS the box has instead of
+# going silent. Candidates in order: `say` (macOS), `espeak-ng`, `espeak`.
+def system_tts():
+    """The fallback voice as an argv list, or None when the box has none. SAY_TTS
+    overrides detection: a command line is split into argv, an empty SAY_TTS means
+    "no fallback" (the old exit-3 behavior)."""
+    override = os.environ.get("SAY_TTS")
+    if override is not None:
+        return override.split() or None
+    for name in ("say", "espeak-ng", "espeak"):
+        path = shutil.which(name)
+        if path:
+            return [path]
+    return None
+
+
+def run_system_tts(texts, tts):
+    """Speak with the system TTS; returns its exit code. `say` takes the text as an
+    argument (one call per sentence); espeak/espeak-ng read text from stdin, so all
+    sentences go through one call."""
+    if os.path.basename(tts[0]) == "say":
+        rc = 0
+        for text in texts:
+            rc = subprocess.call(tts + [text])
+            if rc:
+                break
+        return rc
+    proc = subprocess.Popen(tts, stdin=subprocess.PIPE)
+    try:
+        for text in texts:
+            proc.stdin.write((text + "\n").encode())
+        proc.stdin.close()
+    except (BrokenPipeError, OSError):
+        pass
+    return proc.wait()
 
 
 # ---- ducking: lower every OTHER app while speaking --------------------------------
@@ -102,6 +151,10 @@ if not shutil.which("pw-play"):
 # snapshot the ducked levels (that would record them as the "original" and restore to
 # them later), it does not fade anything. The owner waits for every other registration
 # to disappear before fading up, so the volumes come back only when the last ai-say ends.
+# Speech streams are never ducked, whichever TTS produced them: pw-play (Kokoro)
+# and the system-TTS fallbacks (espeak-ng, espeak, say).
+SPEECH_APPS = {"pw-play", "espeak-ng", "espeak", "say"}
+
 DUCK = os.environ.get("SAY_DUCK", "1") == "1"
 DUCK_LEVEL = int(os.environ.get("SAY_DUCK_LEVEL", "50"))
 DUCK_FADE_DOWN = float(os.environ.get("SAY_DUCK_FADE_DOWN", "0.5"))  # seconds, other sounds go out
@@ -325,8 +378,8 @@ class Ducker:
         for sid, vol, app in list_streams():
             if not sid or vol is None or vol == "":
                 continue
-            if app == "pw-play":
-                continue  # speech: never ducked, never snapshotted
+            if app in SPEECH_APPS:
+                continue  # speech (Kokoro or the system-TTS fallback): never ducked
             self.streams.append((sid, int(vol), int(vol) * DUCK_LEVEL // 100, app or ""))
         try:
             with open(snapshot_path(), "w") as f:
@@ -410,8 +463,8 @@ def kokoro_state():
 
 
 def gate_message(state):
-    print("ai-say: kokoro is not loaded (%s), so nothing was spoken -- ai-say does not load it." % state, file=sys.stderr)
-    print("  make it talk:  los-tts load        (or the 'kokoro' row in the los menu)", file=sys.stderr)
+    print("ai-say: kokoro is not loaded (%s) and no system TTS was found (SAY_TTS unset and no say/espeak-ng/espeak on PATH), so nothing was spoken -- ai-say does not load the model." % state, file=sys.stderr)
+    print("  make it talk:  los tts load        (or the 'kokoro' row in the los menu)", file=sys.stderr)
     print("  one-off load:  KOKORO_ALLOW_LOAD=1 ai-say TEXT", file=sys.stderr)
 
 
@@ -459,8 +512,9 @@ def daemon_speak(text, pcm_out):
 
 def run_daemon(texts):
     """Stream every sentence through the daemon into pw-play. Raises DaemonRefusal or
-    OSError/BrokenPipeError (daemon died, pw-play died); returns pw-play's exit code
-    when the stream completed."""
+    OSError/BrokenPipeError (daemon died, pw-play died, no pw-play); returns pw-play's
+    exit code when the stream completed."""
+    require_pw_play()
     pw = subprocess.Popen(PW_PLAY, stdin=subprocess.PIPE)
     try:
         for text in texts:
@@ -474,6 +528,7 @@ def run_in_process(texts, from_argv):
     """The venv interpreter runs bin/kokoro-speak.py, piped to pw-play -- what `ai-say`
     always was, minus the embedded program. Argv text travels as KOKORO_TEXT; piped
     text is written to the child's stdin, one line per sentence."""
+    require_pw_play()
     if not os.access(KOKORO_PYTHON, os.X_OK):
         print("Kokoro is not installed. Run ~/dotfiles/setup.sh, or by hand:", file=sys.stderr)
         print("  python3.11 -m venv ~/.local/share/kokoro-tts && ~/.local/share/kokoro-tts/bin/pip install 'torch==2.5.1+cpu' --index-url https://download.pytorch.org/whl/cpu && ~/.local/share/kokoro-tts/bin/pip install kokoro soundfile 'transformers<4.50'", file=sys.stderr)
@@ -523,9 +578,15 @@ def main():
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
     state = kokoro_state()
+    # The gate: without KOKORO_ALLOW_LOAD, nothing may load the model. When it is
+    # closed, speak with the system TTS instead of going silent; exit 3 only when
+    # the box has no system TTS either.
+    tts = None
     if not ALLOW_LOAD and state != "loaded":
-        gate_message(state)
-        sys.exit(3)
+        tts = system_tts()
+        if not tts:
+            gate_message(state)
+            sys.exit(3)
 
     ducker = Ducker()
     atexit.register(ducker.unduck)
@@ -540,6 +601,10 @@ def main():
 
     ducker.duck()
 
+    if tts is not None:
+        print("ai-say: kokoro is not loaded (%s); speaking with %s" % (state, tts[0]), file=sys.stderr)
+        sys.exit(run_system_tts(texts, tts))
+
     try:
         is_socket = statmod.S_ISSOCK(os.stat(KOKORO_SOCKET).st_mode)
     except OSError:
@@ -548,8 +613,14 @@ def main():
         try:
             rc = run_daemon(texts)
         except DaemonRefusal as refusal:
-            print("ai-say: %s" % refusal.error, file=sys.stderr)
-            sys.exit(3)
+            # The model went away between the status probe and this speak: the gate
+            # applies again -- system TTS if the box has one, else report and exit 3.
+            fallback = system_tts()
+            if not fallback:
+                print("ai-say: %s" % refusal.error, file=sys.stderr)
+                sys.exit(3)
+            print("ai-say: %s; speaking with %s" % (refusal.error, fallback[0]), file=sys.stderr)
+            sys.exit(run_system_tts(texts, fallback))
         except (OSError, BrokenPipeError):
             rc = 1
         if rc == 0:
@@ -562,8 +633,11 @@ def main():
         # The socket was here at the probe (state was "loaded") but is gone now, or
         # there was no daemon and the caller opted into a load.
         if not ALLOW_LOAD:
-            gate_message("none")
-            sys.exit(3)
+            fallback = system_tts()
+            if not fallback:
+                gate_message("none")
+                sys.exit(3)
+            sys.exit(run_system_tts(texts, fallback))
     run_in_process(texts, from_argv)
 
 

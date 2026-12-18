@@ -179,7 +179,7 @@ EOF
 
 - Exit 3 means nothing in the list is loaded. Do NOT cold-load one on your
   own: tell the user which models carry vision and give the command
-  (`los-load gemma-4-E2B-it-GGUF` — ~6 GiB, sleeps again after 10 min idle),
+  (`los load gemma-4-E2B-it-GGUF` — ~6 GiB, sleeps again after 10 min idle),
   and offer to run the relay again once it is loaded, or to load it yourself
   only if the user agrees.
 - A non-zero exit with any other message means the request failed: report the

@@ -48,7 +48,7 @@ and `bin/dotfiles-job` — there is no second copy of the rules:
 | shared      | agnostic     | alacritty, tmux, pi, claude, codex | Base: git config, rg, fd, gh, fzf, tmux, pi, Claude Code + Codex (shared skills), herdr keymap (`configs/herdr/keys.toml`) |
 | osx         | brew         | aerospace, sketchybar, herdr, …   | Generates herdr os.toml, `option_as_alt`, launches Herdr via `$SHELL -l -i -c` |
 | archlinux   | pacman + yay | wireplumber, opencode              | AUR helpers, `pac*`/`yay*` functions, llama.cpp build sync |
-| nixos       | nix profile  | wireplumber, alacritty-archlinux, opencode | Package parity with archlinux via `nix profile` (nixpkgs attribute names; `make`→`gnumake`, `nvtop`→`nvtopPackages.full`, `vlc-cli`→`vlc`…), minus ryzen / llama.cpp utilities and Arch-only bits (`yay`, split `vlc-plugin-*`); root-level state (login shell, fonts, pipewire, avahi, flatpak) is the `dotfiles.nix` module linked into `/etc/nixos`; `nix*` functions |
+| nixos       | nix profile  | wireplumber, alacritty-archlinux, opencode | Package parity with archlinux via `nix profile` (nixpkgs attribute names; `make`→`gnumake`, `vlc-cli`→`vlc`…), minus ryzen / llama.cpp utilities and Arch-only bits (`yay`, split `vlc-plugin-*`); root-level state (login shell, fonts, pipewire, avahi, flatpak) is the `dotfiles.nix` module linked into `/etc/nixos`; `nix*` functions |
 | termux      | pkg          | none                               | Android; redefines `killport`/network helpers     |
 | rpi3        | apt          | tmux, nvim, pi, opencode, herdr    | Raspberry Pi 3 (1 GB): the one variant that REPLACES the shared profile instead of layering on it; agents point at the LAN LLM box |
 | omarchy     | pacman       | hypr, foot, alacritty-omarchy     | Setup-only overlay on archlinux (Hyprland bindings), no shell profile |
@@ -190,8 +190,10 @@ executing), `dotfiles_update`, `repos`, `killport`, devbox auto-entry (`ds` /
 - `variants/shared/_update_sync.sh` — `dotfiles_update_sync`: the fetch + local-work guard +
   reset half of `dotfiles_update`. The rpi3 and termux variants define their own
   `dotfiles_update` and source the same partial, so the guard is one copy for all three.
-- `llamacpp/shared/_llama.sh` then `llamacpp/shared/_los_menu.sh` — llama.cpp launchers, verbs,
-  and the `los` fzf menu (order matters: the menu calls back into the verbs)
+
+The llama.cpp control layer is not sourced shell at all: it is the `los` binary
+(`llamacpp/los/`, Rust), installed by the per-OS setup on the two local-model boxes —
+see [The llama.cpp subsystem](#the-llamacpp-subsystem-llamacpp).
 
 ## Package managers
 
@@ -245,17 +247,23 @@ box (Vulkan) — gated by `llamacpp/shared/_hw-gate.sh` so no other host that ru
 the shared `clone.sh`, the per-OS `llamacpp/<variant>/setup.sh`, and the herdr `models` job all
 no-op there (`is_nixos`).
 
-- **`shared/`** — cross-OS: the foreground launcher (`los-server`) and
-  verbs (`los-load`, `los-drain`) in `_llama.sh`; the `los` fzf menu over the router; the
-  HuggingFace fetch library + GGUF integrity verification; `clone.sh` (clones `~/dev/llama.cpp`
-  and starts initial downloads).
+- **`los/`** — the control layer, one Rust binary (spec:
+  [specs/los.md](../specs/los.md)): `los daemon` (systemd --user / launchd agent) watches the
+  router, keeps the resident snapshot + measured footprints, replays them when the router comes
+  up empty, feeds herdr (tab label, sidebar tokens) and serves a control API on
+  `$XDG_RUNTIME_DIR/los.sock`; `los` is the TUI; `los load/unload/drain/check/restart/tts/models/
+  status` replace the old los-* shell verbs. Built by `llamacpp/los/setup.sh` on every
+  `dotfiles_update` (incremental) on the two local-model boxes only.
+- **`shared/`** — cross-OS: the HuggingFace fetch library + GGUF integrity verification;
+  `clone.sh` (clones `~/dev/llama.cpp` and starts initial downloads); `_hw-gate.sh`; `_cap.sh`.
 - **`osx/`** — brew install, the router and the auto router (`auto` alias, `:7080`) as launchd
   *user agents*, the root LaunchDaemon that
   raises Metal's wired-memory cap, `osx.ini` presets, `fetch-models-osx.sh` (opt-in).
 - **`archlinux/`** — the router as one systemd *user* unit on `:7070` (`--no-models-autoload`:
   every load is a `los` action; one `models.ini`, one `~/models/llama`), `fetch-models.sh`, and
   `update.sh` (keeps the checkout + Vulkan build current on `dotfiles_update`, gated to the
-  Strix Halo box). The three-tier layout (light/cheap/heavy) was retired 2026-11-06.
+  Strix Halo box). The three-tier layout (light/cheap/heavy) was retired 2026-11-06; the
+  los-snapshot timer + llama-router-restore unit retired 2026-12-17 (the los daemon does both).
 
 The router, model lifecycle, and client integration: [`llamacpp/README.md`](../llamacpp/README.md).
 The Strix Halo machine runbook (GTT unlock, backend choice, incidents, per-model numbers):

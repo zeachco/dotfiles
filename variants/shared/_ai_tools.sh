@@ -29,12 +29,11 @@ _ai_url() {
   printf '%s' "${AI_LLAMA_URL:-${LOS_URL:-http://127.0.0.1:7070}}"
 }
 
-# The model list is read through the one shared reader (llamacpp/shared/_models.sh).
-# Guarded because this file is sourced in every shell -- including boxes where the
-# llamacpp tree was never set up; without the reader the resolver below passes the
-# name through as-is and lets the server report the miss itself.
-[[ -f "${DOT_DIR:-$HOME/dotfiles}/llamacpp/shared/_models.sh" ]] &&
-  source "${DOT_DIR:-$HOME/dotfiles}/llamacpp/shared/_models.sh"
+# The model list is read through the los daemon's client (`los models`, specs/los.md),
+# which falls back to reading the router directly when the daemon is not there.
+# Guarded anyway: this file is sourced in every shell -- including boxes where the
+# los binary was never installed; without it the resolver below passes the name
+# through as-is and lets the server report the miss itself.
 
 # Map a model name onto an id the router actually serves.
 # The same model is named differently per host: the macOS router serves gemma out
@@ -44,10 +43,8 @@ _ai_url() {
 # both boxes. Falls back to the name as given, letting the server report the miss.
 _ai_resolve_model() {
   local want="$1" ids match
-  # The shared reader owns the parse: the grep/sed this replaced matched every "id"
-  # key in the body, nested objects included.
-  if command -v _los_model_ids >/dev/null 2>&1; then
-    ids=$(_los_model_ids "$(_ai_url)")
+  if command -v los >/dev/null 2>&1; then
+    ids=$(los models 2>/dev/null)
   else
     ids=
   fi
@@ -465,7 +462,7 @@ tab_autoname() {
 # BASE_URL is the router root WITHOUT /v1 (Claude Code appends /v1/messages). The token
 # is ignored by llama.cpp and only has to be non-empty for Claude Code to send anything.
 # On a --no-models-autoload router (the Strix box) the model must be resident first:
-# `los` / `los-load` — otherwise the request fails with 400 "model is not loaded".
+# `los` / `los load` — otherwise the request fails with 400 "model is not loaded".
 localclaude() {
   # One knob beyond the usual three: Claude Code puts its "# Environment" context in
   # messages[] as role:"system" (its catalogue says every model accepts that), and the

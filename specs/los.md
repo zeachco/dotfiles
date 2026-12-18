@@ -1,0 +1,417 @@
+# specs/los.md — los (llamacpp OS)
+
+The control system for the local llama.cpp router: one Rust binary, one daemon in
+the background, one TUI in the foreground. This spec is the source of truth; the
+code follows it, and changes to the system start here.
+
+**los stands for llama.cpp OS** — the small operating layer around the router:
+it decides what becomes resident, remembers what was resident, brings it back
+when the router restarts, and shows the whole picture.
+
+## Layout
+
+```
+llamacpp/los/
+  Cargo.toml
+  build.rs       the version stamp: crate version + git describe + build time
+  src/
+    main.rs      CLI dispatch + the version constants
+    config.rs    every knob and path, one decision each
+    http.rs      minimal HTTP/1.1 client (loopback, no TLS), plus the streaming
+                 GET the SSE subscription holds open
+    router.rs    the router's surface: /v1/models, /models/load, /models/unload,
+                 /slots?autoload=false, wait-loaded polling, weights-on-disk,
+                 the per-slot context rule the routing policy shares
+    metrics.rs   the router's /metrics?model=<id>: the cumulative token
+                 counters behind the TUI's tok/s readout
+    mem.rs       system RAM swap (/proc/meminfo, `sysctl vm.swapusage`) --
+                 the data source behind the swap warning
+    gpu.rs       amdgpu sysfs (GTT, temp, busy %), per-model resident GTT via
+                 fdinfo, the router process's start time, ini sections
+    tts.rs       the Kokoro TTS daemon over its unix socket
+    state.rs     the two intent files: resident snapshot, measured footprints
+    restore.rs   startup-profile parse + the greedy replay planner
+    api.rs       the control API: unix socket, one JSON request/reply per line
+    herdr.rs     herdr CLI: tab label, sidebar tokens, agent registration
+    daemon.rs    the event loop and every background job; the dispatch table
+    proxy.rs     the request path (:7080): `auto` + the tiers, the slot leases,
+                 the request log -- the old node autorouter, in the daemon
+    cli.rs       the client verbs (los load, los drain, ...)
+    fmt.rs       the model-id shortening the CLI and the herdr reporter share
+    serve.rs     los serve: the router in the foreground (dev tool)
+    tui.rs       the ratatui TUI
+  los.sh               the entry-point wrapper, installed as ~/.local/bin/los
+  los.service            systemd --user unit template (Linux)
+  com.zeachco.los.plist  launchd agent template (macOS)
+  setup.sh               build + install, called by the per-OS llamacpp setup
+```
+
+Dependencies, on purpose: `serde`, `serde_json`, `ratatui` (with crossterm),
+`libc`. No HTTP framework, no async runtime — the router is loopback HTTP and
+the whole tick is a handful of small requests.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `los` | The TUI. Inside herdr, focuses or creates the `los` tab instead of drawing in place (unless `LOS_TAB=1`). The installed `los` is a wrapper: it runs the binary built from source, rebuilding first when the sources changed (see [Install and update](#install-and-update)). |
+| `los daemon` | The background process. Installed as `los.service` (systemd --user) / `com.zeachco.los` (launchd). Watches the router AND serves the request path on :7080 (see [The request path](#the-request-path-7080)). |
+| `los status` | The resources view. `--line`: the plain one-liner for herdr's tab bar. `--once`: render once. `--wait`: block on a keypress (herdr popup). |
+| `los models` | Model ids, one per line. `--resident` (loaded/loading/sleeping), `--loaded` (safe to probe /slots with), `--status` (`id<TAB>state`). The replacement for `_los_model_ids`. |
+| `los load <model>` | Load and wait until the model reports loaded. No args: list what the router has. |
+| `los unload <model>` | Unload one model, keeping the router up. |
+| `los drain [--idle]` | Unload everything resident / everything not generating (+ Kokoro when idle). |
+| `los check` | The preset ini's sections vs the router's live ids. Dead section: fails. Sectionless model: informational. |
+| `los restart` | Restart the router unit, reachable or not; waits for it to answer. |
+| `los snapshot` | Record the resident ids right now. |
+| `los tts [status\|load\|unload\|speak TEXT]` | The resident Kokoro TTS. |
+| `los serve [args]` | Run the router in the FOREGROUND (the old `los-server`), for dev runs on another port/build. |
+| `los herdr startup` | The herdr plugin's once-per-session hook: open the monitoring tab unless a `resources` agent exists. |
+
+Client behavior: every verb asks the daemon first (one process drives the box,
+one load gate). When the daemon is not there, the read-only verbs and
+load/unload/drain fall back to talking to the router directly, so a shell
+helper never dies because a daemon did.
+
+## The daemon
+
+One process, event-driven. It no longer gathers blindly on a timer:
+
+- **SSE subscription** — one open `GET /models/sse` (the router broadcasts
+  `status_change`, `model_status`, `model_memory`, `model_remove` and the
+  download events in router mode). Every frame wakes the loop: a model loading,
+  unloading, sleeping or evicted is observed the moment it happens. The
+  connection reconnects with backoff on a drop, and a reconnect wakes the loop
+  too (the router may have restarted while the feed was down).
+- **Slots poll** — every 1 s, `/slots?autoload=false` for the models the last
+  gather found loaded: the one thing SSE does not cover (a request starting or
+  finishing moves the TUI's bars within a second). A slot that flipped forces a
+  full gather right away.
+- **Heartbeat** — the full gather (model list, GPU, TTS, metrics, the measured
+  cache, the snapshot file, the replay checks, herdr) also runs on its own
+  every `LOS_HEARTBEAT` (default 10 s), so a quiet box still converges.
+
+The full gather probes `/v1/models`, the GPU sysfs and the Kokoro socket
+together, then `/slots?autoload=false` for every model that reports `loaded`,
+also together. A `/slots` probe on a sleeping model would RELOAD its weights,
+so sleeping models are never probed. Resident GTT comes from the child's fdinfo
+(amdgpu pins GPU memory outside RSS), in one `/proc` pass.
+
+On every full gather:
+
+1. **Measured footprints** — every model seen resident records the bytes it
+   pinned into the cache file. Never estimated: KV cost per token is
+   arch-specific and a wrong guess is what OOMs the box.
+2. **Speed** — the cumulative `tokens_predicted_total` counters of the loaded
+   models (`/metrics?model=<id>`, which the router proxies to the child), diffed
+   against the previous sample: the TUI's tok/s. Only reported when the loaded
+   id set is unchanged (a model coming or going moves the sum by its whole
+   lifetime count). The router must run with `--metrics` (the Arch unit does;
+   the flag propagates to every child); without it the readout stays hidden.
+3. **Resident snapshot** — when the router answered and the resident set
+   (loaded/loading/sleeping) changed, write it. A router that does not ANSWER
+   is not a router that was drained: an unreachable router never writes.
+4. **Replay** — when the router comes up with nothing resident, load the
+   startup profile, then the snapshot ids the profile does not list. See
+   [Replay](#replay-the-resident-set).
+5. **herdr** — rename every tab labelled `los` to `los - <busy>/<total> slots`
+   (only when the label changed) and feed the sidebar tokens (`$res`,
+   `$m1..$m10`) to the pane registered as the `resources` agent. Best-effort:
+   no herdr binary or no session, no work.
+6. **Serve** — the control API answers `status` from the latest snapshot, with
+   the live ops and speed merged in (ops change on the API threads, between
+   gathers).
+7. **Warnings** — one minute of swap samples is kept (the daemon's own
+   history); a swap usage that is RISING within the window becomes an entry in
+   the snapshot's `warnings[]`, shown in the TUI strip and `los status`. See
+   [Warnings](#warnings).
+
+### Operations in flight
+
+Loads, unloads and the router restart that go through the control API are
+recorded (model, phase, start time) while they run, and every `status` reply
+carries them. A `los load` started from any shell therefore shows up as a
+transient row state in the TUI, next to the TUI's own.
+
+### Replay (the resident set)
+
+The router runs `--no-models-autoload` and is the largest memory holder on the
+box, so it is the cgroup systemd-oomd picks under pressure; it comes back EMPTY
+and every client gets 400 until a human loads by hand. The replay closes that
+gap. It is deliberately NOT autoload:
+
+- **What comes back, in order:** the startup profile
+  (`llamacpp/archlinux/startup-profile.ini`, the roles thinking/classifier/summary),
+  then the snapshot ids the profile does not list.
+- **The gate:** greedy in recorded order, each load gated on free amdgpu GTT:
+  the measured footprint if known, else the weights on disk (shards summed),
+  plus `LOS_RESTORE_HEADROOM_GIB` (default 16) kept for the desktop. A model
+  that does not fit is skipped with a log line. A FAILED load stops the whole
+  replay — the cause is almost always memory, so the rest would fail too.
+- **Triggers** (one meaning: "it restarted or we just arrived"):
+  1. the router process's start time changed (Linux, `/proc/<pid>/stat`),
+  2. the router was unreachable last tick and answers now,
+  3. the daemon's first tick and the router already answers (a reboot brings
+     both up together).
+- **Guards:** never while anything is resident (someone got there first); never
+  while a replay is running (the snapshot file must not record the deliberately
+  empty router mid-replay); `LOS_RESTORE=0` opts out.
+- **Drain interaction:** a drain empties the snapshot (the profile comes back on
+  the next router start anyway). A daemon restart right after a drain replays
+  the profile only — accepted, and the only divergence from the old
+  wants=llama-router-restore hook.
+
+### The load gate
+
+A marked batch may load `LOS_LOAD_PARALLEL` (default 4) models at once. Each
+model is its own llama-server child, so the router parallelizes loads whether we
+do or not; the gate only bounds how many tens-of-GiB pulls race each other for
+RAM and disk. Loads requested through the API wait on the gate; unloads do not.
+
+## The control API
+
+Unix socket: `$XDG_RUNTIME_DIR/los.sock`, else `/tmp/los-<uid>.sock`, else
+`$LOS_SOCKET`. One JSON request per line, one JSON reply per line, mode 0600.
+
+```jsonc
+{"op":"ping"}                                    -> {"ok":true}
+{"op":"status"}                                  -> {"ok":true,"snapshot":{...}}
+{"op":"load","model":"<id>"}                     -> {"ok":true,"state":"loaded"}   // waits, gated
+{"op":"unload","model":"<id>"}                   -> {"ok":true}
+{"op":"drain"}                                   -> {"ok":true,"drained":N}
+{"op":"drain-idle"}                              -> {"ok":true,"drained":N}
+{"op":"restart"}                                 -> {"ok":true}                    // waits for :7070
+{"op":"snapshot"}                                -> {"ok":true,"resident":[...]}
+{"op":"tts","action":"status|load|unload"}       -> {"ok":true,"tts":{...}}
+{"op":"check"}                                   -> {"ok":true,"dead":[],"sectionless":[]}
+```
+
+Errors are `{"ok":false,"error":"..."}`; a refused op (unload of a busy model,
+a load that timed out) is an error reply, not a socket failure.
+
+The snapshot object: `ts`, `router_url`, `router_up`, `models[]` (`id`, `state`,
+`args`, `preset`, `n_ctx`, `meta_size`, `slots{total,busy,cached}`, `gtt`,
+`bytes`), `gpu{temp_c,busy_pct,gtt_used,gtt_total}`, `tts`, `free_gtt`,
+`measured{id:bytes}`, `ops[]{model,phase,started}` (loads/unloads/restarts in
+flight, from any client), `tok_s` (generation speed, null without `--metrics`),
+`warnings[]` (see [Warnings](#warnings)).
+
+## State files
+
+| Path | Written by | Read by | What |
+| --- | --- | --- | --- |
+| `${XDG_STATE_HOME:-~/.local/state}/los/resident` | daemon (snapshot), `los snapshot` | the replay | the resident ids |
+| `${XDG_CACHE_HOME:-~/.cache}/los/resident.tsv` | daemon (measured) | the replay, the TUI's fit verdict, **pi's llamacpp-discover.ts** | id → bytes pinned as GTT |
+
+Both writes are atomic (tmp + rename). The cache path is part of the interface:
+the pi extension reads it for its memory gate.
+
+## The TUI
+
+`los` with no args. ratatui, live off the daemon's `status` every second
+(direct router read when the daemon is down, marked as such). The refresh is
+event-driven at the daemon end (SSE + slots poll), so a slot taken or freed, a
+model loaded or unloaded, shows up within a second without the TUI asking.
+
+- **Header:** GPU free/total GTT (green > 16 GiB, yellow > 8, red below), temp,
+  gpu %, the overall slot bar (`█` busy, `▒` free but holding a cached context,
+  `░` free) with the busy/total count, the generation speed (`12.3 tok/s`,
+  hidden without `--metrics` or while nothing generates), the loaded list. This
+  replaces the nvtop pane the fzf menu used to split off — the GPU story lives
+  in the TUI now.
+- **Rows:** one per model plus the Kokoro row, sorted busy-first, then loaded
+  idle, sleeping, unloaded (fits first). Prefix: the model's slot bar
+  (`█`/`▒`/`░`, capped at 16 cells) with the busy/total count, coloured (green
+  idle, yellow partial, red maxed). State badge — and while an operation is in
+  flight (from the TUI or any shell, via the daemon's op list) the badge shows
+  the transient phase with its elapsed time: `loading 12s`, `unloading 3s`; the
+  router's own `loading` state (the replay, a manual POST) shows `loading…`.
+  Size: GTT when resident, on-disk otherwise. The selected row is the only one
+  with a filled background (bold, grey block, `▶` in the marks column); marked
+  rows keep only their `»`, so the two cues never look alike.
+- **Preview:** everything the fzf preview carried: router, state, the
+  autorouter roles, weights,
+  resident GTT, the measured need against free GTT (fits / does NOT fit),
+  params, context over slots, KV pool layout (unified + per-slot cap / split),
+  cache types, offload, slots generating/cached, model path, the preset
+  section, the asleep note.
+- **Warnings:** a reserved two-line strip above the footer. The swap detector
+  fills it today (see [Warnings](#warnings)); the rest are planned. It says
+  `none` when nothing fired. The layout is final; the detectors come one at a
+  time. `los status` shows the same warnings in its box view.
+- **Keys:** every printable character filters as you type (backspace edits;
+  the list title shows the active filter), `↑/↓` move, Home/End top/bottom,
+  `tab` mark, `enter` opens the selected model's action menu or toggles the
+  marked batch (every mark, even the ones a filter hides), `^D` drain idle,
+  `^R` restart, `F1` help, `esc` clears the filter/marks and then quits,
+  `ctrl-c` quits. Marks are keyed by model id and survive refreshes.
+- **Action menu (`enter` on a row):** load or unload, plus three autorouter
+  actions for a model row — "set as the auto default", "auto-load on/off",
+  "in/out of auto-lama". The three write the autorouter's overrides file
+  (`$XDG_CONFIG_HOME/autorouter/overrides.json`, `AUTOROUTER_OVERRIDES` wins);
+  the autorouter re-reads it within ~2 s, no restart. The preview shows the
+  model's current autorouter roles.
+- **Batch semantics:** unloads run BEFORE loads, always — marking "unload GLM"
+  and "load qwen3.8" together is a swap, and it only fits if the memory is
+  freed before the load is attempted (the OOM of 2026-09-09). Loads go in
+  rounds of `LOS_LOAD_PARALLEL`; a failed load stops the batch.
+- **herdr:** registered as the `resources` agent for its pane when it opens;
+  typed in an arbitrary herdr pane it focuses the open `los` tab, or creates
+  one (`LOS_TAB=1` marks the tab, so a re-typed `los` does not stack a second
+  TUI).
+
+## Warnings
+
+The TUI reserves space for a warnings strip above the footer; the daemon fills
+it on every full gather, and `los status` shows the same entries. The layout is
+final; the detectors come one at a time.
+
+### Implemented
+
+1. **Swap usage** (`mem.rs`) — the box's swap usage RISING within the last
+   minute (256 MiB over `WINDOW_SECS`, default 60 s): the "using RAM instead
+   of GTT" warning this box's OOM history calls for. A large static footprint
+   never fires — only the rise within the window counts, so idle churn and a
+   footprint carried for days stay quiet. Source: `/proc/meminfo` SwapFree
+   (Linux), `sysctl vm.swapusage` (macOS). The samples are the daemon's own
+   history, so the TUI's direct-read fallback (daemon down) shows no warnings.
+
+### Planned
+
+1. **Slot contention** — requests waiting on full slots. Open question: the
+   data source (`/metrics` has no deferred-request counter per model; the
+   router journal does). Investigate before implementing.
+2. **KV-cache fights** — a model's KV pool saturating against
+   `--kv-unified-per-slot` / cached-token pressure. Source: the `model_memory`
+   SSE events and the slot payloads.
+3. **Mid-session evictions** — a model evicted while a session held it
+   (make_room). Source: the `model_memory` / `status_change` SSE events.
+
+## The request path (:7080)
+
+The daemon doubles as the HTTP front for every request -- the old node
+autorouter's job, moved into the daemon so one process owns routing, leases and
+the request log (the 2026-12-18 reversal of the "usage-logging reverse proxy"
+rejection below; the contract the node version shipped is pinned, endpoint for
+endpoint, by tests/autorouter/, which spawns this binary against a fake
+upstream).
+
+`proxy.rs` binds :7080 (`AUTOROUTER_HOST` / `AUTOROUTER_PORT`, 0 turns it off)
+in the daemon's own thread; a port it cannot bind costs the request path only,
+the daemon keeps watching the router. One thread per connection, no framework:
+responses stream chunk by chunk, never buffered whole.
+
+- **`auto` resolution** -- the candidates are the router's chat cards (an
+  architecture with output modalities, none "decisions") that are not Gemma,
+  not auto-load-off (`excluded` in the overrides file), and resident (loaded or
+  sleeping). The main model (the overrides' `default`, else `AUTOROUTER_MAIN`)
+  and the fast sibling (`AUTOROUTER_FAST`) decide while both are resident, on
+  free GTT against `AUTOROUTER_SWITCH_GIB`; else the largest-context resident;
+  else the effective default is loaded and waited for (120 s). The overrides
+  file is re-read on every decision, so a los-TUI edit lands on the next
+  request.
+- **The auto-\* tiers** -- `auto-small` / `auto-fast` / `auto-smart` (or
+  `AUTOROUTER_TIER_<NAME>`): the first member that is resident, minus the
+  `unlisted` overrides. A tier never loads: with no member resident the request
+  fails 503 `tier_empty`, naming the members to load by hand.
+- **Chat completions** -- `auto` and the tiers resolve to a concrete model,
+  the body's `model` field is rewritten, the response is streamed back with the
+  `model` field rewritten to the alias (SSE line by line, JSON whole), and
+  `x-autorouter-target` carries the model that answered. Concrete ids pass
+  through untouched; unknown ids are refused 404.
+- **Every request is logged** -- one line per request in the daemon's journal:
+  `req: POST /v1/chat/completions auto->Qwen4-35B-A3B-Q4_K_M 200 512tok/24pr 2.7s`.
+  Token counts come from the response's usage object when it carries one.
+- **The slot arbiter** -- the leases, unchanged in shape: `GET /v1/slots`,
+  `POST /v1/slots/{claim,renew,release,wait}`. free = total_slots - leases -
+  headroom (`AUTOROUTER_SLOT_HEADROOM`, default 1); leases expire when their
+  client dies (`AUTOROUTER_SLOT_TTL_MS`, default 90 s, floor 15 s); a lease
+  belongs to the model it was taken against and never to the next one; the wait
+  queue holds the connection open and hands out the slot that frees up.
+  pi's slot-gate, opencode and the nightly jobs keep their contract.
+- **The rest** -- `GET /v1/models` serves the `auto` card mirroring the target
+  (llamacpp-sync and llamacpp-discover consume it unchanged) plus the tier
+  cards; `GET /v1/routing` the live decision; `GET /health`; `POST /models/load`
+  (a tier never loads; `auto` loads the default when nothing is resident);
+  everything else passes through raw.
+
+Loopback only, like the node version: the router stays the LAN-facing endpoint.
+
+### What the old rejection said (and why it is reversed)
+
+A proxy in front of the router was considered for per-request usage logging and
+rejected in 2026-09: it added a hop and a failure point to EVERY request, it
+duplicated what `/slots` and `/metrics` report, and per-request attribution was
+covered by the slot-lease system. What changed: the `auto` alias and the lease
+arbiter already forced a hop on every aliased request -- the daemon moving the
+same job inside itself adds no new hop, and the request log (who asked what,
+when, how long, how many tokens) is what the rejection gave up.
+
+## herdr integration
+
+The daemon is the reporter now (there is no reporter shell):
+
+- every tab labelled `los` is renamed `los - <busy>/<total> slots`;
+- the pane registered as the `resources` agent receives `$res`
+  (`temp · gpu · mem`) and `$m1..$m10` (one row per loaded model, glyph ○ ◐ ●
+  by slot state, plus `kokoro`), tokens TTL'd at 5× the poll interval;
+- the plugin (`configs/herdr/plugins/los-status`) keeps its manifest, its `los`
+  tab entrypoint (`los-tab`, which execs `los` in a login shell) and its
+  `[[startup]]` hook (`los herdr startup`); the python reporter is gone.
+
+## Install and update
+
+`llamacpp/los/setup.sh`, called by `llamacpp/archlinux/setup.sh` and
+`llamacpp/osx/setup.sh` — both behind the hardware gate and
+`stack_enabled llamacpp`, so only the two local-model boxes ever build or
+install it:
+
+1. `cargo build --release` — incremental; a `dotfiles_update` with no source
+   change relinks nothing and the install step is a no-op.
+2. Install the binary to `~/.local/bin/los` (only when it differs).
+3. Install/refresh the unit (`los.service` / `com.zeachco.los.plist`), then
+   `enable --now` / `kickstart -k`. A changed unit is installed but NOT
+   restarted when the daemon is running: say so instead of dropping the poll.
+4. Retire what it replaces when found installed: `los-snapshot.service`,
+   `los-snapshot.timer`, `llama-router-restore.service`.
+
+Requires `cargo` on PATH; without it the step skips with a named reason (the
+router itself is unaffected).
+
+## Environment knobs
+
+| Variable | Default | What |
+| --- | --- | --- |
+| `LOS_URL` | `http://127.0.0.1:7070` | the router |
+| `LOS_SOCKET` | `$XDG_RUNTIME_DIR/los.sock` | the control API socket |
+| `LOS_STATUS_INTERVAL` | `2` | the TUI/CLI refresh interval, seconds |
+| `LOS_HEARTBEAT` | `10` | the daemon's full-gather heartbeat, seconds (SSE events and slot flips gather sooner) |
+| `LOS_LOAD_PARALLEL` | `4` | loads in flight per batch |
+| `LOS_RESTORE` | `1` | `0` disables the replay |
+| `LOS_RESTORE_HEADROOM_GIB` | `16` | GPU memory kept free during a replay |
+| `LOS_STATE_FILE` | `~/.local/state/los/resident` | the snapshot |
+| `LOS_CACHE_FILE` | `~/.cache/los/resident.tsv` | the measured footprints |
+| `LOS_PORT`, `LOS_THREADS` | `7070`, nproc/2 | `los serve` only |
+| `DOT_DIR` | `~/dotfiles` | where the preset ini and the profile live |
+| `KOKORO_SOCKET` | `$XDG_RUNTIME_DIR/kokoro-tts.sock` | the TTS daemon |
+
+## Platform notes
+
+- **Linux (Strix Halo):** GTT sysfs, per-model fdinfo, the router's start time
+  for replay detection. Everything above works in full.
+- **macOS (Apple Silicon):** no GTT, no fdinfo, no `/proc`. The GPU numbers and
+  the memory gates degrade to no-ops (same as the python layer), the replay
+  trigger falls back to the unreachable→reachable transition, and the TUI shows
+  states and slots without the memory verdicts.
+
+## What it replaced
+
+| Old | New |
+| --- | --- |
+| `los` fzf menu (`_los_menu.sh`) | the TUI (`tui.rs`) + the daemon's gather |
+| `los-status` python reporter | the daemon's herdr tick |
+| `los-snapshot.timer` + `los-snapshot.service` | the daemon's snapshot write |
+| `llama-router-restore.service` + `los-restore` planner | the daemon's replay (`restore.rs`) |
+| `los-load` / `los-drain` / `los-models` / `los-check` / `los-tts` / `los-restart-all` / `los-server` (`_llama.sh`) | the CLI verbs + `los serve` |
+| `_models.sh` (the id/status reader) | `los models` (daemon or direct) |
+| nvtop beside the menu | the GPU header in the TUI |

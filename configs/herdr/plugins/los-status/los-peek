@@ -1,0 +1,11 @@
+#!/bin/sh
+# The resources popup: one screen of the daemon's numbers. Same environment
+# restore as los-startup (herdr starts plugin commands with a minimal one).
+if [ -z "$HOME" ]; then
+  HOME=$(getent passwd "$(id -u)" | cut -d: -f6); export HOME
+fi
+[ -n "$USER" ] || { USER=$(id -un); export USER; }
+[ -n "$XDG_RUNTIME_DIR" ] || { XDG_RUNTIME_DIR="/run/user/$(id -u)"; export XDG_RUNTIME_DIR; }
+PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
+export PATH
+exec los status --once --wait
