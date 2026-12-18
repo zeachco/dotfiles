@@ -31,6 +31,7 @@ llamacpp/los/
     herdr.rs     herdr CLI: tab label, sidebar tokens, agent registration
     daemon.rs    the event loop and every background job; the dispatch table
     cli.rs       the client verbs (los load, los drain, ...)
+    fmt.rs       the model-id shortening the CLI and the herdr reporter share
     serve.rs     los serve: the router in the foreground (dev tool)
     tui.rs       the ratatui TUI
   los.service            systemd --user unit template (Linux)
@@ -217,7 +218,8 @@ model loaded or unloaded, shows up within a second without the TUI asking.
   Size: GTT when resident, on-disk otherwise. The selected row is the only one
   with a filled background (bold, grey block, `▶` in the marks column); marked
   rows keep only their `»`, so the two cues never look alike.
-- **Preview:** everything the fzf preview carried: router, state, weights,
+- **Preview:** everything the fzf preview carried: router, state, the
+  autorouter roles, weights,
   resident GTT, the measured need against free GTT (fits / does NOT fit),
   params, context over slots, KV pool layout (unified + per-slot cap / split),
   cache types, offload, slots generating/cached, model path, the preset
@@ -226,9 +228,18 @@ model loaded or unloaded, shows up within a second without the TUI asking.
   fill it are planned, not implemented (see
   [Warnings](#warnings-planned--not-implemented)); until then it says `none`.
   The layout is final; the data comes later.
-- **Keys:** `↑/↓` move, `space`/`tab` mark, `enter` toggles the marked batch or
-  the single row, `D` drain idle, `R` restart, `/` filter, `?` help, `q`/`esc`
-  quit. Marks are keyed by model id and survive refreshes.
+- **Keys:** every printable character filters as you type (backspace edits;
+  the list title shows the active filter), `↑/↓` move, Home/End top/bottom,
+  `tab` mark, `enter` opens the selected model's action menu or toggles the
+  marked batch, `^D` drain idle, `^R` restart, `F1` help, `esc` clears the
+  filter/marks and then quits, `ctrl-c` quits. Marks are keyed by model id and
+  survive refreshes.
+- **Action menu (`enter` on a row):** load or unload, plus three autorouter
+  actions for a model row — "set as the auto default", "auto-load on/off",
+  "in/out of auto-lama". The three write the autorouter's overrides file
+  (`$XDG_CONFIG_HOME/autorouter/overrides.json`, `AUTOROUTER_OVERRIDES` wins);
+  the autorouter re-reads it within ~2 s, no restart. The preview shows the
+  model's current autorouter roles.
 - **Batch semantics:** unloads run BEFORE loads, always — marking "unload GLM"
   and "load qwen3.8" together is a swap, and it only fits if the memory is
   freed before the load is attempted (the OOM of 2026-09-09). Loads go in

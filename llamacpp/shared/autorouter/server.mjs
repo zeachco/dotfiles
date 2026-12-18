@@ -4,7 +4,8 @@
 import http from "node:http";
 import {
   HOST, PORT, UPSTREAM, UPSTREAM_TIMEOUT_MS,
-  DEFAULT_MODEL, MAIN_MODEL, FAST_MODEL, SWITCH_GIB, TIERS,
+  FAST_MODEL, SWITCH_GIB, TIERS,
+  effectiveDefault, effectiveMain, readOverrides, tierMembers, OVERRIDES_FILE,
 } from "./config.mjs";
 import { HttpError, log } from "./core.mjs";
 import { upstreamModels, requestLoad } from "./upstream.mjs";
@@ -32,7 +33,7 @@ export function start() {
         const tierCards = [];
         for (const alias of Object.keys(TIERS)) {
           const t = await observeTier(alias);
-          tierCards.push({ ...autoCard(t, alias), routing: { target: t.target, reason: t.reason, members: TIERS[alias], resident: t.resident, missing: t.missing } });
+          tierCards.push({ ...autoCard(t, alias), routing: { target: t.target, reason: t.reason, members: tierMembers(alias), resident: t.resident, missing: t.missing } });
         }
         json(res, 200, { object: "list", data: [autoCard(decision), ...tierCards] });
         return done(`target=${decision.target}`);
@@ -46,7 +47,7 @@ export function start() {
           const { card, ...t } = await observeTier(alias);
           tiers[alias] = t;
         }
-        json(res, 200, { ...decision, tiers, config: { default: DEFAULT_MODEL, main: MAIN_MODEL, fast: FAST_MODEL, switch_gib: SWITCH_GIB, tiers: TIERS } });
+        json(res, 200, { ...decision, tiers, config: { default: effectiveDefault(), main: effectiveMain(), fast: FAST_MODEL, switch_gib: SWITCH_GIB, tiers: TIERS, overrides: readOverrides(), overrides_file: OVERRIDES_FILE } });
         return done(`target=${decision.target}`);
       }
 
@@ -135,9 +136,10 @@ export function start() {
         if (decision.candidates.length > 0) {
           return json(res, 200, { model: decision.target, status: decision.card?.status?.value ?? "loaded", action: "already-resident", reason: decision.reason });
         }
-        await requestLoad(DEFAULT_MODEL);
-        log("load", "auto", `loading ${DEFAULT_MODEL} 202`);
-        return json(res, 202, { model: DEFAULT_MODEL, status: "loading", action: "load-requested" });
+        const def = effectiveDefault();
+        await requestLoad(def);
+        log("load", "auto", `loading ${def} 202`);
+        return json(res, 202, { model: def, status: "loading", action: "load-requested" });
       }
 
       // ---- generation: route `auto`, pass concrete ids through --------------------
@@ -189,7 +191,8 @@ export function start() {
   server.listen(PORT, HOST, async () => {
     console.error(
       `auto-router listening on http://${HOST}:${PORT} (upstream ${UPSTREAM}; ` +
-      `default=${DEFAULT_MODEL} main=${MAIN_MODEL} fast=${FAST_MODEL} switch=${SWITCH_GIB} GiB)`
+      `default=${effectiveDefault()} main=${effectiveMain()} fast=${FAST_MODEL} switch=${SWITCH_GIB} GiB; ` +
+      `overrides: ${OVERRIDES_FILE})`
     );
     try {
       const up = await fetch(`${UPSTREAM}/health`, { signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) }).then((r) => r.ok).catch(() => false);

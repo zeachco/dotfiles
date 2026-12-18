@@ -26,7 +26,8 @@
  *      free >= AUTOROUTER_SWITCH_GIB -> AUTOROUTER_MAIN, else AUTOROUTER_FAST;
  *   3. exactly one main resident -> that one;
  *   4. only other models resident -> the one with the largest context;
- *   5. nothing resident -> load AUTOROUTER_DEFAULT on the router and wait for it.
+ *   5. nothing resident -> load the default (the overrides file wins over
+ *      AUTOROUTER_DEFAULT) on the router and wait for it.
  *
  * Everything else is a transparent proxy: a concrete router model id in the
  * request's `model` field forwards unchanged, and any other path
@@ -76,6 +77,16 @@
  *                                                # long is dead and its slot is back
  *   AUTOROUTER_SLOT_ACCOUNT  lease              # `lease` (default) or `lease+busy`,
  *                                                # which also counts raw busy slots
+ *
+ * Overrides (runtime, written by the los TUI's model menu -- no restart):
+ *   $AUTOROUTER_OVERRIDES, else $XDG_CONFIG_HOME/autorouter/overrides.json
+ *   { "default": "<id>", "excluded": ["<id>", ...], "unlisted": ["<id>", ...] }
+ *     "default"  wins over AUTOROUTER_DEFAULT and AUTOROUTER_MAIN: `auto`
+ *                loads this when nothing is resident and prefers it while
+ *                it is ("set as the auto default" in the los menu).
+ *     "excluded" models `auto` never picks: auto-load off.
+ *     "unlisted" models no auto-* tier serves: removed from auto-lama.
+ *   The file is re-read within ~2 s of a change (see config.mjs).
  *
  * No dependencies: node:http + global fetch only. One log line per request on
  * stderr (the journal picks it up).

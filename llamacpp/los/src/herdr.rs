@@ -18,6 +18,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::fmt;
+
 const SOURCE: &str = "los";
 const MAX_ROWS: usize = 10;
 /// Sidebar glyph per slot state: ○ idle, ◐ generating, ● every slot busy. The
@@ -87,16 +89,6 @@ pub fn slot_totals(snap: &crate::daemon::Snapshot) -> (u64, u64) {
         }
     }
     (busy, total)
-}
-
-fn short(model_id: &str, width: usize) -> String {
-    let name = model_id.replace("-GGUF", "").replace("-it", "");
-    if name.chars().count() <= width {
-        name
-    } else {
-        let cut: String = name.chars().take(width.saturating_sub(1)).collect();
-        format!("{cut}\u{2026}")
-    }
 }
 
 fn glyph(busy: usize, total: usize) -> &'static str {
@@ -170,7 +162,7 @@ pub fn report(snap: &crate::daemon::Snapshot, interval: Duration) {
         }
         let (tot, b) = m.slots.map(|s| (s.total, s.busy)).unwrap_or((0, 0));
         let count = if tot > 0 { format!("{b}/{tot}") } else { "\u{2013}".into() };
-        rows.push(format!("{} {} {}", glyph(b, tot), short(&m.id, 24), count));
+        rows.push(format!("{} {} {}", glyph(b, tot), fmt::short(&m.id, 24), count));
     }
     if let Some(t) = &snap.tts {
         if t.loaded {

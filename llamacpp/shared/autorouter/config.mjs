@@ -1,6 +1,11 @@
-// autorouter config: every env knob in one place, read once at startup.
-// The unit files (llama-autorouter.service, com.zeachco.llama-autorouter) set
-// these; see the header of ../autorouter.mjs for the full list.
+// autorouter config: every env knob in one place, read once at startup, plus
+// the overrides file the los TUI writes at runtime (see below). The unit files
+// (llama-autorouter.service, com.zeachco.llama-autorouter) set the env; see
+// the header of ../autorouter.mjs for the full list.
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 export const HOST = process.env.AUTOROUTER_HOST || "127.0.0.1";
 export const PORT = Number(process.env.AUTOROUTER_PORT || 7080);
@@ -31,6 +36,75 @@ export const TIERS = (() => {
   }
   return Object.fromEntries(Object.entries(tiers).map(([name, ids]) => [`auto-${name}`, ids]));
 })();
+
+// --- overrides file (written by the los TUI) -------------------------------------
+// $AUTOROUTER_OVERRIDES, else $XDG_CONFIG_HOME/autorouter/overrides.json -- the
+// same path rule los uses (config::autorouter_overrides in llamacpp/los):
+//
+//   { "default":  "<model id>",    what `auto` loads when nothing is resident
+//                                  AND prefers while it is resident: it wins
+//                                  over AUTOROUTER_DEFAULT and AUTOROUTER_MAIN
+//     "excluded": ["<id>", ...],   models `auto` never picks ("auto-load off")
+//     "unlisted": ["<id>", ...]    models no auto-* tier serves ("removed from
+//                                  auto-lama") }
+//
+// Read at most every OVERRIDES_CACHE_MS and only when the mtime moved, so a
+// `los` menu edit lands within seconds without a restart. A missing or
+// unreadable file means no overrides; a corrupt one keeps the last good value.
+
+export const OVERRIDES_FILE =
+  process.env.AUTOROUTER_OVERRIDES ||
+  path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "autorouter", "overrides.json");
+
+const OVERRIDES_CACHE_MS = 2000;
+
+const EMPTY_OVERRIDES = { default: null, excluded: [], unlisted: [] };
+let overridesCache = { at: 0, mtime: 0, value: EMPTY_OVERRIDES };
+
+export function readOverrides() {
+  const now = Date.now();
+  if (now - overridesCache.at < OVERRIDES_CACHE_MS) return overridesCache.value;
+  overridesCache.at = now;
+  let st = null;
+  try {
+    st = fs.statSync(OVERRIDES_FILE);
+  } catch {
+    st = null;
+  }
+  if (!st) {
+    // Gone: drop any overrides we were serving.
+    if (overridesCache.value !== EMPTY_OVERRIDES) {
+      overridesCache = { at: now, mtime: 0, value: EMPTY_OVERRIDES };
+    }
+    return overridesCache.value;
+  }
+  if (st.mtimeMs !== overridesCache.mtime) {
+    overridesCache.mtime = st.mtimeMs;
+    try {
+      const raw = JSON.parse(fs.readFileSync(OVERRIDES_FILE, "utf8"));
+      const ids = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string" && x) : []);
+      overridesCache.value = {
+        default: typeof raw.default === "string" && raw.default ? raw.default : null,
+        excluded: ids(raw.excluded),
+        unlisted: ids(raw.unlisted),
+      };
+    } catch {
+      // corrupt file: keep the last good value rather than flip-flop
+    }
+  }
+  return overridesCache.value;
+}
+
+/** What `auto` loads when nothing is resident: the override wins over env. */
+export const effectiveDefault = () => readOverrides().default || DEFAULT_MODEL;
+/** What `auto` prefers while resident: the default override implies the main. */
+export const effectiveMain = () => readOverrides().default || MAIN_MODEL;
+/** Whether `auto` may pick this model at all ("auto-load" on). */
+export const isExcluded = (id) => readOverrides().excluded.includes(id);
+/** The tier's members that auto-lama still serves (unlisted ones filtered out). */
+export function tierMembers(alias) {
+  return (TIERS[alias] || []).filter((id) => !readOverrides().unlisted.includes(id));
+}
 
 export const GIB = 1 << 30;
 export const MODELS_CACHE_MS = 3000; // router state changes slowly; do not hit it per request

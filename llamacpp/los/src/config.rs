@@ -96,6 +96,21 @@ pub fn cache_file() -> PathBuf {
     base.join("los").join("resident.tsv")
 }
 
+/// The autorouter's overrides file: the los TUI writes it (auto default,
+/// auto-load off, out of the auto-* tiers) and the autorouter (llamacpp/shared/
+/// autorouter) reads it back, so `los` can steer the `auto` alias without
+/// touching the unit's env. AUTOROUTER_OVERRIDES wins; else
+/// $XDG_CONFIG_HOME/autorouter/overrides.json.
+pub fn autorouter_overrides() -> PathBuf {
+    if let Ok(p) = std::env::var("AUTOROUTER_OVERRIDES") {
+        return PathBuf::from(p);
+    }
+    let base = std::env::var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home().join(".config"));
+    base.join("autorouter").join("overrides.json")
+}
+
 /// LOS_RESTORE=0 opts out of the replay entirely (the snapshot still records).
 pub fn restore_enabled() -> bool {
     std::env::var("LOS_RESTORE").map(|v| v != "0").unwrap_or(true)

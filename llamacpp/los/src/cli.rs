@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::{api, config, daemon, gpu, router, tts};
+use crate::{api, config, daemon, fmt, gpu, router, tts};
 
 const DIM: &str = "\x1b[2m";
 const GRN: &str = "\x1b[32m";
@@ -52,16 +52,6 @@ fn snapshot_from_daemon() -> Option<daemon::Snapshot> {
     serde_json::from_value(v.get("snapshot")?.clone()).ok()
 }
 
-fn short(model_id: &str, width: usize) -> String {
-    let name = model_id.replace("-GGUF", "").replace("-it", "");
-    if name.chars().count() <= width {
-        name
-    } else {
-        let cut: String = name.chars().take(width.saturating_sub(1)).collect();
-        format!("{cut}\u{2026}")
-    }
-}
-
 fn colour(busy: usize, total: usize) -> &'static str {
     if busy == 0 {
         GRN
@@ -99,7 +89,7 @@ pub fn line(snap: &daemon::Snapshot) -> String {
             continue;
         }
         if let Some(s) = m.slots {
-            bits.push(format!("{} {}", short(&m.id, 18), count(s.busy, s.total)));
+            bits.push(format!("{} {}", fmt::short(&m.id, 18), count(s.busy, s.total)));
         }
     }
     if let Some(t) = &snap.tts {
@@ -132,7 +122,7 @@ fn render(snap: &daemon::Snapshot) {
         out.push_str(&format!(
             "{}{:<width$} {}{}\n",
             colour(busy, total),
-            short(&m.id, 40),
+            fmt::short(&m.id, 40),
             count(busy, total),
             OFF,
             width = 40usize.saturating_sub(slotw)
@@ -157,7 +147,6 @@ fn render(snap: &daemon::Snapshot) {
 }
 
 pub fn status(args: &[String]) -> i32 {
-    let once = !args.iter().any(|a| a == "--once"); // the default renders once too; --line and --wait are the variants
     let wait = args.iter().any(|a| a == "--wait");
     let snap = match snapshot_from_daemon() {
         Some(s) => s,
@@ -187,7 +176,6 @@ pub fn status(args: &[String]) -> i32 {
             std::thread::sleep(interval);
         }
     }
-    let _ = once;
     render(&snap);
     if wait {
         eprintln!("\n{DIM}[any key]{OFF}");

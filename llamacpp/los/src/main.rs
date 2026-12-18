@@ -20,6 +20,7 @@ mod api;
 mod cli;
 mod config;
 mod daemon;
+mod fmt;
 mod gpu;
 mod herdr;
 mod http;

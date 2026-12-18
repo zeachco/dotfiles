@@ -19,6 +19,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{api, config, daemon, herdr, router, tts};
@@ -81,16 +82,76 @@ enum Msg {
     Done(String),
 }
 
+/// The autorouter's overrides file (see config::autorouter_overrides): what the
+/// `auto` alias and the `auto-*` tiers serve, edited here from the TUI. The
+/// autorouter re-reads it on its own cache interval, so a write here takes
+/// effect within seconds without a restart.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Overrides {
+    /// The model `auto` loads when nothing is resident (and prefers while it
+    /// is): the autorouter lets this win over its env default and main.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default: Option<String>,
+    /// Models `auto` never picks: the "auto-load" toggle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    excluded: Vec<String>,
+    /// Models no `auto-*` tier serves: "removed from auto-lama".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unlisted: Vec<String>,
+}
+
+fn read_overrides() -> Overrides {
+    std::fs::read_to_string(config::autorouter_overrides())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// Atomic (tmp + rename), same rule as the daemon's state files: the autorouter
+/// may read at any moment and must never see a half-written intent.
+fn write_overrides(ov: &Overrides) -> Result<(), String> {
+    let path = config::autorouter_overrides();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let body = serde_json::to_string_pretty(ov).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// What the enter menu can do to the selected row.
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Load,
+    Unload,
+    /// Make this the autorouter's `auto` default.
+    SetDefault,
+    /// Toggle the "auto-load" (auto candidate) flag.
+    ToggleAutoload,
+    /// Toggle the auto-* tier membership ("auto-lama").
+    ToggleUnlisted,
+}
+
+/// The open enter menu: one model's actions, plus the cursor.
+struct Menu {
+    id: String,
+    options: Vec<Action>,
+    sel: usize,
+}
+
 struct App {
     snap: Option<daemon::Snapshot>,
     daemon_up: bool,
     selected: String,
     marked: HashSet<String>,
     filter: String,
-    input_mode: bool,
     show_help: bool,
     status: String,
     busy: Option<String>,
+    menu: Option<Menu>,
+    overrides: Overrides,
     rx: Receiver<Msg>,
     tx: Sender<Msg>,
     last_fetch: Instant,
@@ -105,10 +166,11 @@ impl App {
             selected: String::new(),
             marked: HashSet::new(),
             filter: String::new(),
-            input_mode: false,
             show_help: false,
             status: String::new(),
             busy: None,
+            menu: None,
+            overrides: Overrides::default(),
             rx,
             tx,
             last_fetch: Instant::now() - Duration::from_secs(10),
@@ -173,6 +235,10 @@ impl App {
             return;
         }
         self.last_fetch = Instant::now();
+        // The overrides file is tiny and local; re-read it with the snapshot so
+        // the menu labels and the preview stay honest after any edit (by us or
+        // by hand).
+        self.overrides = read_overrides();
         match api::call(&config::socket_path(), json!({"op": "status"}), Duration::from_secs(2)) {
             Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
                 if let Ok(s) = serde_json::from_value(v.get("snapshot").cloned().unwrap_or_default()) {
@@ -296,6 +362,122 @@ impl App {
             let _ = tx.send(Msg::Done("done".into()));
         });
     }
+
+    /// Whether the row is resident (loaded or sleeping): the load/unload menu
+    /// entry and its label hang off this.
+    fn resident_of(&self, id: &str, is_tts: bool) -> bool {
+        if is_tts {
+            return self.snap.as_ref().and_then(|s| s.tts.as_ref()).map(|t| t.loaded).unwrap_or(false);
+        }
+        self.snap
+            .as_ref()
+            .and_then(|s| s.models.iter().find(|m| m.id == id).map(|m| matches!(m.state.as_str(), "loaded" | "sleeping")))
+            .unwrap_or(false)
+    }
+
+    /// The enter menu for the selected row: load or unload (whichever is the
+    /// opposite of the current state), plus the autorouter actions for a model.
+    fn open_menu(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        let rows = self.rows();
+        let Some(row) = rows.get(self.visible_index()) else { return };
+        let resident = self.resident_of(&row.id, row.is_tts);
+        let mut options = vec![if resident { Action::Unload } else { Action::Load }];
+        if !row.is_tts {
+            options.push(Action::SetDefault);
+            options.push(Action::ToggleAutoload);
+            options.push(Action::ToggleUnlisted);
+        }
+        self.show_help = false;
+        self.menu = Some(Menu { id: row.id.clone(), options, sel: 0 });
+    }
+
+    /// One menu entry's label, reflecting the current override state. The
+    /// load/unload entry was already picked by the row state when the menu
+    /// opened, so it labels itself.
+    fn action_label(&self, action: Action, id: &str) -> String {
+        match action {
+            Action::Load => "load".into(),
+            Action::Unload => "unload".into(),
+            Action::SetDefault => {
+                if self.overrides.default.as_deref() == Some(id) {
+                    "clear the auto default".into()
+                } else {
+                    "set as the auto default".into()
+                }
+            }
+            Action::ToggleAutoload => {
+                if self.overrides.excluded.iter().any(|x| x == id) {
+                    "enable auto-load".into()
+                } else {
+                    "disable auto-load".into()
+                }
+            }
+            Action::ToggleUnlisted => {
+                if self.overrides.unlisted.iter().any(|x| x == id) {
+                    "add back to auto-lama".into()
+                } else {
+                    "remove from auto-lama".into()
+                }
+            }
+        }
+    }
+
+    /// Run the menu's selected action. Load/unload go through the daemon like
+    /// every other op; the three autorouter actions write the overrides file
+    /// (the autorouter picks it up on its own, no restart).
+    fn run_action(&mut self, action: Action) {
+        let Some(menu) = self.menu.take() else { return };
+        if matches!(action, Action::Load | Action::Unload) && self.busy.is_some() {
+            return;
+        }
+        self.status.clear();
+        match action {
+            Action::Load => self.run_ops(vec![Op::Load { id: menu.id }]),
+            Action::Unload => self.run_ops(vec![Op::Unload { id: menu.id }]),
+            _ => {
+                let mut ov = read_overrides();
+                let msg = match action {
+                    Action::SetDefault => {
+                        if ov.default.as_deref() == Some(menu.id.as_str()) {
+                            ov.default = None;
+                            format!("{} is no longer the auto default", menu.id)
+                        } else {
+                            ov.default = Some(menu.id.clone());
+                            format!("{} is now the auto default -- auto loads and prefers it", menu.id)
+                        }
+                    }
+                    Action::ToggleAutoload => {
+                        if let Some(pos) = ov.excluded.iter().position(|x| x == &menu.id) {
+                            ov.excluded.remove(pos);
+                            format!("auto-load enabled for {}", menu.id)
+                        } else {
+                            ov.excluded.push(menu.id.clone());
+                            format!("auto-load disabled for {} -- auto will not pick it", menu.id)
+                        }
+                    }
+                    _ => {
+                        if let Some(pos) = ov.unlisted.iter().position(|x| x == &menu.id) {
+                            ov.unlisted.remove(pos);
+                            format!("{} is back in auto-lama", menu.id)
+                        } else {
+                            ov.unlisted.push(menu.id.clone());
+                            format!("{} removed from auto-lama (the auto-* tiers)", menu.id)
+                        }
+                    }
+                };
+                match write_overrides(&ov) {
+                    Ok(()) => {
+                        self.overrides = ov;
+                        self.status = msg;
+                    }
+                    Err(e) => self.status = format!("could not write the autorouter overrides: {e}"),
+                }
+            }
+        }
+    }
 }
 
 /// One operation, run to completion. Returns false on failure (having already
@@ -377,6 +559,9 @@ fn draw(frame: &mut Frame, app: &App) {
     draw_warnings(frame, chunks[2], app);
     draw_footer(frame, chunks[3], app);
 
+    if app.menu.is_some() {
+        draw_menu(frame, area, app);
+    }
     if app.show_help {
         draw_help(frame, area);
     }
@@ -589,8 +774,15 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
     state.select(Some(app.visible_index()));
     // The selection is drawn by the items themselves (background + ▶), so the
     // List's own highlight stays empty and does not add a second cue.
+    // The title carries the active filter, so a filtered list never looks like
+    // models went missing: " models  ·  filter: qwen ".
+    let title = if app.filter.is_empty() {
+        " models ".to_string()
+    } else {
+        format!(" models  ·  filter: {} ", app.filter)
+    };
     let list = List::new(items)
-        .block(Block::default().borders(Borders::ALL).title(" models "))
+        .block(Block::default().borders(Borders::ALL).title(title))
         .highlight_style(Style::default())
         .highlight_symbol("");
     frame.render_stateful_widget(list, area, &mut state);
@@ -607,6 +799,30 @@ fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
         Block::default().borders(Borders::ALL).title(" preview "),
     );
     frame.render_widget(para, area);
+}
+
+/// The enter menu: the selected model's actions in a small popup. Modal -- the
+/// event loop gives it every key until Esc closes it.
+fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
+    let Some(menu) = &app.menu else { return };
+    let labels: Vec<String> = menu.options.iter().map(|a| app.action_label(*a, &menu.id)).collect();
+    let width = (labels.iter().map(|l| l.chars().count()).max().unwrap_or(20).max(menu.id.chars().count() + 4) + 4) as u16;
+    let height = (labels.len() + 4) as u16;
+    let popup = centered(area, width.min(area.width), height.min(area.height));
+    frame.render_widget(Clear, popup);
+    let items: Vec<ListItem> = labels.into_iter().map(|l| ListItem::new(Line::from(l))).collect();
+    let mut state = ListState::default();
+    state.select(Some(menu.sel));
+    let list = List::new(items)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(format!(" {} ", menu.id))
+                .title_bottom(Line::from(" enter run · esc close ").alignment(ratatui::layout::Alignment::Center)),
+        )
+        .highlight_style((*BOLD).fg(Color::Yellow))
+        .highlight_symbol("▶ ");
+    frame.render_stateful_widget(list, popup, &mut state);
 }
 
 fn dim(lines: Vec<String>) -> Vec<Line<'static>> {
@@ -627,6 +843,22 @@ fn preview_model(app: &App, m: &router::Model) -> Vec<Line<'static>> {
 
     kv(&mut out, "router", config::router_url());
     kv(&mut out, "state", m.state.clone());
+    // The autorouter's view of this model, from the overrides file the menu
+    // edits: default, auto-load, and tier membership.
+    let mut roles: Vec<String> = Vec::new();
+    if app.overrides.default.as_deref() == Some(m.id.as_str()) {
+        roles.push("auto default".into());
+    }
+    if app.overrides.excluded.iter().any(|x| x == &m.id) {
+        roles.push("auto-load off".into());
+    }
+    if app.overrides.unlisted.iter().any(|x| x == &m.id) {
+        roles.push("out of auto-lama".into());
+    }
+    if roles.is_empty() {
+        roles.push("auto candidate".into());
+    }
+    kv(&mut out, "autorouter", roles.join(" · "));
     kv(&mut out, "weights", format!("{}{}", gib(m.bytes), if m.meta_size.is_some() { "" } else { "  (on disk)" }));
     if m.gtt > 0 {
         kv(&mut out, "resident", format!("{} pinned as GTT  (weights + KV)", gib(m.gtt)));
@@ -706,10 +938,9 @@ fn preview_model(app: &App, m: &router::Model) -> Vec<Line<'static>> {
         ]));
     }
     out.push(Line::from(""));
-    let action = if matches!(m.state.as_str(), "loaded" | "sleeping") { "unload" } else { "load" };
     out.push(Line::from(vec![
         Span::styled("[enter] ", *BOLD),
-        Span::raw(format!("{action} this model")),
+        Span::raw("actions for this model (load / unload / auto default / auto-load / auto-lama)"),
     ]));
     out
 }
@@ -750,8 +981,7 @@ fn preview_tts(app: &App) -> Vec<Line<'static>> {
         out.push(Line::from(Span::styled("IN USE -- unload is refused until the sentence ends", *YEL)));
     }
     out.push(Line::from(""));
-    let action = if t.loaded { "unload" } else { "load" };
-    out.push(Line::from(vec![Span::styled("[enter] ", *BOLD), Span::raw(format!("the TTS model ({action})"))]));
+    out.push(Line::from(vec![Span::styled("[enter] ", *BOLD), Span::raw("actions for kokoro (load / unload)")]));
     out
 }
 
@@ -801,7 +1031,8 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         .unwrap_or_default();
     let text = if let Some(busy) = &app.busy {
         Line::from(Span::styled(format!(" {busy}"), *YEL))
-    } else if app.input_mode {
+    } else if !app.filter.is_empty() {
+        // The filter is the default mode now: what you type narrows the list.
         Line::from(vec![
             Span::styled("/", *YEL),
             Span::raw(app.filter.clone()),
@@ -812,7 +1043,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         Line::from(Span::styled(format!(" {}", app.status), *DIM))
     } else {
         Line::from(Span::styled(
-            " enter toggle · tab/space mark · D drain idle · R restart · / filter · ? help · q quit",
+            " type to filter · tab mark · enter actions · ^D drain · ^R restart · F1 help · esc quit",
             *DIM,
         ))
     };
@@ -820,21 +1051,26 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_help(frame: &mut Frame, area: Rect) {
-    let popup = centered(area, 60, 16);
+    let popup = centered(area, 66, 19);
     frame.render_widget(Clear, popup);
     let text = vec![
         Line::from(Span::styled("los", *BOLD)),
         Line::from(""),
-        Line::from("  up/down, k/j     move          g/G top/bottom"),
-        Line::from("  space, tab       mark a row    enter toggles the marked batch"),
-        Line::from("  enter            toggle one model (load / unload)"),
-        Line::from("  D                drain idle (unload what nobody is generating on)"),
-        Line::from("  R                restart the router daemon"),
-        Line::from("  /                filter        esc clears filter/marks"),
-        Line::from("  q, esc           quit"),
+        Line::from("  type               filter as you type; backspace edits"),
+        Line::from("  up/down            move               home/end top/bottom"),
+        Line::from("  tab                mark a row"),
+        Line::from("  enter              actions for the selected model,"),
+        Line::from("                     or toggle the marked batch"),
+        Line::from("  ^D                 drain idle (unload what nobody is generating on)"),
+        Line::from("  ^R                 restart the router daemon"),
+        Line::from("  F1                 this help"),
+        Line::from("  esc                clear filter/marks, then quit"),
+        Line::from("  ctrl-c             quit"),
         Line::from(""),
-        Line::from(Span::styled("marked batch: unloads run before loads, always.", *DIM)),
-        Line::from(Span::styled("Press ? or esc to close.", *DIM)),
+        Line::from(Span::styled("  The model actions write the autorouter's overrides file:", *DIM)),
+        Line::from(Span::styled("  \"auto default\" is what auto loads and prefers; auto-load keeps", *DIM)),
+        Line::from(Span::styled("  auto from picking the model; auto-lama is the auto-* tiers.", *DIM)),
+        Line::from(Span::styled("  Press F1 or esc to close.", *DIM)),
     ];
     frame.render_widget(
         Paragraph::new(text).wrap(Wrap { trim: false }).block(
@@ -885,21 +1121,74 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
         if key.kind != KeyEventKind::Press {
             continue;
         }
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && key.code == KeyCode::Char('c') {
             return 0;
         }
 
-        if app.input_mode {
+        // The action menu is modal: it takes every key until Esc closes it.
+        if app.menu.is_some() {
             match key.code {
-                KeyCode::Esc => {
-                    app.input_mode = false;
-                    app.filter.clear();
+                KeyCode::Esc => app.menu = None,
+                KeyCode::Up | KeyCode::Char('k') => {
+                    if let Some(m) = &mut app.menu {
+                        m.sel = m.sel.saturating_sub(1);
+                    }
                 }
-                KeyCode::Enter => app.input_mode = false,
-                KeyCode::Backspace => {
-                    app.filter.pop();
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if let Some(m) = &mut app.menu {
+                        if m.sel + 1 < m.options.len() {
+                            m.sel += 1;
+                        }
+                    }
                 }
-                KeyCode::Char(c) => app.filter.push(c),
+                KeyCode::Enter => {
+                    let action = app.menu.as_ref().map(|m| m.options[m.sel]);
+                    if let Some(a) = action {
+                        app.run_action(a);
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        // The global ops moved off plain letters: every printable character is
+        // a filter character now.
+        if ctrl {
+            match key.code {
+                KeyCode::Char('d') => {
+                    if app.busy.is_none() {
+                        app.status.clear();
+                        let tx = app.tx.clone();
+                        app.busy = Some("draining idle...".into());
+                        std::thread::spawn(move || {
+                            let socket = config::socket_path();
+                            let done = match api::call(&socket, json!({"op": "drain-idle"}), Duration::from_secs(120)) {
+                                Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => "drain idle: done".to_string(),
+                                Ok(v) => format!("drain idle: {}", v.get("error").and_then(|e| e.as_str()).unwrap_or("failed")),
+                                Err(_) => "drain idle needs the daemon: systemctl --user start los.service".to_string(),
+                            };
+                            let _ = tx.send(Msg::Done(done));
+                        });
+                    }
+                }
+                KeyCode::Char('r') => {
+                    if app.busy.is_none() {
+                        app.status.clear();
+                        let tx = app.tx.clone();
+                        app.busy = Some("restarting the router...".into());
+                        std::thread::spawn(move || {
+                            let socket = config::socket_path();
+                            let done = match api::call(&socket, json!({"op": "restart"}), Duration::from_secs(90)) {
+                                Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => "router restarted".to_string(),
+                                Ok(v) => format!("restart: {}", v.get("error").and_then(|e| e.as_str()).unwrap_or("failed")),
+                                Err(e) => format!("restart: {e}"),
+                            };
+                            let _ = tx.send(Msg::Done(done));
+                        });
+                    }
+                }
                 _ => {}
             }
             continue;
@@ -907,7 +1196,6 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
 
         let rows = app.rows();
         match key.code {
-            KeyCode::Char('q') => return 0,
             KeyCode::Esc => {
                 if app.show_help {
                     app.show_help = false;
@@ -919,34 +1207,33 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                     return 0;
                 }
             }
-            KeyCode::Char('?') => app.show_help = !app.show_help,
-            KeyCode::Char('/') => {
-                app.input_mode = true;
-                app.filter.clear();
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
+            KeyCode::F(1) => app.show_help = !app.show_help,
+            KeyCode::Up => {
                 let i = app.visible_index();
                 if i > 0 {
                     app.select_index(i - 1, &rows);
                 }
             }
-            KeyCode::Down | KeyCode::Char('j') => {
+            KeyCode::Down => {
                 let i = app.visible_index();
                 if i + 1 < rows.len() {
                     app.select_index(i + 1, &rows);
                 }
             }
-            KeyCode::Char('g') | KeyCode::Home => {
+            KeyCode::Home => {
                 if let Some(r) = rows.first() {
                     app.selected = r.id.clone();
                 }
             }
-            KeyCode::Char('G') | KeyCode::End => {
+            KeyCode::End => {
                 if let Some(r) = rows.last() {
                     app.selected = r.id.clone();
                 }
             }
-            KeyCode::Char(' ') | KeyCode::Tab => {
+            KeyCode::Backspace => {
+                app.filter.pop();
+            }
+            KeyCode::Tab => {
                 if let Some(r) = rows.get(app.visible_index()) {
                     if !app.marked.remove(&r.id) {
                         app.marked.insert(r.id.clone());
@@ -960,44 +1247,18 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                     .map(|r| (r.id.clone(), r.is_tts))
                     .collect();
                 if marked.is_empty() {
-                    if let Some(r) = rows.get(app.visible_index()) {
-                        app.toggle(vec![(r.id.clone(), r.is_tts)]);
-                    }
+                    // No marks: ask what to do with the selected model.
+                    app.open_menu();
                 } else {
                     app.toggle(marked);
                     app.marked.clear();
                 }
             }
-            KeyCode::Char('D') => {
-                if app.busy.is_none() {
-                    app.status.clear();
-                    let tx = app.tx.clone();
-                    app.busy = Some("draining idle...".into());
-                    std::thread::spawn(move || {
-                        let socket = config::socket_path();
-                        let done = match api::call(&socket, json!({"op": "drain-idle"}), Duration::from_secs(120)) {
-                            Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => "drain idle: done".to_string(),
-                            Ok(v) => format!("drain idle: {}", v.get("error").and_then(|e| e.as_str()).unwrap_or("failed")),
-                            Err(_) => "drain idle needs the daemon: systemctl --user start los.service".to_string(),
-                        };
-                        let _ = tx.send(Msg::Done(done));
-                    });
-                }
-            }
-            KeyCode::Char('R') => {
-                if app.busy.is_none() {
-                    app.status.clear();
-                    let tx = app.tx.clone();
-                    app.busy = Some("restarting the router...".into());
-                    std::thread::spawn(move || {
-                        let socket = config::socket_path();
-                        let done = match api::call(&socket, json!({"op": "restart"}), Duration::from_secs(90)) {
-                            Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => "router restarted".to_string(),
-                            Ok(v) => format!("restart: {}", v.get("error").and_then(|e| e.as_str()).unwrap_or("failed")),
-                            Err(e) => format!("restart: {e}"),
-                        };
-                        let _ = tx.send(Msg::Done(done));
-                    });
+            KeyCode::Char(c) => {
+                // Filter-as-you-type: any plain character narrows the list, so
+                // q no longer quits (esc and ctrl-c do).
+                if !key.modifiers.contains(KeyModifiers::ALT) {
+                    app.filter.push(c);
                 }
             }
             _ => {}
