@@ -382,15 +382,17 @@ fn draw(frame: &mut Frame, app: &App) {
     }
 }
 
-/// The slot bar: ▰ busy, ◒ free but holding a cached context, ▱ free. Capped
-/// at 16 cells so a wide --parallel does not push the row apart.
+/// The slot bar: █ busy, ▒ free but holding a cached context, ░ free. The
+/// three shades of one block family render identically in every terminal font
+/// (the ▰/◒/▱ set did not: fonts substituted them into circles and slashes).
+/// Capped at 16 cells so a wide --parallel does not push the row apart.
 fn slot_bar(busy: usize, cached: usize, total: usize) -> String {
     let total = total.min(16);
     let busy = busy.min(total);
     let cached = cached.min(total - busy);
-    let mut bar: String = "▰".repeat(busy);
-    bar.push_str(&"◒".repeat(cached));
-    bar.push_str(&"▱".repeat(total - busy - cached));
+    let mut bar: String = "█".repeat(busy);
+    bar.push_str(&"▒".repeat(cached));
+    bar.push_str(&"░".repeat(total - busy - cached));
     bar
 }
 
@@ -761,6 +763,28 @@ fn draw_warnings(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
+    // Ops in flight, from ANY client, as a second feedback channel next to the
+    // row badge: "loading X (12s)  ·  unloading Y (3s)". The row badge alone is
+    // easy to miss when the row is not where the eye is.
+    let ops_line = app
+        .snap
+        .as_ref()
+        .map(|s| {
+            s.ops
+                .iter()
+                .map(|o| {
+                    let el = unix_secs().saturating_sub(o.started);
+                    let what = if o.model.is_empty() {
+                        "restarting the router".to_string()
+                    } else {
+                        format!("{} {}", o.phase, o.model)
+                    };
+                    format!("{what} ({el}s)")
+                })
+                .collect::<Vec<_>>()
+                .join("  ·  ")
+        })
+        .unwrap_or_default();
     let text = if let Some(busy) = &app.busy {
         Line::from(Span::styled(format!(" {busy}"), *YEL))
     } else if app.input_mode {
@@ -768,6 +792,8 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             Span::styled("/", *YEL),
             Span::raw(app.filter.clone()),
         ])
+    } else if !ops_line.is_empty() {
+        Line::from(Span::styled(format!(" {ops_line}"), *YEL))
     } else if !app.status.is_empty() {
         Line::from(Span::styled(format!(" {}", app.status), *DIM))
     } else {

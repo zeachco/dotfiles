@@ -335,9 +335,15 @@ pub fn create_tab(command: &[&str]) -> Option<String> {
         return None;
     }
     let v: Value = serde_json::from_slice(&out.stdout).ok()?;
-    let pane = v
-        .get("result")?
-        .get("pane_id")
+    // herdr answers `tab create` with the new pane under result.root_pane; an
+    // older shape put it at result.pane_id. Read both: looking only at
+    // result.pane_id made every handover "fail" after the tab was already
+    // created and focused, leaving the user on an empty tab.
+    let result = v.get("result")?;
+    let pane = result
+        .get("root_pane")
+        .and_then(|p| p.get("pane_id"))
+        .or_else(|| result.get("pane_id"))
         .and_then(|v| v.as_str())?
         .to_string();
     let mut all = vec!["pane", "run", pane.as_str()];

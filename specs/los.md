@@ -202,14 +202,14 @@ event-driven at the daemon end (SSE + slots poll), so a slot taken or freed, a
 model loaded or unloaded, shows up within a second without the TUI asking.
 
 - **Header:** GPU free/total GTT (green > 16 GiB, yellow > 8, red below), temp,
-  gpu %, the overall slot bar (`▰` busy, `◒` free but holding a cached context,
-  `▱` free) with the busy/total count, the generation speed (`12.3 tok/s`,
+  gpu %, the overall slot bar (`█` busy, `▒` free but holding a cached context,
+  `░` free) with the busy/total count, the generation speed (`12.3 tok/s`,
   hidden without `--metrics` or while nothing generates), the loaded list. This
   replaces the nvtop pane the fzf menu used to split off — the GPU story lives
   in the TUI now.
 - **Rows:** one per model plus the Kokoro row, sorted busy-first, then loaded
   idle, sleeping, unloaded (fits first). Prefix: the model's slot bar
-  (`▰`/`◒`/`▱`, capped at 16 cells) with the busy/total count, coloured (green
+  (`█`/`▒`/`░`, capped at 16 cells) with the busy/total count, coloured (green
   idle, yellow partial, red maxed). State badge — and while an operation is in
   flight (from the TUI or any shell, via the daemon's op list) the badge shows
   the transient phase with its elapsed time: `loading 12s`, `unloading 3s`; the
