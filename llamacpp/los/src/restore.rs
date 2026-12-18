@@ -28,25 +28,22 @@ pub fn profile_models() -> Vec<String> {
         return Vec::new();
     };
     let mut want: Vec<String> = Vec::new();
-    let mut in_model_key = false;
     for line in content.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
             continue;
         }
         if line.starts_with('[') && line.ends_with(']') {
-            in_model_key = false;
             continue;
         }
-        if let Some((key, value)) = line.split_once('=') {
-            if key.trim().eq_ignore_ascii_case("model") {
-                let id = value.trim().to_string();
-                if !id.is_empty() && !want.contains(&id) {
-                    want.push(id);
-                }
+        if let Some((key, value)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case("model")
+        {
+            let id = value.trim().to_string();
+            if !id.is_empty() && !want.contains(&id) {
+                want.push(id);
             }
         }
-        let _ = in_model_key;
     }
     want
 }

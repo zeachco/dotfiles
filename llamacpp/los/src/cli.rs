@@ -22,7 +22,7 @@ const OFF: &str = "\x1b[0m";
 /// an Ok reply still carries {"ok": false, "error": ...} for an op the daemon
 /// refused.
 fn call(req: Value, timeout: Duration) -> Result<Value, String> {
-    api::call(&config::socket_path(), req, timeout).map_err(|e| e)
+    api::call(&config::socket_path(), req, timeout)
 }
 
 fn is_ok(v: &Value) -> bool {
@@ -79,10 +79,10 @@ pub fn line(snap: &daemon::Snapshot) -> String {
     if let Some(b) = snap.gpu.busy_pct {
         bits.push(format!("gpu {b}%"));
     }
-    if let (Some(used), Some(total)) = (snap.gpu.gtt_used, snap.gpu.gtt_total) {
-        if total > 0 {
-            bits.push(format!("mem {}%", 100 * used / total));
-        }
+    if let (Some(used), Some(total)) = (snap.gpu.gtt_used, snap.gpu.gtt_total)
+        && total > 0
+    {
+        bits.push(format!("mem {}%", 100 * used / total));
     }
     for m in &snap.models {
         if m.state != "loaded" {
@@ -92,10 +92,10 @@ pub fn line(snap: &daemon::Snapshot) -> String {
             bits.push(format!("{} {}", fmt::short(&m.id, 18), count(s.busy, s.total)));
         }
     }
-    if let Some(t) = &snap.tts {
-        if t.loaded {
-            bits.push(format!("kokoro {}/1", t.busy.min(1)));
-        }
+    if let Some(t) = &snap.tts
+        && t.loaded
+    {
+        bits.push(format!("kokoro {}/1", t.busy.min(1)));
     }
     bits.join(" \u{b7} ")
 }
@@ -109,10 +109,10 @@ fn render(snap: &daemon::Snapshot) {
     if let Some(b) = snap.gpu.busy_pct {
         bits.push(format!("gpu: {b}%"));
     }
-    if let (Some(used), Some(total)) = (snap.gpu.gtt_used, snap.gpu.gtt_total) {
-        if total > 0 {
-            bits.push(format!("mem: {}%", 100 * used / total));
-        }
+    if let (Some(used), Some(total)) = (snap.gpu.gtt_used, snap.gpu.gtt_total)
+        && total > 0
+    {
+        bits.push(format!("mem: {}%", 100 * used / total));
     }
     let mut out = format!("{}resources{}\n{}{}{}\n", BOLD, OFF, DIM, bits.join("  "), OFF);
     let loaded: Vec<&router::Model> = snap.models.iter().filter(|m| m.state == "loaded").collect();
@@ -128,17 +128,17 @@ fn render(snap: &daemon::Snapshot) {
             width = 40usize.saturating_sub(slotw)
         ));
     }
-    if let Some(t) = &snap.tts {
-        if t.loaded {
-            out.push_str(&format!(
-                "{}{:width$} {}/1{}\n",
-                if t.busy > 0 { RED } else { GRN },
-                "kokoro",
-                t.busy.min(1),
-                OFF,
-                width = 40usize.saturating_sub(slotw)
-            ));
-        }
+    if let Some(t) = &snap.tts
+        && t.loaded
+    {
+        out.push_str(&format!(
+            "{}{:width$} {}/1{}\n",
+            if t.busy > 0 { RED } else { GRN },
+            "kokoro",
+            t.busy.min(1),
+            OFF,
+            width = 40usize.saturating_sub(slotw)
+        ));
     }
     if loaded.is_empty() && snap.tts.as_ref().map(|t| !t.loaded).unwrap_or(true) {
         out.push_str(&format!("{DIM}nothing loaded{OFF}\n"));
@@ -191,12 +191,11 @@ fn crossterm_poll_keypress() -> std::io::Result<()> {
     use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
     enable_raw_mode()?;
     let result = loop {
-        if event::poll(Duration::from_millis(200))? {
-            if let Event::Key(k) = event::read()? {
-                if k.kind == KeyEventKind::Press {
-                    break Ok(());
-                }
-            }
+        if event::poll(Duration::from_millis(200))?
+            && let Event::Key(k) = event::read()?
+            && k.kind == KeyEventKind::Press
+        {
+            break Ok(());
         }
     };
     let _ = disable_raw_mode();
@@ -378,10 +377,11 @@ pub fn drain(args: &[String]) -> i32 {
     };
     match result {
         Ok(v) => {
-            if let Some(n) = v.get("drained").and_then(|n| n.as_u64()) {
-                if idle && n == 0 {
-                    println!("nothing idle to drain");
-                }
+            if let Some(n) = v.get("drained").and_then(|n| n.as_u64())
+                && idle
+                && n == 0
+            {
+                println!("nothing idle to drain");
             }
             0
         }
@@ -404,7 +404,7 @@ fn direct_drain(idle: bool, url: &str, with_tts: bool) -> Result<Value, String> 
             || (mode == "loaded" && m.state == "loaded")
     }) {
         if idle {
-            match m.slots.or_else(|| router::probe_slots(&url, &m.id, Duration::from_secs(5))) {
+            match m.slots.or_else(|| router::probe_slots(url, &m.id, Duration::from_secs(5))) {
                 Some(s) if s.busy > 0 => {
                     eprintln!("skip {} ({} slot(s) generating)", m.id, s.busy);
                     continue;
@@ -418,7 +418,7 @@ fn direct_drain(idle: bool, url: &str, with_tts: bool) -> Result<Value, String> 
         }
         print!("unload {} ... ", m.id);
         std::io::stdout().flush().ok();
-        match router::unload(&url, &m.id, Duration::from_secs(30)) {
+        match router::unload(url, &m.id, Duration::from_secs(30)) {
             Ok(()) => println!("ok"),
             Err(e) => {
                 println!("FAILED");
@@ -426,18 +426,18 @@ fn direct_drain(idle: bool, url: &str, with_tts: bool) -> Result<Value, String> 
             }
         }
     }
-    if with_tts {
-        if let Some(t) = tts::status() {
-            if t.loaded && (!idle || t.busy == 0) {
-                print!("unload kokoro (tts) ... ");
-                std::io::stdout().flush().ok();
-                match tts::control("unload") {
-                    Ok(()) => println!("ok"),
-                    Err(e) => {
-                        println!("FAILED ({e})");
-                        errors.push(format!("kokoro: {e}"));
-                    }
-                }
+    if with_tts
+        && let Some(t) = tts::status()
+        && t.loaded
+        && (!idle || t.busy == 0)
+    {
+        print!("unload kokoro (tts) ... ");
+        std::io::stdout().flush().ok();
+        match tts::control("unload") {
+            Ok(()) => println!("ok"),
+            Err(e) => {
+                println!("FAILED ({e})");
+                errors.push(format!("kokoro: {e}"));
             }
         }
     }

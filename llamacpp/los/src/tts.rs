@@ -29,10 +29,10 @@ pub fn socket_path() -> PathBuf {
     if let Ok(p) = std::env::var("KOKORO_SOCKET") {
         return PathBuf::from(p);
     }
-    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
-        if !dir.is_empty() {
-            return PathBuf::from(dir).join("kokoro-tts.sock");
-        }
+    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir).join("kokoro-tts.sock");
     }
     PathBuf::from(format!("/tmp/kokoro-tts-{}.sock", crate::config::uid()))
 }

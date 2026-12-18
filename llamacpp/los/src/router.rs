@@ -165,7 +165,7 @@ pub fn wait_loaded(url: &str, model_id: &str, timeout: Duration) -> Result<Strin
             Some(s) => last = s.to_string(),
             None => {
                 if tries > 3 {
-                    return Err(format!("the router stopped answering /v1/models -- see: journalctl --user -u llama-router.service -n 50"));
+                    return Err("the router stopped answering /v1/models -- see: journalctl --user -u llama-router.service -n 50".to_string());
                 }
             }
         }

@@ -272,7 +272,7 @@ fn tick(d: &Arc<Daemon>) {
     //   * it was unreachable last tick and answers now,
     //   * this is the daemon's first tick and the router already answers.
     let nothing_resident = resident.is_empty();
-    let prev_state = d.prev.lock().unwrap().clone();
+    let prev_state = *d.prev.lock().unwrap();
     let router_gen = gpu::router_generation();
     let gen_changed = match (&prev_state, router_gen) {
         (Some((_, Some(was_gen), _)), Some(now)) => was_gen != &now,
@@ -419,12 +419,12 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
                         errors.push(format!("{m}: {e}"));
                     }
                 }
-                if let Some(t) = &snap.tts {
-                    if t.loaded && t.busy == 0 {
-                        if let Err(e) = tts::control("unload") {
-                            errors.push(format!("kokoro: {e}"));
-                        }
-                    }
+                if let Some(t) = &snap.tts
+                    && t.loaded
+                    && t.busy == 0
+                    && let Err(e) = tts::control("unload")
+                {
+                    errors.push(format!("kokoro: {e}"));
                 }
                 if errors.is_empty() {
                     json!({"ok": true})
@@ -449,10 +449,12 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
                         None => {}    // unknown: leave it
                     }
                 }
-                if let Some(t) = &snap.tts {
-                    if t.loaded && t.busy == 0 && tts::control("unload").is_ok() {
-                        drained += 1;
-                    }
+                if let Some(t) = &snap.tts
+                    && t.loaded
+                    && t.busy == 0
+                    && tts::control("unload").is_ok()
+                {
+                    drained += 1;
                 }
                 if errors.is_empty() {
                     json!({"ok": true, "drained": drained})
@@ -720,11 +722,11 @@ fn slots_poll(d: &Arc<Daemon>) -> bool {
     let Some(snap) = latest.as_mut() else { return false };
     for (id, slots) in loaded.iter().zip(probed) {
         let Some(slots) = slots else { continue };
-        if let Some(m) = snap.models.iter_mut().find(|m| &m.id == id) {
-            if m.slots != Some(slots) {
-                flipped = true;
-                m.slots = Some(slots);
-            }
+        if let Some(m) = snap.models.iter_mut().find(|m| &m.id == id)
+            && m.slots != Some(slots)
+        {
+            flipped = true;
+            m.slots = Some(slots);
         }
     }
     flipped

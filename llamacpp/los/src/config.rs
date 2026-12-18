@@ -33,10 +33,10 @@ pub fn socket_path() -> PathBuf {
     if let Ok(p) = std::env::var("LOS_SOCKET") {
         return PathBuf::from(p);
     }
-    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
-        if !dir.is_empty() {
-            return Path::new(&dir).join("los.sock");
-        }
+    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR")
+        && !dir.is_empty()
+    {
+        return Path::new(&dir).join("los.sock");
     }
     PathBuf::from(format!("/tmp/los-{}.sock", uid()))
 }

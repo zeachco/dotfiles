@@ -155,6 +155,9 @@ struct App {
     rx: Receiver<Msg>,
     tx: Sender<Msg>,
     last_fetch: Instant,
+    /// The list's visible height in rows, set on every draw: the PgUp/PgDn
+    /// step, so a page move always matches what is on screen.
+    view_h: usize,
 }
 
 impl App {
@@ -174,6 +177,7 @@ impl App {
             rx,
             tx,
             last_fetch: Instant::now() - Duration::from_secs(10),
+            view_h: 10,
         }
     }
 
@@ -195,11 +199,11 @@ impl App {
             };
             rows.push(Row { id: m.id.clone(), is_tts: false, state, model: Some(m.clone()) });
         }
-        if let Some(t) = &snap.tts {
-            if filter.is_empty() || "kokoro".contains(&filter) {
-                let state = if t.busy > 0 { "busy" } else if t.loaded { "loaded" } else { "unloaded" };
-                rows.push(Row { id: "kokoro".into(), is_tts: true, state: state.to_string(), model: None });
-            }
+        if let Some(t) = &snap.tts
+            && (filter.is_empty() || "kokoro".contains(&filter))
+        {
+            let state = if t.busy > 0 { "busy" } else if t.loaded { "loaded" } else { "unloaded" };
+            rows.push(Row { id: "kokoro".into(), is_tts: true, state: state.to_string(), model: None });
         }
         let free = snap.free_gtt.unwrap_or(0);
         let measured = &snap.measured;
@@ -207,7 +211,7 @@ impl App {
             match &r.model {
                 Some(m) if m.state == "loaded" => {
                     let (tot, busy) = m.slots.map(|s| (s.total as u32, s.busy as u32)).unwrap_or((0, 0));
-                    (0, busy.max(1).wrapping_neg() as u32, tot - busy.min(tot), r.id.clone())
+                    (0, busy.max(1).wrapping_neg(), tot - busy.min(tot), r.id.clone())
                 }
                 Some(m) if m.state == "sleeping" => (1, 0, 0, r.id.clone()),
                 Some(m) => {
@@ -311,7 +315,7 @@ impl App {
     fn run_ops(&mut self, ops: Vec<Op>) {
         let tx = self.tx.clone();
         let parallel = config::load_parallel();
-        self.busy = Some(format!("working..."));
+        self.busy = Some("working...".to_string());
         std::thread::spawn(move || {
             let socket = config::socket_path();
             let url = config::router_url();
@@ -536,7 +540,7 @@ fn gib(b: u64) -> String {
     }
 }
 
-fn draw(frame: &mut Frame, app: &App) {
+fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -554,6 +558,8 @@ fn draw(frame: &mut Frame, app: &App) {
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(40), Constraint::Percentage(60)])
         .split(chunks[1]);
+    // The list viewport height, for the PgUp/PgDn step (the borders are not rows).
+    app.view_h = body[0].height.saturating_sub(2) as usize;
     draw_list(frame, body[0], app);
     draw_preview(frame, body[1], app);
     draw_warnings(frame, chunks[2], app);
@@ -620,19 +626,19 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let mut total = 0usize;
     let mut cached = 0usize;
     for m in &snap.models {
-        if m.state == "loaded" {
-            if let Some(s) = m.slots {
-                busy += s.busy;
-                total += s.total;
-                cached += s.cached;
-            }
+        if m.state == "loaded"
+            && let Some(s) = m.slots
+        {
+            busy += s.busy;
+            total += s.total;
+            cached += s.cached;
         }
     }
-    if let Some(t) = &snap.tts {
-        if t.loaded {
-            total += 1;
-            busy += t.busy.min(1) as usize;
-        }
+    if let Some(t) = &snap.tts
+        && t.loaded
+    {
+        total += 1;
+        busy += t.busy.min(1) as usize;
     }
     if total > 0 {
         let style = if busy == 0 { *GRN } else if busy >= total { *RED } else { *YEL };
@@ -640,10 +646,10 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     }
     // The generation speed, from the daemon's metrics sample. Hidden when the
     // router runs without --metrics or nothing is generating.
-    if let Some(v) = snap.tok_s {
-        if v >= 0.05 {
-            spans.push(Span::styled(format!("  ·  {v:.1} tok/s"), *GRN));
-        }
+    if let Some(v) = snap.tok_s
+        && v >= 0.05
+    {
+        spans.push(Span::styled(format!("  ·  {v:.1} tok/s"), *GRN));
     }
     let loaded: Vec<&str> = snap
         .models
@@ -658,10 +664,10 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         line2.push(Span::styled("nothing loaded", *DIM));
     }
-    if let Some(t) = &snap.tts {
-        if t.loaded {
-            line2.push(Span::raw(format!("  ·  kokoro {} MiB", t.rss_mb)));
-        }
+    if let Some(t) = &snap.tts
+        && t.loaded
+    {
+        line2.push(Span::raw(format!("  ·  kokoro {} MiB", t.rss_mb)));
     }
     if snap.ops.iter().any(|o| o.phase == "restarting") {
         line2.push(Span::styled("  ·  restarting the router...", *RED));
@@ -1051,13 +1057,14 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_help(frame: &mut Frame, area: Rect) {
-    let popup = centered(area, 66, 19);
+    let popup = centered(area, 66, 20);
     frame.render_widget(Clear, popup);
     let text = vec![
         Line::from(Span::styled("los", *BOLD)),
         Line::from(""),
         Line::from("  type               filter as you type; backspace edits"),
         Line::from("  up/down            move               home/end top/bottom"),
+        Line::from("  pgup/pgdn          move a screen"),
         Line::from("  tab                mark a row"),
         Line::from("  enter              actions for the selected model,"),
         Line::from("                     or toggle the marked batch"),
@@ -1136,18 +1143,28 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                     }
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
-                    if let Some(m) = &mut app.menu {
-                        if m.sel + 1 < m.options.len() {
-                            m.sel += 1;
-                        }
+                    if let Some(m) = &mut app.menu
+                        && m.sel + 1 < m.options.len()
+                    {
+                        m.sel += 1;
                     }
                 }
                 KeyCode::Enter => {
                     let action = app.menu.as_ref().map(|m| m.options[m.sel]);
-                    if let Some(a) = action {
-                        app.run_action(a);
+                    if let Some(act) = action {
+                        app.run_action(act);
                     }
                 }
+                _ => {}
+            }
+            continue;
+        }
+
+        // The help popup is modal too: it takes every key until F1 or Esc
+        // closes it, so typing never filters the list behind it.
+        if app.show_help {
+            match key.code {
+                KeyCode::Esc | KeyCode::F(1) => app.show_help = false,
                 _ => {}
             }
             continue;
@@ -1157,37 +1174,33 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
         // a filter character now.
         if ctrl {
             match key.code {
-                KeyCode::Char('d') => {
-                    if app.busy.is_none() {
-                        app.status.clear();
-                        let tx = app.tx.clone();
-                        app.busy = Some("draining idle...".into());
-                        std::thread::spawn(move || {
-                            let socket = config::socket_path();
-                            let done = match api::call(&socket, json!({"op": "drain-idle"}), Duration::from_secs(120)) {
-                                Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => "drain idle: done".to_string(),
-                                Ok(v) => format!("drain idle: {}", v.get("error").and_then(|e| e.as_str()).unwrap_or("failed")),
-                                Err(_) => "drain idle needs the daemon: systemctl --user start los.service".to_string(),
-                            };
-                            let _ = tx.send(Msg::Done(done));
-                        });
-                    }
+                KeyCode::Char('d') if app.busy.is_none() => {
+                    app.status.clear();
+                    let tx = app.tx.clone();
+                    app.busy = Some("draining idle...".into());
+                    std::thread::spawn(move || {
+                        let socket = config::socket_path();
+                        let done = match api::call(&socket, json!({"op": "drain-idle"}), Duration::from_secs(120)) {
+                            Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => "drain idle: done".to_string(),
+                            Ok(v) => format!("drain idle: {}", v.get("error").and_then(|e| e.as_str()).unwrap_or("failed")),
+                            Err(_) => "drain idle needs the daemon: systemctl --user start los.service".to_string(),
+                        };
+                        let _ = tx.send(Msg::Done(done));
+                    });
                 }
-                KeyCode::Char('r') => {
-                    if app.busy.is_none() {
-                        app.status.clear();
-                        let tx = app.tx.clone();
-                        app.busy = Some("restarting the router...".into());
-                        std::thread::spawn(move || {
-                            let socket = config::socket_path();
-                            let done = match api::call(&socket, json!({"op": "restart"}), Duration::from_secs(90)) {
-                                Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => "router restarted".to_string(),
-                                Ok(v) => format!("restart: {}", v.get("error").and_then(|e| e.as_str()).unwrap_or("failed")),
-                                Err(e) => format!("restart: {e}"),
-                            };
-                            let _ = tx.send(Msg::Done(done));
-                        });
-                    }
+                KeyCode::Char('r') if app.busy.is_none() => {
+                    app.status.clear();
+                    let tx = app.tx.clone();
+                    app.busy = Some("restarting the router...".into());
+                    std::thread::spawn(move || {
+                        let socket = config::socket_path();
+                        let done = match api::call(&socket, json!({"op": "restart"}), Duration::from_secs(90)) {
+                            Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => "router restarted".to_string(),
+                            Ok(v) => format!("restart: {}", v.get("error").and_then(|e| e.as_str()).unwrap_or("failed")),
+                            Err(e) => format!("restart: {e}"),
+                        };
+                        let _ = tx.send(Msg::Done(done));
+                    });
                 }
                 _ => {}
             }
@@ -1197,9 +1210,9 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
         let rows = app.rows();
         match key.code {
             KeyCode::Esc => {
-                if app.show_help {
-                    app.show_help = false;
-                } else if !app.filter.is_empty() {
+                // The help popup closes in its own modal branch above; here
+                // esc only clears the filter, then the marks, then quits.
+                if !app.filter.is_empty() {
                     app.filter.clear();
                 } else if !app.marked.is_empty() {
                     app.marked.clear();
@@ -1230,14 +1243,25 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                     app.selected = r.id.clone();
                 }
             }
+            KeyCode::PageUp | KeyCode::PageDown => {
+                // One screenful, minus one row, so the row being left stays
+                // visible as context. Guard first: clamp(0, len - 1) panics
+                // on an empty (or fully filtered-out) list.
+                if !rows.is_empty() {
+                    let step = app.view_h.saturating_sub(1).max(1) as isize;
+                    let delta = if key.code == KeyCode::PageDown { step } else { -step };
+                    let target = (app.visible_index() as isize + delta).clamp(0, rows.len() as isize - 1);
+                    app.select_index(target as usize, &rows);
+                }
+            }
             KeyCode::Backspace => {
                 app.filter.pop();
             }
             KeyCode::Tab => {
-                if let Some(r) = rows.get(app.visible_index()) {
-                    if !app.marked.remove(&r.id) {
-                        app.marked.insert(r.id.clone());
-                    }
+                if let Some(r) = rows.get(app.visible_index())
+                    && !app.marked.remove(&r.id)
+                {
+                    app.marked.insert(r.id.clone());
                 }
             }
             KeyCode::Enter => {
@@ -1254,12 +1278,10 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                     app.marked.clear();
                 }
             }
-            KeyCode::Char(c) => {
-                // Filter-as-you-type: any plain character narrows the list, so
-                // q no longer quits (esc and ctrl-c do).
-                if !key.modifiers.contains(KeyModifiers::ALT) {
-                    app.filter.push(c);
-                }
+            // Filter-as-you-type: any plain character narrows the list, so
+            // q no longer quits (esc and ctrl-c do).
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::ALT) => {
+                app.filter.push(c);
             }
             _ => {}
         }

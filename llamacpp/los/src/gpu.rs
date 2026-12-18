@@ -136,6 +136,26 @@ pub fn router_generation() -> Option<u64> {
     None
 }
 
+/// Sections of a preset ini, in file order, [*] excluded (it is the base block
+/// every sectionless model inherits, not a model of its own).
+pub fn ini_sections(path: &Path) -> Vec<String> {
+    let Ok(content) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in content.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix('[')
+            && let Some(name) = rest.strip_suffix(']')
+            && name != "*"
+            && !out.iter().any(|s: &String| s == name)
+        {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
 #[cfg(not(target_os = "linux"))]
 pub fn router_generation() -> Option<u64> {
     None
@@ -152,24 +172,4 @@ mod tests {
         println!("{map:?}");
         assert!(!map.is_empty(), "no --alias process with drm-resident-gtt found");
     }
-}
-
-/// Sections of a preset ini, in file order, [*] excluded (it is the base block
-/// every sectionless model inherits, not a model of its own).
-pub fn ini_sections(path: &Path) -> Vec<String> {
-    let Ok(content) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for line in content.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix('[') {
-            if let Some(name) = rest.strip_suffix(']') {
-                if name != "*" && !out.iter().any(|s: &String| s == name) {
-                    out.push(name.to_string());
-                }
-            }
-        }
-    }
-    out
 }

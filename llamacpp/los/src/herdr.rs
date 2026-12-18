@@ -29,10 +29,10 @@ const GLYPH_PART: &str = "\u{25d0}";
 const GLYPH_FULL: &str = "\u{25cf}";
 
 fn bin() -> Option<String> {
-    if let Ok(p) = std::env::var("HERDR_BIN_PATH") {
-        if !p.is_empty() {
-            return Some(p);
-        }
+    if let Ok(p) = std::env::var("HERDR_BIN_PATH")
+        && !p.is_empty()
+    {
+        return Some(p);
     }
     // The daemon runs under systemd/launchd with a minimal PATH; herdr lives in
     // /usr/local/bin or wherever the user's shell finds it.
@@ -75,18 +75,18 @@ pub fn slot_totals(snap: &crate::daemon::Snapshot) -> (u64, u64) {
     let mut busy = 0u64;
     let mut total = 0u64;
     for m in &snap.models {
-        if m.state == "loaded" {
-            if let Some(s) = m.slots {
-                busy += s.busy as u64;
-                total += s.total as u64;
-            }
+        if m.state == "loaded"
+            && let Some(s) = m.slots
+        {
+            busy += s.busy as u64;
+            total += s.total as u64;
         }
     }
-    if let Some(t) = &snap.tts {
-        if t.loaded {
-            total += 1;
-            busy += t.busy.min(1);
-        }
+    if let Some(t) = &snap.tts
+        && t.loaded
+    {
+        total += 1;
+        busy += t.busy.min(1);
     }
     (busy, total)
 }
@@ -146,10 +146,10 @@ pub fn report(snap: &crate::daemon::Snapshot, interval: Duration) {
     if let Some(b) = snap.gpu.busy_pct {
         res.push(format!("gpu {b}%"));
     }
-    if let (Some(used), Some(total)) = (snap.gpu.gtt_used, snap.gpu.gtt_total) {
-        if total > 0 {
-            res.push(format!("mem {}%", 100 * used / total));
-        }
+    if let (Some(used), Some(total)) = (snap.gpu.gtt_used, snap.gpu.gtt_total)
+        && total > 0
+    {
+        res.push(format!("mem {}%", 100 * used / total));
     }
     if !res.is_empty() {
         tokens.push(("res".into(), res.join(" \u{b7} ")));
@@ -164,11 +164,11 @@ pub fn report(snap: &crate::daemon::Snapshot, interval: Duration) {
         let count = if tot > 0 { format!("{b}/{tot}") } else { "\u{2013}".into() };
         rows.push(format!("{} {} {}", glyph(b, tot), fmt::short(&m.id, 24), count));
     }
-    if let Some(t) = &snap.tts {
-        if t.loaded {
-            let g = if t.busy > 0 { GLYPH_FULL } else { GLYPH_IDLE };
-            rows.push(format!("{g} kokoro {}/1", t.busy.min(1)));
-        }
+    if let Some(t) = &snap.tts
+        && t.loaded
+    {
+        let g = if t.busy > 0 { GLYPH_FULL } else { GLYPH_IDLE };
+        rows.push(format!("{g} kokoro {}/1", t.busy.min(1)));
     }
     rows.truncate(MAX_ROWS);
     if rows.is_empty() {

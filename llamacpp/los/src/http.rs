@@ -156,10 +156,9 @@ pub fn request_stream(url: &str, accept: &str, timeout: Duration) -> std::io::Re
 /// Read a chunked transfer body: "<hex-len>\r\n<data>\r\n" ... "0\r\n\r\n".
 fn decode_chunked(mut data: &[u8]) -> std::io::Result<String> {
     let mut out = Vec::new();
-    loop {
-        let Some(pos) = data.windows(2).position(|w| w == b"\r\n") else {
-            break;
-        };
+    // Each round: the CRLF ends the size line, the size says how much data
+    // follows; a zero size (or a truncated tail) ends the body.
+    while let Some(pos) = data.windows(2).position(|w| w == b"\r\n") {
         let len_line = String::from_utf8_lossy(&data[..pos]).into_owned();
         // Chunk extensions (;...) are not used by llama-server; take the first token.
         let size = usize::from_str_radix(len_line.split(';').next().unwrap_or("").trim(), 16)
