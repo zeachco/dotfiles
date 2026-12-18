@@ -214,7 +214,9 @@ model loaded or unloaded, shows up within a second without the TUI asking.
   flight (from the TUI or any shell, via the daemon's op list) the badge shows
   the transient phase with its elapsed time: `loading 12s`, `unloading 3s`; the
   router's own `loading` state (the replay, a manual POST) shows `loading…`.
-  Size: GTT when resident, on-disk otherwise.
+  Size: GTT when resident, on-disk otherwise. The selected row is the only one
+  with a filled background (bold, grey block, `▶` in the marks column); marked
+  rows keep only their `»`, so the two cues never look alike.
 - **Preview:** everything the fzf preview carried: router, state, weights,
   resident GTT, the measured need against free GTT (fits / does NOT fit),
   params, context over slots, KV pool layout (unified + per-slot cap / split),

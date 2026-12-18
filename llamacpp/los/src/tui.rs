@@ -518,11 +518,20 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
         }
     };
     let pw = rows.iter().map(|r| prefix_of(r).0.chars().count()).max().unwrap_or(6).max(6);
+    let sel = app.visible_index();
     let items: Vec<ListItem> = rows
         .iter()
-        .map(|r| {
+        .enumerate()
+        .map(|(i, r)| {
             let marked = app.marked.contains(&r.id);
-            let mark = if marked { "» " } else { "  " };
+            let selected = i == sel;
+            // The marks column: ▶ on the selected row, » on marked rows. Fixed
+            // width, so every row's columns stay aligned whichever marks it has.
+            let marks = format!(
+                "{}{} ",
+                if selected { "▶" } else { " " },
+                if marked { "»" } else { " " }
+            );
             let (prefix, prefix_style) = prefix_of(r);
             let badge = match op_of(&r.id) {
                 Some(o) => match o.phase.as_str() {
@@ -558,7 +567,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
                     .unwrap_or_default(),
             };
             let line = Line::from(vec![
-                Span::styled(mark.to_string(), if marked { *YEL } else { *DIM }),
+                Span::styled(marks, if selected || marked { *YEL } else { *DIM }),
                 Span::styled(format!("{:<pw$}", prefix, pw = pw), prefix_style),
                 Span::raw("  "),
                 Span::styled(format!("{:<wid$}", r.id, wid = wid), *BOLD),
@@ -566,19 +575,24 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
                 Span::styled(format!("{:<12}", badge.0), badge.1),
                 Span::styled(size, *DIM),
             ]);
+            // The selected row is the only one with a filled background: bold,
+            // a grey block and the ▶ in the marks column. Marked rows keep only
+            // their », so the two cues never look alike.
             let mut style = Style::default();
-            if marked {
-                style = style.bg(ratatui::style::Color::DarkGray);
+            if selected {
+                style = style.bg(ratatui::style::Color::DarkGray).add_modifier(Modifier::BOLD);
             }
             ListItem::new(line).style(style)
         })
         .collect();
     let mut state = ListState::default();
     state.select(Some(app.visible_index()));
+    // The selection is drawn by the items themselves (background + ▶), so the
+    // List's own highlight stays empty and does not add a second cue.
     let list = List::new(items)
         .block(Block::default().borders(Borders::ALL).title(" models "))
-        .highlight_style(*BOLD)
-        .highlight_symbol(" ");
+        .highlight_style(Style::default())
+        .highlight_symbol("");
     frame.render_stateful_widget(list, area, &mut state);
 }
 
