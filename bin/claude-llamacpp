@@ -9,9 +9,9 @@
 #   claude-llamacpp --pick [claude args...] choose the model with fzf first
 #
 # Which model (without --pick):
-#   1. the auto router (:7080, llamacpp/shared/autorouter.mjs) answers -> its current
+#   1. the los daemon's request path (:7080, llamacpp/los) answers -> its current
 #      target, the same model `auto` gives pi. The context window is the per-slot
-#      window the auto router reports for it.
+#      window the request path reports for it.
 #   2. no auto router (the Mac, a remote box) -> the loaded model with the most
 #      parameters on the router, with the window the server reports (meta.n_ctx).
 # With --pick, an fzf list of every model the router knows (loaded or not) is shown

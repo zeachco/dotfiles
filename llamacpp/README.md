@@ -9,10 +9,10 @@ Local model serving. Only two machines in this repo run local models — an Appl
 
 | Path              | What it is                                                                                                                                                                      |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `shared/`         | Cross-OS helpers: `_fetch-lib.sh` (HuggingFace download helper), `verify-models.sh` (GGUF integrity vs HF SHA-256 sidecar), `clone.sh` (clones `~/dev/llama.cpp`, starts initial downloads), `_hw-gate.sh`, `_cap.sh` (the resource cap), `autorouter.mjs` (the `auto` model alias, loopback :7080 — see [The auto router](#the-auto-router)) |
-| `los/`            | The los daemon + TUI in Rust (the `los` binary): watches the router, keeps the resident snapshot + measured footprints, replays them when the router comes up empty, feeds herdr, serves the control API, and is the whole control surface (`los`, `los load`, `los drain`, …). Spec: [specs/los.md](../specs/los.md) |
+| `shared/`         | Cross-OS helpers: `_fetch-lib.sh` (HuggingFace download helper), `verify-models.sh` (GGUF integrity vs HF SHA-256 sidecar), `clone.sh` (clones `~/dev/llama.cpp`, starts initial downloads), `_hw-gate.sh`, `_cap.sh` (the resource cap) |
+| `los/`            | The los daemon + TUI in Rust (the `los` binary): watches the router, keeps the resident snapshot + measured footprints, replays them when the router comes up empty, feeds herdr, serves the control API and the request path on :7080 (the `auto` alias, the slot leases, the request log — see [The request path](#the-request-path-7080)), and is the whole control surface (`los`, `los load`, `los drain`, …). Spec: [specs/los.md](../specs/los.md) |
 | `osx/`            | `setup.sh` (brew install + launchd user agent + wired-memory cap daemon), `osx.ini` presets, `install*.sh` + plist templates, `fetch-models-osx.sh` (opt-in via `LOS_FETCH_MODELS=1`), `update.sh` (build sync) |
-| `archlinux/`      | `setup.sh` (installs the router unit), `llama-router.service` template, `llama-autorouter.service` template (the `auto` alias), `models.ini` presets, `startup-profile.ini` (the thinking / classifier / summary baseline loaded on every router start), `fetch-models.sh`, `install.sh` (also retires the pre-2026-11-06 tier units and migrates `~/models/{light,heavy,cheap}` into `~/models/llama`), `update.sh` (checkout + Vulkan build sync, gated to the Strix Halo box) |
+| `archlinux/`      | `setup.sh` (installs the router unit), `llama-router.service` template, `models.ini` presets, `startup-profile.ini` (the thinking / classifier / summary baseline loaded on every router start), `fetch-models.sh`, `install.sh` (also retires the pre-2026-11-06 tier units and migrates `~/models/{light,heavy,cheap}` into `~/models/llama`), `update.sh` (checkout + Vulkan build sync, gated to the Strix Halo box) |
 
 Everything is invoked with literal `bash` (not `$SHELL`) because the setup scripts are run
 through the user's shell, which would ignore the shebangs.
@@ -22,7 +22,7 @@ through the user's shell, which would ignore the shebangs.
 | Port   | Unit                   | Bind            | Models           | Notes |
 | ------ | ---------------------- | --------------- | ---------------- | ----- |
 | `:7070` | `llama-router.service` | `0.0.0.0` (LAN) | `~/models/llama` | `--no-models-autoload`, `--models-max 8`, `--models-memory-margin 20480`: nothing loads until `los` / `los load` / pi's model picker asks; a load that would leave less than 20 GiB of GPU memory free (room for a game) evicts the idle least-recently-used model, or queues while every resident model is busy. The resource cap (`llamacpp_cap` in `profile.toml`, see `shared/_cap.sh`) replaces the 20 GiB with (100 - cap)% of the GPU memory and scales the thread count |
-| `:7080` | `llama-autorouter.service` | `127.0.0.1` (loopback) | `auto` + every `:7070` id | `autorouter.mjs` (node, no deps): the `auto` alias that resolves per request to a model the box can serve now — see [The auto router](#the-auto-router) |
+| `:7080` | `los.service` (the los daemon) | `127.0.0.1` (loopback) | `auto` + every `:7070` id | the los daemon's request path: the `auto` alias that resolves per request to a model the box can serve now, plus the slot leases and the request log — see [The request path](#the-request-path-7080) |
 
 One router since 2026-11-06. Before that there were three (light `:7070` with autoload,
 cheap `:7071` for the shell helpers, heavy `:7072` one-at-a-time) whose whole reason was
@@ -35,21 +35,18 @@ Everything under `~/models/llama` is advertised, so that directory holds ONLY se
 models: drafts live in `~/models/drafts`, the Laya encoder in `~/models/laya`, parked
 weights in `~/models/retired`.
 
-The Mac runs a single router too (launchd agent, `osx.plist`), with autoload. It also runs
-the auto router on loopback `:7080` (launchd agent `com.zeachco.llama-autorouter`,
-installed by `osx/install-autorouter.sh`).
+The Mac runs a single router too (launchd agent, `osx.plist`), with autoload. Its los daemon
+also serves the request path on loopback `:7080`.
 
-## The auto router
+## The request path
 
-On the Mac the same script runs as the launchd agent `com.zeachco.llama-autorouter`
-(`osx/install-autorouter.sh`). Its plist sets the ids of the Mac: `AUTOROUTER_MAIN` and
-`AUTOROUTER_DEFAULT` are `Qwen4-35B-A3B-Q4_K_M`, `AUTOROUTER_FAST` is `Qwen3.8-27B`. The Mac
-has no GTT statistics, so with both mains resident the main model wins. The values below are
-those of the Arch box.
-
-`autorouter.mjs` (node, no dependencies; unit `llama-autorouter.service`, installed by
-`install.sh` when node is on PATH) sits in front of the router on loopback :7080. It adds one
-virtual model, `auto`, resolved **per request**:
+The los daemon (`llamacpp/los`, unit `los.service` on Linux, `com.zeachco.los` on the Mac)
+sits in front of the router on loopback :7080. On the Mac its plist sets the ids of the Mac:
+`AUTOROUTER_MAIN` and `AUTOROUTER_DEFAULT` are `Qwen4-35B-A3B-Q4_K_M`, `AUTOROUTER_FAST`
+is `Qwen3.8-27B`. The Mac has no GTT statistics, so with both mains resident the main model
+wins. The values below are those of the Arch box. The daemon adds one virtual model, `auto`,
+resolved **per request** (the node `autorouter.mjs` that used to own this port is retired;
+the contract is pinned by `tests/autorouter/`, which spawns the los binary):
 
 1. a candidate is a chat model the router reports `loaded` or `sleeping` (gemma-4 excluded);
 2. both mains resident → **free GTT picks**: ≥ `AUTOROUTER_SWITCH_GIB` (48 GiB) free →
@@ -76,8 +73,8 @@ router holds nothing, so pi's self-heal (load-before-run) works through it.
 router reports `loaded` or `sleeping` (preference order). A tier never loads anything. If no
 member is resident, the request fails with 503 `tier_empty`, and the message lists the members
 that exist but are not loaded, with the `los load` command for each. Set the members with
-`AUTOROUTER_TIER_<NAME>="a,b,c"` in `llama-autorouter.service` (an empty value removes a tier;
-a new name adds `auto-<name>`). Defaults are in the `TIERS` constant of `autorouter/config.mjs`. The
+`AUTOROUTER_TIER_<NAME>="a,b,c"` in `los.service` / the launchd plist (an empty value removes a
+tier; a new name adds `auto-<name>`). Defaults are in `config.rs` (`tiers()`). The
 tier cards are in `GET /v1/models`, and `GET /v1/routing` shows each tier's resident and missing
 members. `auto` itself is unchanged.
 
@@ -114,7 +111,7 @@ drops them all, since the slots they reserved no longer exist. `GET /v1/slots` i
 `configs/pi/.pi/agent/extensions/llamacpp-slot-gate.ts` holds one lease per session turn and per
 local child, waits silently when none is free, and after 5 min returns a message naming the three
 ways out instead of starting a doomed child.
-The gate fails closed. Where no arbiter answers (the mac has none), and for the llamacpp providers
+The gate fails closed. Where no arbiter answers, and for the llamacpp providers
 the arbiter does not cover, it reads the router itself (`/v1/models`, `/slots?model=…&autoload=false`)
 and blocks the `subagent` call unless a free slot is proven; its header has the rule.
 
@@ -184,7 +181,7 @@ verify         llamacpp/shared/verify-models.sh      SHA-256 vs the HF sidecar r
 check          los check                             the preset ini's sections vs the router's live ids: a dead section (ini declares a model the router does not serve) fails, a served model with no section is informational
 serve          router serves --models-dir            loads on request only (Arch); LLAMA_CACHE pinned so the cache cannot add models. (`los serve` runs it in the foreground for dev.)
 sync clients   bin/llamacpp-sync  rebuilds pi/opencode model defs from /v1/models (incl. the `auto` alias from :7080)
-alias          llama-autorouter.service (:7080)  resolves `auto` per request to a resident model ([The auto router](#the-auto-router))
+alias          los daemon (:7080)                resolves `auto` per request to a resident model ([The request path](#the-request-path-7080))
 pi discovery   configs/pi/.pi/agent/extensions/llamacpp-discover.ts  pi re-reads the router's /v1/models itself at startup (models.json = offline fallback) and loads a picked model when it fits
 restart        los restart                           restarts the router daemon, reachable or not
 audit          bin/llamacpp-audit                    ~/models vs INI presets vs client configs must agree

@@ -1,8 +1,10 @@
-// Test harness for llamacpp/shared/autorouter.mjs.
+// Test harness for the los daemon's request path (the old node autorouter's
+// contract, now served by llamacpp/los -- see specs/los.md "The request path").
 //
-// The router under test is the REAL script, spawned as a child process on an
-// ephemeral port. Behind it sits a fake llama.cpp router ("fake upstream") that
-// serves the handful of endpoints the autorouter consumes:
+// The router under test is the REAL los binary, spawned as a child process on
+// an ephemeral port (its daemon half: the request path on AUTOROUTER_PORT).
+// Behind it sits a fake llama.cpp router ("fake upstream") that serves the
+// handful of endpoints the request path consumes:
 //
 //   GET  /v1/models           the model cards (mutable per test via setModels)
 //   GET  /health              always ok, so the router reports upstream_healthy
@@ -11,16 +13,22 @@
 //   POST /v1/chat/completions echoes the requested model back; state.sse makes
 //                             it answer with an SSE stream instead
 //
-// Nothing here touches the real :7070 router or the GPU. Run:
+// The daemon's own state (socket, snapshot, measured cache, overrides) goes to
+// a private temp dir, so nothing here touches the real box: no real :7070, no
+// GPU, no herdr, no overrides file. Run:
+//   cargo build   (in llamacpp/los, debug profile)
 //   node --test tests/autorouter/
 
 import http from "node:http";
 import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-export const ROUTER_SRC = join(HERE, "..", "..", "llamacpp", "shared", "autorouter.mjs");
+export const LOS_BIN =
+  process.env.LOS_BIN || join(HERE, "..", "..", "llamacpp", "los", "target", "debug", "los");
 
 // Model ids the tests give the fake upstream. MAIN is the only resident one in
 // the default state, so the routing target never depends on free GTT memory.
@@ -127,18 +135,32 @@ async function freePort() {
 }
 
 /**
- * Spawn the real autorouter against the fake upstream and wait until its
- * /health answers. Returns the url plus stop(); stderr is kept for error
- * reports (the router logs one line per request there).
+ * Spawn the real los daemon (request path) against the fake upstream and wait
+ * until its /health answers. Returns the url plus stop(); the daemon's output
+ * is kept for error reports (it logs one line per request there).
  */
-export async function startRouter({ upstreamPort, env = {}, src = ROUTER_SRC }) {
+export async function startRouter({ upstreamPort, env = {} }) {
+	if (!fs.existsSync(LOS_BIN)) {
+		throw new Error(`los binary not found at ${LOS_BIN} -- build it first: cargo build (in llamacpp/los)`);
+	}
 	const port = await freePort();
-	const child = spawn(process.execPath, [src], {
+	// A private dir for everything the daemon writes: its control socket, the
+	// resident snapshot, the measured cache and the overrides file (a missing
+	// file means no overrides). DOT_DIR points at an empty dir too, so the
+	// startup profile does not exist and the replay stays a no-op.
+	const tmp = fs.mkdtempSync(join(os.tmpdir(), "los-test-"));
+	const child = spawn(LOS_BIN, ["daemon"], {
 		env: {
-			...process.env,
+			...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("HERDR_") && !k.startsWith("LOS_"))),
+			LOS_URL: `http://127.0.0.1:${upstreamPort}`,
+			LOS_SOCKET: join(tmp, "los.sock"),
+			LOS_STATE_FILE: join(tmp, "resident"),
+			LOS_CACHE_FILE: join(tmp, "resident.tsv"),
+			LOS_RESTORE: "0",
+			DOT_DIR: tmp,
+			AUTOROUTER_OVERRIDES: join(tmp, "overrides.json"),
 			AUTOROUTER_HOST: "127.0.0.1",
 			AUTOROUTER_PORT: String(port),
-			AUTOROUTER_UPSTREAM: `http://127.0.0.1:${upstreamPort}`,
 			AUTOROUTER_DEFAULT: DEFAULT_MODEL,
 			AUTOROUTER_MAIN: MAIN,
 			AUTOROUTER_FAST: FAST,
@@ -146,17 +168,18 @@ export async function startRouter({ upstreamPort, env = {}, src = ROUTER_SRC }) 
 		},
 		stdio: ["ignore", "pipe", "pipe"],
 	});
-	const stderr = [];
-	child.stderr.on("data", (c) => {
-		stderr.push(...c.toString("utf8").split("\n").filter(Boolean));
-		if (stderr.length > 400) stderr.splice(0, 200);
-	});
-	child.stdout.resume();
+	const output = [];
+	const keep = (c) => {
+		output.push(...c.toString("utf8").split("\n").filter(Boolean));
+		if (output.length > 400) output.splice(0, 200);
+	};
+	child.stderr.on("data", keep);
+	child.stdout.on("data", keep);
 	const url = `http://127.0.0.1:${port}`;
 	const deadline = Date.now() + 8000;
 	for (;;) {
 		if (child.exitCode !== null) {
-			throw new Error(`autorouter exited early (code ${child.exitCode}):\n${stderr.join("\n")}`);
+			throw new Error(`los daemon exited early (code ${child.exitCode}):\n${output.join("\n")}`);
 		}
 		try {
 			const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(1000) });
@@ -164,7 +187,7 @@ export async function startRouter({ upstreamPort, env = {}, src = ROUTER_SRC }) 
 		} catch { /* not listening yet */ }
 		if (Date.now() > deadline) {
 			child.kill("SIGKILL");
-			throw new Error(`autorouter did not become healthy:\n${stderr.join("\n")}`);
+			throw new Error(`los daemon did not become healthy:\n${output.join("\n")}`);
 		}
 		await sleep(100);
 	}
@@ -172,13 +195,14 @@ export async function startRouter({ upstreamPort, env = {}, src = ROUTER_SRC }) 
 		url,
 		port,
 		child,
-		stderr: () => stderr.join("\n"),
+		output: () => output.join("\n"),
 		async stop() {
 			if (child.exitCode !== null) return;
 			child.kill("SIGTERM");
 			const exited = new Promise((r) => child.once("exit", r));
 			await Promise.race([exited, sleep(2000).then(() => child.kill("SIGKILL"))]);
 			await exited;
+			fs.rmSync(tmp, { recursive: true, force: true });
 		},
 	};
 }

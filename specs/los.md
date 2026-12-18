@@ -13,13 +13,15 @@ when the router restarts, and shows the whole picture.
 ```
 llamacpp/los/
   Cargo.toml
+  build.rs       the version stamp: crate version + git describe + build time
   src/
-    main.rs      CLI dispatch
+    main.rs      CLI dispatch + the version constants
     config.rs    every knob and path, one decision each
     http.rs      minimal HTTP/1.1 client (loopback, no TLS), plus the streaming
                  GET the SSE subscription holds open
     router.rs    the router's surface: /v1/models, /models/load, /models/unload,
-                 /slots?autoload=false, wait-loaded polling, weights-on-disk
+                 /slots?autoload=false, wait-loaded polling, weights-on-disk,
+                 the per-slot context rule the routing policy shares
     metrics.rs   the router's /metrics?model=<id>: the cumulative token
                  counters behind the TUI's tok/s readout
     mem.rs       system RAM swap (/proc/meminfo, `sysctl vm.swapusage`) --
@@ -32,10 +34,13 @@ llamacpp/los/
     api.rs       the control API: unix socket, one JSON request/reply per line
     herdr.rs     herdr CLI: tab label, sidebar tokens, agent registration
     daemon.rs    the event loop and every background job; the dispatch table
+    proxy.rs     the request path (:7080): `auto` + the tiers, the slot leases,
+                 the request log -- the old node autorouter, in the daemon
     cli.rs       the client verbs (los load, los drain, ...)
     fmt.rs       the model-id shortening the CLI and the herdr reporter share
     serve.rs     los serve: the router in the foreground (dev tool)
     tui.rs       the ratatui TUI
+  los.sh               the entry-point wrapper, installed as ~/.local/bin/los
   los.service            systemd --user unit template (Linux)
   com.zeachco.los.plist  launchd agent template (macOS)
   setup.sh               build + install, called by the per-OS llamacpp setup
@@ -49,8 +54,8 @@ the whole tick is a handful of small requests.
 
 | Command | What it does |
 | --- | --- |
-| `los` | The TUI. Inside herdr, focuses or creates the `los` tab instead of drawing in place (unless `LOS_TAB=1`). |
-| `los daemon` | The background process. Installed as `los.service` (systemd --user) / `com.zeachco.los` (launchd). |
+| `los` | The TUI. Inside herdr, focuses or creates the `los` tab instead of drawing in place (unless `LOS_TAB=1`). The installed `los` is a wrapper: it runs the binary built from source, rebuilding first when the sources changed (see [Install and update](#install-and-update)). |
+| `los daemon` | The background process. Installed as `los.service` (systemd --user) / `com.zeachco.los` (launchd). Watches the router AND serves the request path on :7080 (see [The request path](#the-request-path-7080)). |
 | `los status` | The resources view. `--line`: the plain one-liner for herdr's tab bar. `--once`: render once. `--wait`: block on a keypress (herdr popup). |
 | `los models` | Model ids, one per line. `--resident` (loaded/loading/sleeping), `--loaded` (safe to probe /slots with), `--status` (`id<TAB>state`). The replacement for `_los_model_ids`. |
 | `los load <model>` | Load and wait until the model reports loaded. No args: list what the router has. |
@@ -282,21 +287,65 @@ final; the detectors come one at a time.
 3. **Mid-session evictions** — a model evicted while a session held it
    (make_room). Source: the `model_memory` / `status_change` SSE events.
 
-## Out of scope: a usage-logging reverse proxy
+## The request path (:7080)
 
-A proxy in front of the router (the autorouter's shape) was considered for
-per-request usage logging and rejected:
+The daemon doubles as the HTTP front for every request -- the old node
+autorouter's job, moved into the daemon so one process owns routing, leases and
+the request log (the 2026-12-18 reversal of the "usage-logging reverse proxy"
+rejection below; the contract the node version shipped is pinned, endpoint for
+endpoint, by tests/autorouter/, which spawns this binary against a fake
+upstream).
 
-- it adds a hop and a failure point to EVERY request (pi, opencode, the shell
-  helpers and the autorouter itself all point at :7070);
-- it duplicates what `/slots` and `/metrics` already report;
-- per-request client attribution is already covered by the autorouter's
-  slot-lease system.
+`proxy.rs` binds :7080 (`AUTOROUTER_HOST` / `AUTOROUTER_PORT`, 0 turns it off)
+in the daemon's own thread; a port it cannot bind costs the request path only,
+the daemon keeps watching the router. One thread per connection, no framework:
+responses stream chunk by chunk, never buffered whole.
 
-If per-request usage logs ever matter, the cheap path is the daemon sampling
-`/metrics` into a state file (a per-hour generated/prompt/requests histogram),
-not a proxy. The autorouter stays what it is: the `auto` alias + lease arbiter
-on :7080, loopback only.
+- **`auto` resolution** -- the candidates are the router's chat cards (an
+  architecture with output modalities, none "decisions") that are not Gemma,
+  not auto-load-off (`excluded` in the overrides file), and resident (loaded or
+  sleeping). The main model (the overrides' `default`, else `AUTOROUTER_MAIN`)
+  and the fast sibling (`AUTOROUTER_FAST`) decide while both are resident, on
+  free GTT against `AUTOROUTER_SWITCH_GIB`; else the largest-context resident;
+  else the effective default is loaded and waited for (120 s). The overrides
+  file is re-read on every decision, so a los-TUI edit lands on the next
+  request.
+- **The auto-\* tiers** -- `auto-small` / `auto-fast` / `auto-smart` (or
+  `AUTOROUTER_TIER_<NAME>`): the first member that is resident, minus the
+  `unlisted` overrides. A tier never loads: with no member resident the request
+  fails 503 `tier_empty`, naming the members to load by hand.
+- **Chat completions** -- `auto` and the tiers resolve to a concrete model,
+  the body's `model` field is rewritten, the response is streamed back with the
+  `model` field rewritten to the alias (SSE line by line, JSON whole), and
+  `x-autorouter-target` carries the model that answered. Concrete ids pass
+  through untouched; unknown ids are refused 404.
+- **Every request is logged** -- one line per request in the daemon's journal:
+  `req: POST /v1/chat/completions auto->Qwen4-35B-A3B-Q4_K_M 200 512tok/24pr 2.7s`.
+  Token counts come from the response's usage object when it carries one.
+- **The slot arbiter** -- the leases, unchanged in shape: `GET /v1/slots`,
+  `POST /v1/slots/{claim,renew,release,wait}`. free = total_slots - leases -
+  headroom (`AUTOROUTER_SLOT_HEADROOM`, default 1); leases expire when their
+  client dies (`AUTOROUTER_SLOT_TTL_MS`, default 90 s, floor 15 s); a lease
+  belongs to the model it was taken against and never to the next one; the wait
+  queue holds the connection open and hands out the slot that frees up.
+  pi's slot-gate, opencode and the nightly jobs keep their contract.
+- **The rest** -- `GET /v1/models` serves the `auto` card mirroring the target
+  (llamacpp-sync and llamacpp-discover consume it unchanged) plus the tier
+  cards; `GET /v1/routing` the live decision; `GET /health`; `POST /models/load`
+  (a tier never loads; `auto` loads the default when nothing is resident);
+  everything else passes through raw.
+
+Loopback only, like the node version: the router stays the LAN-facing endpoint.
+
+### What the old rejection said (and why it is reversed)
+
+A proxy in front of the router was considered for per-request usage logging and
+rejected in 2026-09: it added a hop and a failure point to EVERY request, it
+duplicated what `/slots` and `/metrics` report, and per-request attribution was
+covered by the slot-lease system. What changed: the `auto` alias and the lease
+arbiter already forced a hop on every aliased request -- the daemon moving the
+same job inside itself adds no new hop, and the request log (who asked what,
+when, how long, how many tokens) is what the rejection gave up.
 
 ## herdr integration
 

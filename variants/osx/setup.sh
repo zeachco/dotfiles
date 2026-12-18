@@ -90,9 +90,10 @@ fi
 # A launchd agent runs bin/theme-auto when macOS changes mode.
 "$DOT_DIR/bin/theme-auto" install || echo "theme-auto: install failed, continuing"
 
-# pi opens on the `auto` alias (com.zeachco.llama-autorouter, :7080), the same as the
+# pi opens on the `auto` alias (:7080), the same as the
 # Arch box: one endpoint that resolves to a model this Mac can serve now, so the session
-# does not name a fixed model. llamacpp/osx/install-autorouter.sh installs the agent.
+# does not name a fixed model. The los daemon serves the alias (llamacpp/los/setup.sh
+# installs its agent and retires the old node auto router agent).
 # If bin/pi-llm-source is set to `remote`, it replaces this pick after the variant runs.
 # Both keys are git-stripped (filter.pi-settings); see pi_set_default_model in utils.sh.
 pi_set_default_model llamacpp-auto auto

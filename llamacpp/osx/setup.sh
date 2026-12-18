@@ -74,13 +74,9 @@ fi
 bash "$SCRIPT_DIR/install.sh" ||
   echo -e "${FAIL}llama router install failed${NORM}"
 
-# The `auto` model alias on :7080 (llamacpp/shared/autorouter.mjs). pi and opencode
-# use it, so no client names a fixed model.
-bash "$SCRIPT_DIR/install-autorouter.sh" ||
-  echo -e "${FAIL}llama auto router install failed${NORM}"
-
-# The los daemon (specs/los.md): build + install the binary and its launchd agent.
-# Incremental: a dotfiles_update with no los source change relinks nothing.
+# The los daemon (specs/los.md): build + install the binary and its launchd agent,
+# and retire the old node auto router agent when it finds it installed. The daemon
+# serves the `auto` alias and the request path on :7080 now.
 bash "$SCRIPT_DIR/../los/setup.sh" ||
   echo -e "${FAIL}los daemon install failed${NORM}"
 

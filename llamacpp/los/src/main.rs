@@ -26,6 +26,7 @@ mod herdr;
 mod http;
 mod mem;
 mod metrics;
+mod proxy;
 mod restore;
 mod router;
 mod serve;
@@ -33,13 +34,29 @@ mod state;
 mod tts;
 mod tui;
 
+/// The version stamp, baked at compile time (build.rs): the crate version and
+/// the git describe of the tree it was built from. The daemon reports it in
+/// every `status` reply; the TUI compares, and offers ^u when the daemon runs
+/// an older build.
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " ", env!("LOS_GIT"));
+
+/// The build time (unix secs), for the older/newer comparison.
+pub fn build_secs() -> u64 {
+    env!("LOS_BUILD_SECS").parse().unwrap_or(0)
+}
+
 const USAGE: &str = "\
 los -- the llama.cpp router's daemon and TUI
 
 usage: los [command]
 
   (no command)     the TUI: every model, its state and its memory, live
-  daemon           run the background daemon (systemd/launchd unit)
+  daemon           the background daemon: watches the router, keeps the
+                   resident snapshot + measured footprints, replays them when
+                   the router comes up empty, feeds herdr, serves the control
+                   API on $XDG_RUNTIME_DIR/los.sock, and (on :7080) the request
+                   path: the `auto` alias, the auto-* tiers, the slot leases
+                   and the request log
   status           resources view (--line: plain one-liner, --wait: block on key)
   models           model ids (--resident | --loaded | --status)
   load <model>     load a model and wait until it reports loaded

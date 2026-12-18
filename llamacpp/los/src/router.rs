@@ -31,6 +31,16 @@ pub struct Model {
     pub gtt: u64,
     /// Weights on disk (shards summed) when meta.size is absent.
     pub bytes: u64,
+    /// The card's architecture object, verbatim (input/output modalities and
+    /// whatever else the router reports); None when the card carries none. The
+    /// routing policy's chat-card rule and the auto card's mirrored shape hang
+    /// off it.
+    #[serde(default)]
+    pub architecture: Option<serde_json::Value>,
+    /// card.context_length: the model's context pool, not the per-slot figure
+    /// (that is `per_slot_context` over the child's args).
+    #[serde(default)]
+    pub context_length: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
@@ -93,6 +103,8 @@ pub fn models(url: &str, timeout: Duration) -> Option<Vec<Model>> {
             slots: None,
             gtt: 0,
             bytes: 0,
+            architecture: entry.get("architecture").cloned(),
+            context_length: entry.get("context_length").and_then(|v| v.as_i64()),
         });
     }
     Some(out)
@@ -224,6 +236,53 @@ pub fn weights_bytes(args: &[String]) -> u64 {
 pub fn arg<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     let pos = args.iter().position(|a| a == flag)?;
     args.get(pos + 1).map(|s| s.as_str())
+}
+
+/// The value of one flag in a router args array, `--flag value` OR
+/// `--flag=value`: the rule the autorouter's consumers (llamacpp-sync, pi's
+/// llamacpp-discover) all agree on.
+pub fn arg_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let prefix = format!("{flag}=");
+    let pos = args.iter().position(|a| a == flag || a.starts_with(&prefix))?;
+    let a = &args[pos];
+    // `--flag=value`: the part after the first "="; `--flag value`: the next arg.
+    match a.strip_prefix(&prefix) {
+        Some(v) => Some(v),
+        None => args.get(pos + 1).map(|s| s.as_str()),
+    }
+}
+
+/// The context one conversation actually gets, not the pool size: --ctx-size,
+/// capped by --kv-unified-per-slot, then (without --kv-unified) split across
+/// the --parallel children. The same rule bin/llamacpp-sync, pi's
+/// llamacpp-discover and the old node autorouter agreed on, so all three
+/// consumers read a card the same way.
+pub fn per_slot_context(args: &[String]) -> Option<i64> {
+    let find = |flag: &str| arg_value(args, flag);
+    let as_int = |v: Option<&str>| v.and_then(|s| s.parse::<i64>().ok()).filter(|n| *n > 0);
+    let mut ctx = as_int(find("--ctx-size"))?;
+    if let Some(cap) = as_int(find("--kv-unified-per-slot")) {
+        ctx = ctx.min(cap);
+    }
+    if args.iter().any(|a| a == "--kv-unified" || a == "-kvu") {
+        return Some(ctx);
+    }
+    match as_int(find("--parallel")).or_else(|| as_int(find("-np"))) {
+        Some(n) => Some((ctx / n).max(1)),
+        None => Some(ctx),
+    }
+}
+
+/// The routing policy's chat-card rule: the card carries an architecture with
+/// output modalities, and none of them is "decisions" (a decisions model is
+/// not a chat target). A card without the field -- or without the modalities
+/// list inside it -- is NOT a chat card.
+pub fn is_chat_card(m: &Model) -> bool {
+    let Some(arch) = &m.architecture else { return false };
+    match arch.get("output_modalities").and_then(|v| v.as_array()) {
+        Some(modalities) => !modalities.iter().any(|x| x.as_str() == Some("decisions")),
+        None => false,
+    }
 }
 
 #[cfg(test)]

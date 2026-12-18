@@ -4,16 +4,24 @@
 #
 #   cargo build --release   incremental: a dotfiles_update with no source change
 #                           relinks nothing and the install below is a no-op
-#   ~/.local/bin/los        the binary (only when it differs)
+#   ~/.local/bin/los        the entry point: a wrapper that runs the binary built
+#                           FROM SOURCE, rebuilding it first when the sources
+#                           changed (only when it differs)
+#   ~/.local/bin/los.bin    the compiled binary: the fallback for a box without
+#                           a source tree (only when it differs)
 #   los.service / com.zeachco.los   the daemon unit, enabled and (re)started when
 #                           the binary changed -- a daemon restart drops no work,
 #                           unlike the router's
 #
-# It also retires what it replaced, when found installed on this box:
-# los-snapshot.service, los-snapshot.timer, llama-router-restore.service (the
-# resume pair moved into the daemon), and seeds the measured-footprint cache from
-# the old `los` menu's (~/.cache/los-menu/resident.tsv), once, so the replay and
-# the TUI's fit verdicts start with the history instead of from zero.
+# The daemon also serves the request path on :7080 (the `auto` alias, the
+# auto-* tiers, the slot leases, the request log), so it retires the node auto
+# router that used to own that port: llama-autorouter.service /
+# com.zeachco.llama-autorouter, when found installed on this box. It also
+# retires what it replaced earlier: los-snapshot.service, los-snapshot.timer,
+# llama-router-restore.service (the resume pair moved into the daemon), and
+# seeds the measured-footprint cache from the old `los` menu's
+# (~/.cache/los-menu/resident.tsv), once, so the replay and the TUI's fit
+# verdicts start with the history instead of from zero.
 #
 # Called by llamacpp/archlinux/setup.sh and llamacpp/osx/setup.sh -- both behind
 # the hardware gate, so only the two local-model boxes ever get here. Invoke with
@@ -35,16 +43,24 @@ cargo build --release --manifest-path "$SCRIPT_DIR/Cargo.toml" --quiet || {
 }
 
 BUILT="$SCRIPT_DIR/target/release/los"
-INSTALLED="$HOME/.local/bin/los"
+WRAPPER="$SCRIPT_DIR/los.sh"
+BIN_DEST="$HOME/.local/bin/los.bin"
+LOS_DEST="$HOME/.local/bin/los"
 mkdir -p "$HOME/.local/bin"
 
-# ---- the binary -------------------------------------------------------------------
-# Restart the daemon only when the binary actually changed.
+# ---- the binary and the entry point -------------------------------------------------
+# Restart the daemon only when the binary actually changed. The wrapper goes
+# last: until it lands, ~/.local/bin/los is still the old binary (or nothing).
 changed=0
-if [[ ! -x "$INSTALLED" ]] || ! cmp -s "$BUILT" "$INSTALLED"; then
-  install -m 755 "$BUILT" "$INSTALLED"
+if [[ ! -x "$BIN_DEST" ]] || ! cmp -s "$BUILT" "$BIN_DEST"; then
+  install -m 755 "$BUILT" "$BIN_DEST"
   changed=1
-  echo "los: installed $INSTALLED"
+  echo "los: installed $BIN_DEST"
+fi
+if [[ ! -f "$LOS_DEST" ]] || ! cmp -s "$WRAPPER" "$LOS_DEST"; then
+  install -m 755 "$WRAPPER" "$LOS_DEST"
+  changed=1
+  echo "los: installed $LOS_DEST (runs the source build, rebuilds when it changed)"
 fi
 
 # ---- the measured-footprint cache, seeded from the old menu's --------------------
@@ -84,6 +100,15 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   launchctl kickstart -k "gui/$(id -u)/$label" 2>/dev/null \
     || launchctl bootstrap "gui/$(id -u)" "$dest" 2>/dev/null \
     || echo "los: could not start $label -- log out and back in, or: launchctl bootstrap gui/$(id -u) $dest"
+
+  # ---- retire the node auto router: the los daemon serves :7080 now -------------
+  old_ar="com.zeachco.llama-autorouter"
+  if launchctl print "gui/$(id -u)/$old_ar" >/dev/null 2>&1 ||
+     [[ -f "$HOME/Library/LaunchAgents/$old_ar.plist" ]]; then
+    launchctl bootout "gui/$(id -u)/$old_ar" 2>/dev/null || true
+    rm -f "$HOME/Library/LaunchAgents/$old_ar.plist"
+    echo "los: retired $old_ar (the los daemon serves :7080 now)"
+  fi
 else
   unit="los.service"
   tpl="$SCRIPT_DIR/$unit"
@@ -108,6 +133,19 @@ else
       echo "los: retired $old (the daemon does the snapshot and the replay now)"
     fi
   done
+
+  # ---- retire the node auto router: the los daemon serves :7080 now --------------
+  # The request path (the `auto` alias, the auto-* tiers, the slot leases, the
+  # request log) moved into the daemon; the node autorouter's contract is pinned
+  # by tests/autorouter/ against this binary.
+  old_ar="llama-autorouter.service"
+  if systemctl --user is-active --quiet "$old_ar" 2>/dev/null ||
+     [[ -f "$HOME/.config/systemd/user/$old_ar" ]] ||
+     systemctl --user is-enabled --quiet "$old_ar" 2>/dev/null; then
+    systemctl --user disable --now "$old_ar" 2>/dev/null || true
+    rm -f "$HOME/.config/systemd/user/$old_ar"
+    echo "los: retired $old_ar (the los daemon serves :7080 now)"
+  fi
 fi
 
 if [[ "$changed" == 1 ]] && [[ "$(uname -s)" != "Darwin" ]]; then
@@ -116,4 +154,4 @@ if [[ "$changed" == 1 ]] && [[ "$(uname -s)" != "Darwin" ]]; then
   systemctl --user restart los.service 2>/dev/null || true
 fi
 
-echo "los: http://127.0.0.1:7070 controlled -- TUI: los | status: los status | logs: journalctl --user -u los.service -f"
+echo "los: :7070 controlled, :7080 request path -- TUI: los | status: los status | logs: journalctl --user -u los.service -f"

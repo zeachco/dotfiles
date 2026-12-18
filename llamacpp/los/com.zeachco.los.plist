@@ -27,6 +27,25 @@
   <dict>
     <key>PATH</key>
     <string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <!-- The request path (:7080, the old node autorouter's job -- see
+         specs/los.md "The request path"). The ids must equal the section names
+         in osx.ini. MAIN resident -> MAIN. Else FAST resident -> FAST. Else the
+         resident chat model with the largest context. Nothing resident -> load
+         DEFAULT. The Mac has no GTT statistics, so the free-memory switch
+         between MAIN and FAST never applies: with both resident, MAIN wins.
+         A tier never loads a model: it uses the first member that is resident. -->
+    <key>AUTOROUTER_DEFAULT</key>
+    <string>Qwen4-35B-A3B-Q4_K_M</string>
+    <key>AUTOROUTER_MAIN</key>
+    <string>Qwen4-35B-A3B-Q4_K_M</string>
+    <key>AUTOROUTER_FAST</key>
+    <string>Qwen3.8-27B</string>
+    <key>AUTOROUTER_TIER_SMALL</key>
+    <string>gemma-4-E2B-it</string>
+    <key>AUTOROUTER_TIER_FAST</key>
+    <string>GLM-4.7-Flash-UD-Q4_K_XL,Qwen3.8-27B</string>
+    <key>AUTOROUTER_TIER_SMART</key>
+    <string>Qwen4-35B-A3B-Q4_K_M,Qwen3.8-27B</string>
   </dict>
 
   <!-- Aqua, like the router: the daemon feeds the herdr session, which lives in

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use crate::{api, config, gpu, herdr, http, mem, metrics, restore, router, state, tts};
+use crate::{api, config, gpu, herdr, http, mem, metrics, proxy, restore, router, state, tts};
 
 // ---- the snapshot every view renders -----------------------------------------
 
@@ -46,6 +46,16 @@ pub struct Snapshot {
     /// without --metrics, or nothing has been generated since the last probe.
     #[serde(default)]
     pub tok_s: Option<f64>,
+    /// The generation speed history, one sample per daemon loop iteration
+    /// (about one per second while something is loaded), oldest first: the
+    /// TUI header's sparkline. Empty without --metrics or while nothing is
+    /// loaded.
+    #[serde(default)]
+    pub tok_s_history: Vec<f64>,
+    /// The models generating right now and their speed: the TUI header's
+    /// slowest/fastest readout. Empty when nothing generates.
+    #[serde(default)]
+    pub sessions: Vec<SessionSpeed>,
     /// The TUI's warnings panel, filled on every full gather. One detector is
     /// implemented: the rising swap (mem.rs). The rest are planned
     /// (specs/los.md, "Warnings"); the panel reserves its space regardless, so
@@ -53,6 +63,14 @@ pub struct Snapshot {
     /// no sample history and therefore no warnings.
     #[serde(default)]
     pub warnings: Vec<String>,
+}
+
+/// One generating model and its current speed, for the TUI's slowest/fastest
+/// readout.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct SessionSpeed {
+    pub id: String,
+    pub tok_s: f64,
 }
 
 /// One operation in flight, as the TUI shows it.
@@ -100,6 +118,8 @@ pub fn gather(url: &str) -> Snapshot {
         from_daemon: true,
         ops: Vec::new(),
         tok_s: None,
+        tok_s_history: Vec::new(),
+        sessions: Vec::new(),
         warnings: Vec::new(),
     };
     snap.free_gtt = gpu::free_gtt(&snap.gpu);
@@ -185,14 +205,11 @@ pub struct Daemon {
     /// Operations in flight (load/unload/restart), merged into every `status`
     /// reply so a TUI shows ops started from any shell.
     pub ops: Mutex<Vec<OpInfo>>,
-    /// The generation speed from the last metrics sample, merged into every
-    /// `status` reply (it is only refreshed on a full gather).
-    tok_s: Mutex<Option<f64>>,
-    /// The previous metrics sample: the loaded ids it covered, the unix time,
-    /// the summed predicted-token counter. The rate is only computed when the
-    /// id set is unchanged -- a model coming or going would make the summed
-    /// counter jump, and a jump is not a speed.
-    metrics_prev: Mutex<Option<(Vec<String>, f64, u64)>>,
+    /// The generation speeds: the current total, the per-model rates, the
+    /// history for the TUI's sparkline and the generating models. Refreshed
+    /// every loop iteration (about one second) by sample_speed, merged into
+    /// every `status` reply.
+    speed: Mutex<Speed>,
     /// Swap samples for the rising-swap warning: (unix secs, used, total),
     /// pruned to mem::WINDOW_SECS on every gather.
     swap_samples: Mutex<VecDeque<mem::Sample>>,
@@ -201,6 +218,28 @@ pub struct Daemon {
     /// down). The main loop drains it; a set flag means "gather now".
     pub sse_wake: Arc<AtomicBool>,
 }
+
+/// The speed sampler's state. One sample per loop iteration: the router's
+/// cumulative `tokens_predicted_total` counters, diffed per model against the
+/// previous sample. Per-model diffs (not one summed counter) so a model coming
+/// or going only resets THAT model's rate -- the old summed rule dropped the
+/// whole readout whenever the loaded set changed.
+#[derive(Default)]
+struct Speed {
+    /// id -> (unix secs, predicted tokens) at the previous sample.
+    prev: BTreeMap<String, (f64, u64)>,
+    /// The current per-model rate, tokens/s.
+    rates: BTreeMap<String, f64>,
+    /// The total rate history, oldest first (capped at HISTORY_CAP).
+    history: VecDeque<f64>,
+    total: Option<f64>,
+    /// The generating models (busy slots) and their rates, for the TUI.
+    sessions: Vec<SessionSpeed>,
+}
+
+/// How many speed samples the history keeps (about one minute at the one
+/// second cadence): the TUI's sparkline shows the tail of it.
+const HISTORY_CAP: usize = 60;
 
 impl Daemon {
     fn op_begin(&self, model: &str, phase: &str) {
@@ -307,10 +346,8 @@ fn tick(d: &Arc<Daemon>) {
     d.first_tick_done.store(true, Ordering::Relaxed);
     *d.prev.lock().unwrap() = Some((snap.router_up, router_gen, nothing_resident));
 
-    // The speed readout: the cumulative metrics counters, diffed against the
-    // previous sample. Runs on every full gather, so the TUI's tok/s refreshes
-    // whenever the observation does.
-    snap.tok_s = sample_speed(d, &snap);
+    // The speed sampler runs on its own cadence (every loop iteration, see
+    // sample_speed); the snapshot carries the last gather's ops.
     snap.ops = d.ops.lock().unwrap().clone();
 
     // The swap warning (specs/los.md, Warnings #3): keep one minute of swap
@@ -337,48 +374,82 @@ fn tick(d: &Arc<Daemon>) {
     herdr::report(&snap, config::heartbeat());
 }
 
-/// The generation speed across the loaded models, tokens/s: sum the router's
-/// cumulative `tokens_predicted_total` counters, diff against the previous
-/// sample. The rate is only reported when the loaded id set is unchanged -- a
-/// model coming or going moves the sum by its whole lifetime count, and that
-/// is not a speed. None when the router runs without --metrics (every probe
-/// fails) or nothing is loaded.
-fn sample_speed(d: &Arc<Daemon>, snap: &Snapshot) -> Option<f64> {
-    let mut ids: Vec<String> = snap.models.iter().filter(|m| m.state == "loaded").map(|m| m.id.clone()).collect();
-    ids.sort();
-    let prev = d.metrics_prev.lock().unwrap().clone();
-    if ids.is_empty() {
-        *d.metrics_prev.lock().unwrap() = None;
-        *d.tok_s.lock().unwrap() = None;
-        return None;
+/// The generation speed sampler, run on EVERY loop iteration (about one
+/// second): the router's cumulative `tokens_predicted_total` counters, diffed
+/// per loaded model against the previous sample. The per-model rate feeds the
+/// total (the TUI header's tok/s and sparkline) and the slowest/fastest
+/// readout (the models with busy slots). None when the router runs without
+/// --metrics (every probe fails): the last readout stays rather than flicker.
+fn sample_speed(d: &Arc<Daemon>) {
+    // The loaded set and the busy set from the latest snapshot, cloned under
+    // the lock and released before any probe runs.
+    let (loaded, busy): (Vec<String>, Vec<String>) = {
+        let latest = d.latest.lock().unwrap();
+        let models = latest.as_ref().map(|s| s.models.as_slice()).unwrap_or_default();
+        (
+            models.iter().filter(|m| m.state == "loaded").map(|m| m.id.clone()).collect(),
+            models
+                .iter()
+                .filter(|m| m.state == "loaded" && m.slots.map(|s| s.busy > 0).unwrap_or(false))
+                .map(|m| m.id.clone())
+                .collect(),
+        )
+    };
+    let mut speed = d.speed.lock().unwrap();
+    if loaded.is_empty() {
+        speed.prev.clear();
+        speed.rates.clear();
+        speed.total = None;
+        speed.sessions.clear();
+        return;
     }
-    let samples: Vec<Option<metrics::Totals>> = std::thread::scope(|s| {
-        let handles: Vec<_> = ids.iter().map(|id| s.spawn(|| metrics::fetch(&d.url, id, Duration::from_secs(2)))).collect();
-        handles.into_iter().map(|h| h.join().ok().flatten()).collect()
+    let samples: Vec<(String, Option<metrics::Totals>)> = std::thread::scope(|s| {
+        let handles: Vec<_> = loaded
+            .iter()
+            .map(|id| {
+                let url = d.url.clone();
+                let id = id.clone();
+                s.spawn(move || {
+                    let totals = metrics::fetch(&url, &id, Duration::from_secs(2));
+                    (id, totals)
+                })
+            })
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
     });
-    let mut predicted = 0u64;
+    let now = unix_now();
     let mut answered = false;
-    for t in samples.into_iter().flatten() {
-        predicted += t.predicted;
+    let mut prev = BTreeMap::new();
+    let mut rates: BTreeMap<String, f64> = BTreeMap::new();
+    for (id, totals) in samples {
+        let Some(t) = totals else { continue };
         answered = true;
+        prev.insert(id.clone(), (now, t.predicted));
+        if let Some((was_ts, was_predicted)) = speed.prev.get(&id) {
+            let dt = now - was_ts;
+            // A counter that went backwards is a child restart, not a speed.
+            if dt > 0.5 && t.predicted >= *was_predicted {
+                rates.insert(id, (t.predicted - was_predicted) as f64 / dt);
+            }
+        }
     }
     if !answered {
         // No model answered /metrics: the router runs without --metrics, or it
-        // is mid-restart. Keep the last rate rather than flickering it away.
-        return *d.tok_s.lock().unwrap();
+        // is mid-restart. Keep the last readout rather than flickering it away.
+        return;
     }
-    let now = unix_now();
-    let rate = match &prev {
-        Some((prev_ids, prev_ts, prev_predicted)) if prev_ids == &ids && now - prev_ts > 0.5 && predicted >= *prev_predicted => {
-            Some((predicted - prev_predicted) as f64 / (now - prev_ts))
-        }
-        _ => None,
-    };
-    *d.metrics_prev.lock().unwrap() = Some((ids, now, predicted));
-    if rate.is_some() {
-        *d.tok_s.lock().unwrap() = rate;
+    let total: f64 = rates.values().sum();
+    speed.prev = prev;
+    speed.rates = rates.clone();
+    speed.total = Some(total);
+    speed.history.push_back(total);
+    while speed.history.len() > HISTORY_CAP {
+        speed.history.pop_front();
     }
-    rate.or(*d.tok_s.lock().unwrap())
+    speed.sessions = busy
+        .iter()
+        .filter_map(|id| rates.get(id).map(|v| SessionSpeed { id: id.clone(), tok_s: *v }))
+        .collect();
 }
 
 /// The daemon's dispatch table, as a closure for api::serve.
@@ -394,10 +465,15 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
                     Some(mut s) => {
                         // Ops change on the API threads, between gathers: merge
                         // the live ones (and the live speed) into the reply so a
-                        // TUI never shows a stale "loading" or misses one.
+                        // TUI never shows a stale "loading" or misses one. The
+                        // speed samples every second, so it is merged live too.
                         s.ops = d.ops.lock().unwrap().clone();
-                        s.tok_s = *d.tok_s.lock().unwrap();
-                        json!({"ok": true, "snapshot": s})
+                        let speed = d.speed.lock().unwrap();
+                        s.tok_s = speed.total;
+                        s.tok_s_history = speed.history.iter().copied().collect();
+                        s.sessions = speed.sessions.clone();
+                        drop(speed);
+                        json!({"ok": true, "snapshot": s, "version": crate::VERSION, "build_secs": crate::build_secs()})
                     }
                     None => json!({"ok": false, "error": "the daemon has not observed the router yet"}),
                 }
@@ -417,8 +493,14 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
                 d.gate.release();
                 d.op_end(id);
                 match result {
-                    Ok(s) => json!({"ok": true, "state": s}),
-                    Err(e) => json!({"ok": false, "error": e}),
+                    Ok(s) => {
+                        log(&format!("op: load {id} -> {s}"));
+                        json!({"ok": true, "state": s})
+                    }
+                    Err(e) => {
+                        log(&format!("op: load {id} FAILED: {e}"));
+                        json!({"ok": false, "error": e})
+                    }
                 }
             }
             "unload" => {
@@ -427,17 +509,27 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
                 let result = router::unload(&url, id, Duration::from_secs(30));
                 d.op_end(id);
                 match result {
-                    Ok(()) => json!({"ok": true}),
-                    Err(e) => json!({"ok": false, "error": e}),
+                    Ok(()) => {
+                        log(&format!("op: unload {id} -> ok"));
+                        json!({"ok": true})
+                    }
+                    Err(e) => {
+                        log(&format!("op: unload {id} FAILED: {e}"));
+                        json!({"ok": false, "error": e})
+                    }
                 }
             }
             "drain" => {
                 let snap = gather(&url);
                 let mut errors = Vec::new();
                 let mut drained = 0usize;
+                let mut names: Vec<String> = Vec::new();
                 for m in resident_ids(&snap) {
                     match router::unload(&url, &m, Duration::from_secs(30)) {
-                        Ok(()) => drained += 1,
+                        Ok(()) => {
+                            drained += 1;
+                            names.push(m);
+                        }
                         Err(e) => errors.push(format!("{m}: {e}")),
                     }
                 }
@@ -446,10 +538,21 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
                     && t.busy == 0
                 {
                     match tts::control("unload") {
-                        Ok(()) => drained += 1,
+                        Ok(()) => {
+                            drained += 1;
+                            names.push("kokoro".into());
+                        }
                         Err(e) => errors.push(format!("kokoro: {e}")),
                     }
                 }
+                // The one line that answers "what drained the box" -- kokoro
+                // included: without it, an unload from a drain left no trace.
+                log(&format!(
+                    "op: drain{} -> {} ({})",
+                    if errors.is_empty() { "" } else { " with errors" },
+                    drained,
+                    names.join(", ")
+                ));
                 if errors.is_empty() {
                     json!({"ok": true, "drained": drained})
                 } else {
@@ -460,11 +563,13 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
                 let snap = gather(&url);
                 let mut errors = Vec::new();
                 let mut drained = 0usize;
+                let mut names: Vec<String> = Vec::new();
                 for m in snap.models.iter().filter(|m| m.state == "loaded") {
                     match m.slots {
                         Some(s) if s.busy == 0 => {
                             if router::unload(&url, &m.id, Duration::from_secs(30)).is_ok() {
                                 drained += 1;
+                                names.push(m.id.clone());
                             } else {
                                 errors.push(m.id.clone());
                             }
@@ -479,7 +584,14 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
                     && tts::control("unload").is_ok()
                 {
                     drained += 1;
+                    names.push("kokoro".into());
                 }
+                log(&format!(
+                    "op: drain-idle{} -> {} ({})",
+                    if errors.is_empty() { "" } else { " with errors" },
+                    drained,
+                    names.join(", ")
+                ));
                 if errors.is_empty() {
                     json!({"ok": true, "drained": drained})
                 } else {
@@ -491,8 +603,14 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
                 let result = restart_router();
                 d.op_end("");
                 match result {
-                    Ok(()) => json!({"ok": true}),
-                    Err(e) => json!({"ok": false, "error": e}),
+                    Ok(()) => {
+                        log(&format!("op: restart {} -> ok", config::router_unit()));
+                        json!({"ok": true})
+                    }
+                    Err(e) => {
+                        log(&format!("op: restart FAILED: {e}"));
+                        json!({"ok": false, "error": e})
+                    }
                 }
             }
             "snapshot" => {
@@ -578,6 +696,11 @@ fn restart_router() -> Result<(), String> {
 pub fn run() -> i32 {
     let url = config::router_url();
     let socket = config::socket_path();
+    log(&format!(
+        "los {} starting -- router {url}, socket {}",
+        crate::VERSION,
+        socket.display()
+    ));
     let d = Arc::new(Daemon {
         url: url.clone(),
         latest: Mutex::new(None),
@@ -588,11 +711,16 @@ pub fn run() -> i32 {
         prev: Mutex::new(None),
         first_tick_done: AtomicBool::new(false),
         ops: Mutex::new(Vec::new()),
-        tok_s: Mutex::new(None),
-        metrics_prev: Mutex::new(None),
+        speed: Mutex::new(Speed::default()),
         swap_samples: Mutex::new(VecDeque::new()),
         sse_wake: Arc::new(AtomicBool::new(false)),
     });
+
+    // The request path (:7080): the `auto` alias, the tiers, the slot leases
+    // and the request log. Its own thread; a port it cannot bind costs the
+    // request path only, the daemon keeps watching the router.
+    let proxy_url = url.clone();
+    std::thread::spawn(move || proxy::run(&proxy_url));
 
     let handler = Arc::new(dispatch(d.clone()));
     let socket_for_server = socket.clone();
@@ -611,6 +739,10 @@ pub fn run() -> i32 {
     let mut next_full = Instant::now() - heartbeat; // the first round is a full gather
     loop {
         std::thread::sleep(Duration::from_secs(1));
+        // The speed sampler runs every second, whatever the gather cadence:
+        // the TUI's tok/s and sparkline move with the generation, not with
+        // the heartbeat.
+        sample_speed(&d);
         let woken = d.sse_wake.swap(false, Ordering::Relaxed);
         if woken || Instant::now() >= next_full {
             next_full = Instant::now() + heartbeat;

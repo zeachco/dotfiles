@@ -653,7 +653,12 @@ pub fn tts_cmd(args: &[String]) -> i32 {
                 println!(
                     "kokoro  {:<9} rss {rss} MiB  idle {idle}s  loads {loads}  spoken {spoken:.0}s{}",
                     state,
-                    idle_unload.map(|s| format!("  (idle-unload {s}s)")).unwrap_or_default()
+                    match idle_unload {
+                        // 0 is the daemon's "off": it never unloads on its own.
+                        Some(0) => "  (idle-unload off)".to_string(),
+                        Some(s) => format!("  (idle-unload {s}s)"),
+                        None => String::new(),
+                    }
                 );
             }
             0

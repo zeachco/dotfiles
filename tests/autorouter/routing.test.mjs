@@ -1,4 +1,5 @@
-// Routing-contract tests for llamacpp/shared/autorouter.mjs.
+// Routing-contract tests for the los daemon's request path (llamacpp/los,
+// the old node autorouter's contract).
 //
 // The alias contract every harness client relies on: GET /v1/models serves one
 // `auto` card that MIRRORS the routed model's card shape (status, args,

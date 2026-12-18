@@ -157,6 +157,126 @@ pub fn load_parallel() -> usize {
         .unwrap_or(4)
 }
 
+// ---- the request path (:7080, the old node autorouter's port) --------------------
+//
+// The daemon doubles as the HTTP front for every request: `auto` and the
+// auto-* tiers resolve here, every request is logged to the daemon's journal,
+// and the slot leases live here. The env names are the autorouter's own, so a
+// unit that set them keeps working unchanged; the defaults match the ones the
+// node autorouter shipped with. See specs/los.md "The request path".
+
+/// The proxy's bind host: AUTOROUTER_HOST, else loopback.
+pub fn proxy_host() -> String {
+    std::env::var("AUTOROUTER_HOST").unwrap_or_else(|_| "127.0.0.1".into())
+}
+
+/// The proxy port: AUTOROUTER_PORT, else 7080. 0 turns the request path off
+/// (the daemon then only watches the router, the old shape).
+pub fn proxy_port() -> u16 {
+    std::env::var("AUTOROUTER_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(7080)
+}
+
+/// What `auto` loads when nothing is resident: AUTOROUTER_DEFAULT, else the
+/// box's main model. Same default the node autorouter shipped with.
+pub fn auto_default() -> String {
+    std::env::var("AUTOROUTER_DEFAULT").unwrap_or_else(|_| "Qwen4-35B-A3B-Q4_K_M".into())
+}
+
+/// What `auto` prefers while resident: AUTOROUTER_MAIN, else the default above.
+pub fn auto_main() -> String {
+    std::env::var("AUTOROUTER_MAIN").unwrap_or_else(|_| auto_default())
+}
+
+/// The fast sibling `auto` falls back to under memory pressure: AUTOROUTER_FAST.
+pub fn auto_fast() -> String {
+    std::env::var("AUTOROUTER_FAST").unwrap_or_else(|_| auto_default())
+}
+
+/// Free-GTT GiB at which `auto` stays on the main model (below it, the fast
+/// sibling): AUTOROUTER_SWITCH_GIB, else 48.
+pub fn switch_gib() -> f64 {
+    std::env::var("AUTOROUTER_SWITCH_GIB")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(48.0)
+}
+
+/// The auto-* tiers: AUTOROUTER_TIER_<NAME>="a,b,c" (preference order) replaces
+/// a default tier; an empty value removes it. The defaults are the ones the
+/// node autorouter shipped with (the Mac's plist overrides them per box).
+pub fn tiers() -> Vec<(String, Vec<String>)> {
+    let mut tiers: Vec<(String, Vec<String>)> = vec![
+        ("auto-small".into(), vec!["gemma-4-E2B-it-GGUF".into()]),
+        (
+            "auto-fast".into(),
+            vec!["GLM-4.7-Flash-UD-Q4_K_XL".into(), "Qwen4-35B-A3B-Q4_K_M".into()],
+        ),
+        (
+            "auto-smart".into(),
+            vec![
+                "Qwen4-35B-A3B-Q4_K_M".into(),
+                "Qwen4-35B-A3B-Q8_0".into(),
+                "DeepSeek-V4-Flash-chat-v2".into(),
+            ],
+        ),
+    ];
+    for (key, value) in std::env::vars() {
+        let Some(name) = key.strip_prefix("AUTOROUTER_TIER_") else { continue };
+        if name.is_empty() {
+            continue;
+        }
+        let alias = format!("auto-{}", name.to_lowercase().replace('_', "-"));
+        let ids: Vec<String> = value
+            .split(',')
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .collect();
+        if ids.is_empty() {
+            tiers.retain(|(a, _)| *a != alias);
+        } else if let Some(t) = tiers.iter_mut().find(|(a, _)| *a == alias) {
+            t.1 = ids;
+        } else {
+            tiers.push((alias, ids));
+        }
+    }
+    tiers
+}
+
+/// Slot leases: one slot is held back for the session driving the work and for
+/// a human who opens a pane: AUTOROUTER_SLOT_HEADROOM, else 1.
+pub fn slot_headroom() -> usize {
+    std::env::var("AUTOROUTER_SLOT_HEADROOM")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1)
+}
+
+/// A client-asked lease TTL inside [15 s, 10 min], else the default 90 s:
+/// AUTOROUTER_SLOT_TTL_MS.
+pub fn lease_ttl_ms(asked: Option<f64>) -> u64 {
+    const MIN: f64 = 15_000.0;
+    const MAX: f64 = 600_000.0;
+    let default = std::env::var("AUTOROUTER_SLOT_TTL_MS")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(90_000.0)
+        .max(MIN)
+        .min(MAX);
+    match asked {
+        Some(v) if v.is_finite() && v >= MIN && v <= MAX => v as u64,
+        _ => default as u64,
+    }
+}
+
+/// How the arbiter counts usage: AUTOROUTER_SLOT_ACCOUNT="lease+busy" takes
+/// the larger of the two (conservative), else leases only.
+pub fn slots_account_lease_busy() -> bool {
+    std::env::var("AUTOROUTER_SLOT_ACCOUNT").as_deref() == Ok("lease+busy")
+}
+
 /// The router's systemd user unit (Linux). macOS has its own launchd label; the
 /// restart action picks the right one at runtime.
 pub fn router_unit() -> &'static str {
