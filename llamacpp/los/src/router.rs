@@ -48,6 +48,15 @@ pub fn state_value(entry: &serde_json::Value) -> Option<String> {
     st.as_str().map(|s| s.to_string())
 }
 
+/// What counts as resident anywhere on the box: loaded (running), loading (on
+/// the way in) or sleeping (weights released, the first request wakes it). The
+/// daemon's resident snapshot, `los models --resident`, `los drain`,
+/// `los snapshot` and the replay all agree on this one list -- a view that
+/// spelled it out on its own could drift from the file the replay reads.
+pub fn is_resident(state: &str) -> bool {
+    matches!(state, "loaded" | "loading" | "sleeping")
+}
+
 /// GET /v1/models -> the raw data entries, ids in router order.
 pub fn list(url: &str, timeout: Duration) -> Option<Vec<serde_json::Value>> {
     let resp = http::request("GET", &format!("{url}/v1/models"), None, timeout).ok()?;
@@ -215,4 +224,19 @@ pub fn weights_bytes(args: &[String]) -> u64 {
 pub fn arg<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     let pos = args.iter().position(|a| a == flag)?;
     args.get(pos + 1).map(|s| s.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_resident_vocabulary() {
+        assert!(is_resident("loaded"));
+        assert!(is_resident("loading"));
+        assert!(is_resident("sleeping"));
+        assert!(!is_resident("unloaded"));
+        assert!(!is_resident("failed"));
+        assert!(!is_resident(""));
+    }
 }

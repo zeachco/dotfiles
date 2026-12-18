@@ -220,7 +220,7 @@ fn log(line: &str) {
 fn resident_ids(snap: &Snapshot) -> Vec<String> {
     snap.models
         .iter()
-        .filter(|m| matches!(m.state.as_str(), "loaded" | "loading" | "sleeping"))
+        .filter(|m| router::is_resident(&m.state))
         .map(|m| m.id.clone())
         .collect()
 }

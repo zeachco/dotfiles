@@ -216,7 +216,13 @@ impl App {
             match &r.model {
                 Some(m) if m.state == "loaded" => {
                     let (tot, busy) = m.slots.map(|s| (s.total as u32, s.busy as u32)).unwrap_or((0, 0));
-                    (0, busy.max(1).wrapping_neg(), tot - busy.min(tot), r.id.clone())
+                    // Busy-first: MAX - busy puts the most-generating model
+                    // first and the idle one last in the group, whatever the
+                    // totals. The old max(1).wrapping_neg tied busy=0 with
+                    // busy=1 and let the free-slot count break the tie: a
+                    // busy model on a big total sorted UNDER an idle one on
+                    // a small total.
+                    (0, u32::MAX - busy, tot - busy.min(tot), r.id.clone())
                 }
                 Some(m) if m.state == "sleeping" => (1, 0, 0, r.id.clone()),
                 Some(m) => {
@@ -225,8 +231,11 @@ impl App {
                     ((2 + too_big) as u8, 0, 0, r.id.clone())
                 }
                 None => {
-                    // Kokoro: loaded sits under the loaded models, unloaded with the loadable.
-                    if r.state == "loaded" || r.state == "busy" { (0, 0, 1, r.id.clone()) } else { (2, 0, 0, r.id.clone()) }
+                    // Kokoro: loaded sits UNDER the loaded models -- the
+                    // busy-first rank tops out at u32::MAX (the idle seat)
+                    // and no free-slot count reaches it, so MAX/MAX is the
+                    // group's last seat; unloaded goes with the loadable.
+                    if r.state == "loaded" || r.state == "busy" { (0, u32::MAX, u32::MAX, r.id.clone()) } else { (2, 0, 0, r.id.clone()) }
                 }
             }
         };
@@ -1063,8 +1072,12 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     }
     if spans.is_empty() {
         if app.filter.is_empty() {
+            // esc clears the marks before it quits, so the hint says what esc
+            // actually does in this state instead of promising a quit that
+            // would only unmark.
+            let esc = if !app.marked.is_empty() { "esc unmark" } else { "esc quit" };
             spans.push(Span::styled(
-                " type to filter · tab mark · enter actions · ^D drain · ^R restart · F1 help · esc quit",
+                format!(" type to filter · tab mark · enter actions · ^D drain · ^R restart · F1 help · {esc}"),
                 *DIM,
             ));
         } else {
@@ -1338,6 +1351,50 @@ mod tests {
         assert_eq!(badge_of(&row("m", "sleeping"), &[], 0).0, "asleep");
         assert_eq!(badge_of(&row("m", "loading"), &[], 0).0, "loading…");
         assert_eq!(badge_of(&row("m", "unloaded"), &[], 0).0, "unloaded");
+    }
+
+    fn loaded_model(id: &str, busy: usize, total: usize) -> router::Model {
+        router::Model {
+            id: id.into(),
+            state: "loaded".into(),
+            slots: Some(router::Slots { total, busy, cached: 0 }),
+            ..Default::default()
+        }
+    }
+
+    fn app_with(models: Vec<router::Model>, kokoro_loaded: bool) -> App {
+        let mut app = App::new();
+        app.snap = Some(daemon::Snapshot {
+            models,
+            tts: Some(tts::Tts { loaded: kokoro_loaded, ..Default::default() }),
+            ..Default::default()
+        });
+        app
+    }
+
+    #[test]
+    fn busy_models_lead_even_when_an_idle_ones_total_is_smaller() {
+        // The old key tied busy=0 with busy=1 (max(1).wrapping_neg) and let
+        // the free-slot count break the tie: a busy model on a big total
+        // could sort UNDER an idle model on a small one. Busy-first must not
+        // depend on the totals.
+        let app = app_with(vec![loaded_model("idle", 0, 4), loaded_model("busy", 1, 8)], false);
+        let rows = app.rows();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        let busy_at = ids.iter().position(|&i| i == "busy").unwrap();
+        let idle_at = ids.iter().position(|&i| i == "idle").unwrap();
+        assert!(busy_at < idle_at, "busy must lead idle: {ids:?}");
+    }
+
+    #[test]
+    fn a_loaded_kokoro_sits_under_the_loaded_models() {
+        // The row's own comment promises it; the key used to put it above
+        // every loaded model (its busy-first rank was 0, not the group's
+        // last seat).
+        let app = app_with(vec![loaded_model("idle", 0, 4)], true);
+        let rows = app.rows();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["idle", "kokoro"], "{ids:?}");
     }
 
     #[test]

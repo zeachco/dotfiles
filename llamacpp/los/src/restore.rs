@@ -136,7 +136,7 @@ pub fn run(url: &str) -> (Vec<String>, bool) {
     };
     let resident: Vec<&router::Model> = models
         .iter()
-        .filter(|m| matches!(m.state.as_str(), "loaded" | "loading" | "sleeping"))
+        .filter(|m| router::is_resident(&m.state))
         .collect();
     if !resident.is_empty() {
         lines.push("los-restore: the router already has models resident -- leaving them alone".into());

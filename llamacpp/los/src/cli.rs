@@ -261,7 +261,7 @@ pub fn models(args: &[String]) -> i32 {
     };
     for m in &models {
         let keep = match mode {
-            "resident" => matches!(m.state.as_str(), "loaded" | "loading" | "sleeping"),
+            "resident" => router::is_resident(&m.state),
             "loaded" => m.state == "loaded",
             _ => true,
         };
@@ -408,8 +408,7 @@ fn direct_drain(idle: bool, url: &str, with_tts: bool) -> Result<Value, String> 
     let mut errors = Vec::new();
     let mut drained = 0usize;
     for m in ms.iter().filter(|m| {
-        (mode == "resident" && matches!(m.state.as_str(), "loaded" | "loading" | "sleeping"))
-            || (mode == "loaded" && m.state == "loaded")
+        (mode == "resident" && router::is_resident(&m.state)) || (mode == "loaded" && m.state == "loaded")
     }) {
         if idle {
             match m.slots.or_else(|| router::probe_slots(url, &m.id, Duration::from_secs(5))) {
@@ -537,7 +536,7 @@ pub fn snapshot(_args: &[String]) -> i32 {
                 Some(ms) => {
                     let ids: Vec<String> = ms
                         .iter()
-                        .filter(|m| matches!(m.state.as_str(), "loaded" | "loading" | "sleeping"))
+                        .filter(|m| router::is_resident(&m.state))
                         .map(|m| m.id.clone())
                         .collect();
                     crate::state::write_snapshot(&ids);
