@@ -22,6 +22,8 @@ llamacpp/los/
                  /slots?autoload=false, wait-loaded polling, weights-on-disk
     metrics.rs   the router's /metrics?model=<id>: the cumulative token
                  counters behind the TUI's tok/s readout
+    mem.rs       system RAM swap (/proc/meminfo, `sysctl vm.swapusage`) --
+                 the data source behind the swap warning
     gpu.rs       amdgpu sysfs (GTT, temp, busy %), per-model resident GTT via
                  fdinfo, the router process's start time, ini sections
     tts.rs       the Kokoro TTS daemon over its unix socket
@@ -114,6 +116,10 @@ On every full gather:
 6. **Serve** — the control API answers `status` from the latest snapshot, with
    the live ops and speed merged in (ops change on the API threads, between
    gathers).
+7. **Warnings** — one minute of swap samples is kept (the daemon's own
+   history); a swap usage that is RISING within the window becomes an entry in
+   the snapshot's `warnings[]`, shown in the TUI strip and `los status`. See
+   [Warnings](#warnings).
 
 ### Operations in flight
 
@@ -183,7 +189,7 @@ The snapshot object: `ts`, `router_url`, `router_up`, `models[]` (`id`, `state`,
 `bytes`), `gpu{temp_c,busy_pct,gtt_used,gtt_total}`, `tts`, `free_gtt`,
 `measured{id:bytes}`, `ops[]{model,phase,started}` (loads/unloads/restarts in
 flight, from any client), `tok_s` (generation speed, null without `--metrics`),
-`warnings[]` (see [Warnings](#warnings-planned--not-implemented)).
+`warnings[]` (see [Warnings](#warnings)).
 
 ## State files
 
@@ -224,10 +230,10 @@ model loaded or unloaded, shows up within a second without the TUI asking.
   params, context over slots, KV pool layout (unified + per-slot cap / split),
   cache types, offload, slots generating/cached, model path, the preset
   section, the asleep note.
-- **Warnings:** a reserved two-line strip above the footer. The detectors that
-  fill it are planned, not implemented (see
-  [Warnings](#warnings-planned--not-implemented)); until then it says `none`.
-  The layout is final; the data comes later.
+- **Warnings:** a reserved two-line strip above the footer. The swap detector
+  fills it today (see [Warnings](#warnings)); the rest are planned. It says
+  `none` when nothing fired. The layout is final; the detectors come one at a
+  time. `los status` shows the same warnings in its box view.
 - **Keys:** every printable character filters as you type (backspace edits;
   the list title shows the active filter), `↑/↓` move, Home/End top/bottom,
   `tab` mark, `enter` opens the selected model's action menu or toggles the
@@ -249,10 +255,23 @@ model loaded or unloaded, shows up within a second without the TUI asking.
   one (`LOS_TAB=1` marks the tab, so a re-typed `los` does not stack a second
   TUI).
 
-## Warnings (planned — not implemented)
+## Warnings
 
-The TUI reserves space for a warnings strip; the detectors that fill it are the
-next round. Planned, with their data sources:
+The TUI reserves space for a warnings strip above the footer; the daemon fills
+it on every full gather, and `los status` shows the same entries. The layout is
+final; the detectors come one at a time.
+
+### Implemented
+
+1. **Swap usage** (`mem.rs`) — the box's swap usage RISING within the last
+   minute (256 MiB over `WINDOW_SECS`, default 60 s): the "using RAM instead
+   of GTT" warning this box's OOM history calls for. A large static footprint
+   never fires — only the rise within the window counts, so idle churn and a
+   footprint carried for days stay quiet. Source: `/proc/meminfo` SwapFree
+   (Linux), `sysctl vm.swapusage` (macOS). The samples are the daemon's own
+   history, so the TUI's direct-read fallback (daemon down) shows no warnings.
+
+### Planned
 
 1. **Slot contention** — requests waiting on full slots. Open question: the
    data source (`/metrics` has no deferred-request counter per model; the
@@ -260,10 +279,7 @@ next round. Planned, with their data sources:
 2. **KV-cache fights** — a model's KV pool saturating against
    `--kv-unified-per-slot` / cached-token pressure. Source: the `model_memory`
    SSE events and the slot payloads.
-3. **Swap usage** — system RAM swap rising under load: the "using RAM instead
-   of GTT" warning this box's OOM history calls for. Source: `/proc/meminfo`
-   SwapFree (Linux), `vm.swapusage` (macOS).
-4. **Mid-session evictions** — a model evicted while a session held it
+3. **Mid-session evictions** — a model evicted while a session held it
    (make_room). Source: the `model_memory` / `status_change` SSE events.
 
 ## Out of scope: a usage-logging reverse proxy

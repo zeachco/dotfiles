@@ -11,7 +11,7 @@
 // cadences, and one place where "the router restarted" is actually detected
 // (the router process's start time), instead of a systemd Wants= hook.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::BufRead;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use crate::{api, config, gpu, herdr, http, metrics, restore, router, state, tts};
+use crate::{api, config, gpu, herdr, http, mem, metrics, restore, router, state, tts};
 
 // ---- the snapshot every view renders -----------------------------------------
 
@@ -46,9 +46,11 @@ pub struct Snapshot {
     /// without --metrics, or nothing has been generated since the last probe.
     #[serde(default)]
     pub tok_s: Option<f64>,
-    /// The TUI's warnings panel. The detectors are planned, not implemented
-    /// (specs/los.md, "Warnings"); this is always empty for now and the panel
-    /// reserves its space regardless, so the layout is final.
+    /// The TUI's warnings panel, filled on every full gather. One detector is
+    /// implemented: the rising swap (mem.rs). The rest are planned
+    /// (specs/los.md, "Warnings"); the panel reserves its space regardless, so
+    /// the layout is final. The TUI's direct-read fallback (daemon down) has
+    /// no sample history and therefore no warnings.
     #[serde(default)]
     pub warnings: Vec<String>,
 }
@@ -191,6 +193,9 @@ pub struct Daemon {
     /// id set is unchanged -- a model coming or going would make the summed
     /// counter jump, and a jump is not a speed.
     metrics_prev: Mutex<Option<(Vec<String>, f64, u64)>>,
+    /// Swap samples for the rising-swap warning: (unix secs, used, total),
+    /// pruned to mem::WINDOW_SECS on every gather.
+    swap_samples: Mutex<VecDeque<mem::Sample>>,
     /// The SSE subscription's wake-up: set on every model event (and on every
     /// reconnect, because the router may have restarted while the feed was
     /// down). The main loop drains it; a set flag means "gather now".
@@ -307,6 +312,21 @@ fn tick(d: &Arc<Daemon>) {
     // whenever the observation does.
     snap.tok_s = sample_speed(d, &snap);
     snap.ops = d.ops.lock().unwrap().clone();
+
+    // The swap warning (specs/los.md, Warnings #3): keep one minute of swap
+    // samples and warn when the box's swap usage is climbing -- a static
+    // footprint never fires, only the rise within the window does.
+    {
+        let now = unix_now() as u64;
+        let mut samples = d.swap_samples.lock().unwrap();
+        samples.retain(|(t, _, _)| now.saturating_sub(*t) <= mem::WINDOW_SECS);
+        if let Some(sw) = mem::read() {
+            samples.push_back((now, sw.used, sw.total));
+        }
+        if let Some(w) = mem::rising_warning(&samples, now) {
+            snap.warnings = vec![w];
+        }
+    }
 
     *d.latest.lock().unwrap() = Some(snap.clone());
 
@@ -570,6 +590,7 @@ pub fn run() -> i32 {
         ops: Mutex::new(Vec::new()),
         tok_s: Mutex::new(None),
         metrics_prev: Mutex::new(None),
+        swap_samples: Mutex::new(VecDeque::new()),
         sse_wake: Arc::new(AtomicBool::new(false)),
     });
 

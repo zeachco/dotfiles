@@ -22,6 +22,7 @@ use ratatui::{DefaultTerminal, Frame};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::fmt::gib;
 use crate::{api, config, daemon, herdr, router, tts};
 
 static GRN: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Green));
@@ -536,14 +537,6 @@ fn run_op(op: &Op, tx: &Sender<Msg>, socket: &std::path::Path, url: &str, via_da
 
 // ---- drawing ------------------------------------------------------------------------
 
-fn gib(b: u64) -> String {
-    if b == 0 {
-        "?".into()
-    } else {
-        format!("{:.1} GiB", b as f64 / (1u64 << 30) as f64)
-    }
-}
-
 fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     let chunks = Layout::default()
@@ -551,7 +544,7 @@ fn draw(frame: &mut Frame, app: &mut App) {
         .constraints([
             Constraint::Length(2), // header
             Constraint::Min(3),    // list + preview
-            Constraint::Length(2), // warnings (reserved: the detectors are planned, not implemented)
+            Constraint::Length(2), // warnings (the swap detector fills it; the layout is final)
             Constraint::Length(1), // footer
         ])
         .split(area);
@@ -1008,10 +1001,10 @@ fn preview_tts(app: &App) -> Vec<Line<'static>> {
     out
 }
 
-/// The reserved warnings strip. The detectors that fill it (slot contention,
-/// KV-cache fights, swap usage, mid-session evictions) are planned, not
-/// implemented -- specs/los.md "Warnings" -- so the panel reserves its two
-/// lines and says "none" until then. The layout is final; the data comes later.
+/// The warnings strip. One detector fills it today (the rising swap, mem.rs);
+/// the rest (slot contention, KV-cache fights, mid-session evictions) are
+/// planned -- specs/los.md "Warnings". The panel reserves its space either
+/// way and says "none" when nothing fired.
 fn draw_warnings(frame: &mut Frame, area: Rect, app: &App) {
     let warnings: Vec<String> = app.snap.as_ref().map(|s| s.warnings.clone()).unwrap_or_default();
     let block = Block::default().borders(Borders::TOP).title(" warnings ");

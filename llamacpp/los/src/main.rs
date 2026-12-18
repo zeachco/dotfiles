@@ -24,6 +24,7 @@ mod fmt;
 mod gpu;
 mod herdr;
 mod http;
+mod mem;
 mod metrics;
 mod restore;
 mod router;

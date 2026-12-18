@@ -143,6 +143,10 @@ fn render(snap: &daemon::Snapshot) {
     if loaded.is_empty() && snap.tts.as_ref().map(|t| !t.loaded).unwrap_or(true) {
         out.push_str(&format!("{DIM}nothing loaded{OFF}\n"));
     }
+    // The same warnings the TUI shows: a view that hides them is not honest.
+    for w in &snap.warnings {
+        out.push_str(&format!("{RED} ! {w}{OFF}\n"));
+    }
     print!("{out}");
 }
 
