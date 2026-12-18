@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Test suite for bin/ai-say: the gate, the daemon client, the in-process fallback, and
-the ducking state machine. Everything runs against fake `pactl` and `pw-play` on PATH
+"""Test suite for bin/ai-say: the gate and the system-TTS fallback, the daemon client,
+the in-process fallback, and the ducking state machine. Everything runs against fake `pactl` and `pw-play` on PATH
 and a fake Kokoro daemon on a Unix socket, so no sound card and no model are needed.
 
 Run:  python3 -B tests/say/test_say.py        (or unittest discover -s tests/say)
@@ -80,6 +80,20 @@ if rc and once:
     else:
         rc = 0
 sys.exit(rc)
+"""
+
+# Stands in for the system TTS (espeak-ng): records the text it was fed, optionally
+# slow so tests can observe a duck mid-speech, and exit-code controllable.
+FAKE_ESPEAK_NG = """\
+#!/usr/bin/env python3
+import os, sys, time
+data = sys.stdin.buffer.read()
+log = os.environ.get("FAKE_ESPEAK_LOG")
+if log:
+    with open(log, "ab") as f:
+        f.write(data)
+time.sleep(float(os.environ.get("FAKE_ESPEAK_DELAY", "0")))
+sys.exit(int(os.environ.get("FAKE_ESPEAK_RC", "0")))
 """
 
 # Stands in for the venv interpreter + bin/kokoro-speak.py: records how the text
@@ -184,11 +198,13 @@ class SayTest(unittest.TestCase):
         os.mkdir(self.fakebin)
         write_script(os.path.join(self.fakebin, "pactl"), FAKE_PACTL)
         write_script(os.path.join(self.fakebin, "pw-play"), FAKE_PW_PLAY)
+        write_script(os.path.join(self.fakebin, "espeak-ng"), FAKE_ESPEAK_NG)
         self.list_file = os.path.join(self.tmp, "sink-inputs.txt")
         with open(self.list_file, "w") as f:
             f.write(LIST_SPOTIFY_PWPLAY)
         self.vol_log = os.path.join(self.tmp, "volumes.log")
         self.play_log = os.path.join(self.tmp, "played.bin")
+        self.espeak_log = os.path.join(self.tmp, "espeak.bin")
         open(self.vol_log, "w").close()
         self.state_dir = os.path.join(self.tmp, "say-duck.d")
         self.socket_path = os.path.join(self.tmp, "kokoro.sock")
@@ -204,9 +220,17 @@ class SayTest(unittest.TestCase):
         env["FAKE_PACTL_LIST_FILE"] = self.list_file
         env["FAKE_PACTL_LOG"] = self.vol_log
         env["FAKE_PWPLAY_LOG"] = self.play_log
+        env["FAKE_ESPEAK_LOG"] = self.espeak_log
         env.pop("KOKORO_ALLOW_LOAD", None)
+        env.pop("SAY_TTS", None)
         env.update({k: str(v) for k, v in extra.items()})
         return env
+
+    def espeak_text(self):
+        if not os.path.exists(self.espeak_log):
+            return None
+        with open(self.espeak_log, "rb") as f:
+            return f.read()
 
     def run_say(self, args=None, stdin=b"", env=None, timeout=30):
         return subprocess.run([SAY] + (args or []), input=stdin, capture_output=True,
@@ -251,25 +275,46 @@ class SayTest(unittest.TestCase):
             return 4194305
 
 
-# ---- the gate ----------------------------------------------------------------------
+# ---- the gate and the system-TTS fallback ----------------------------------------------------------------------
 class TestGate(SayTest):
-    def test_not_loaded_exits_3(self):
-        # No daemon socket at all: nothing was spoken, and nothing was ducked either.
-        proc = self.run_say(["hello"])
-        self.assertEqual(proc.returncode, 3)
-        self.assertIn("not loaded", proc.stderr.decode())
-        self.assertIn("KOKORO_ALLOW_LOAD=1", proc.stderr.decode())
+    def test_not_loaded_falls_back_to_system_tts(self):
+        # No daemon socket at all: the fallback speaks, and nothing went through pw-play.
+        proc = self.run_say(["hello"], env=self.env(SAY_DUCK=0))
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+        self.assertIn("speaking with", proc.stderr.decode())
+        self.assertEqual(self.espeak_text(), b"hello\n")
         self.assertFalse(os.path.exists(self.play_log))
-        self.assertEqual(self.state_files(), [])
 
-    def test_daemon_down_exits_3(self):
-        # The socket path exists but nothing answers: state "none", same refusal.
+    def test_daemon_down_falls_back(self):
+        # The socket path exists but nothing answers: state "none", same fallback.
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.bind(self.socket_path)  # bound, never accepting
         self.addCleanup(sock.close)
-        proc = self.run_say(["hello"])
-        self.assertEqual(proc.returncode, 3)
+        proc = self.run_say(["hello"], env=self.env(SAY_DUCK=0))
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode())
         self.assertIn("(none)", proc.stderr.decode())
+        self.assertEqual(self.espeak_text(), b"hello\n")
+
+    def test_no_system_tts_exits_3(self):
+        # SAY_TTS="" means "no fallback": the old exit-3 contract, gate message intact.
+        proc = self.run_say(["hello"], env=self.env(SAY_TTS="", SAY_DUCK=0))
+        self.assertEqual(proc.returncode, 3)
+        self.assertIn("not loaded", proc.stderr.decode())
+        self.assertIn("KOKORO_ALLOW_LOAD=1", proc.stderr.decode())
+        self.assertIsNone(self.espeak_text())
+        self.assertEqual(self.state_files(), [])
+
+    def test_allow_load_never_uses_fallback(self):
+        # KOKORO_ALLOW_LOAD=1 is the explicit opt-in to load the model: the gate is
+        # open, so the fallback must not preempt the in-process path.
+        speak_log = os.path.join(self.tmp, "speak.log")
+        fake_python = os.path.join(self.fakebin, "venv-python")
+        write_script(fake_python, FAKE_KOKORO_PYTHON)
+        proc = self.run_say(["hello"], env=self.env(
+            SAY_DUCK=0, KOKORO_ALLOW_LOAD=1, KOKORO_PYTHON=fake_python,
+            FAKE_SPEAK_LOG=speak_log))
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+        self.assertIsNone(self.espeak_text())
 
     def test_usage_empty_text_exits_2(self):
         proc = self.run_say([""])
@@ -302,12 +347,14 @@ class TestDaemonPath(SayTest):
         texts = [r["text"] for r in daemon.requests if r["op"] == "speak"]
         self.assertEqual(texts, ["one", "two"])
 
-    def test_refusal_exits_3(self):
-        # A refusal is a JSON reply, not audio: parse it, report it, do not retry.
+    def test_refusal_falls_back(self):
+        # A refusal is a JSON reply, not audio: parse it, report it, and speak with
+        # the system TTS instead (the gate applies again).
         with FakeDaemon(self.socket_path, refuse="model not loaded"):
             proc = self.run_say(["hello"], env=self.env(SAY_DUCK=0))
-        self.assertEqual(proc.returncode, 3)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode())
         self.assertIn("model not loaded", proc.stderr.decode())
+        self.assertEqual(self.espeak_text(), b"hello\n")
         # pw-play ran (say starts it before the first speak) but received no audio.
         with open(self.play_log, "rb") as f:
             self.assertEqual(f.read(), b"")
@@ -321,12 +368,10 @@ class TestDaemonPath(SayTest):
         with open(self.play_log, "rb") as f:
             self.assertEqual(f.read(), b"{not json" + PCM)
 
-    def test_refusal_never_falls_back(self):
-        # A refusal means "do not load". Even with KOKORO_ALLOW_LOAD=1, say must not
+    def test_refusal_falls_back_to_system_tts(self):
+        # A refusal means "the model is gone / do not load". The gate applies again:
+        # system TTS speaks instead. Even with KOKORO_ALLOW_LOAD=1, say must not
         # retry in-process -- that would load the model the daemon just refused.
-        # (The old bash version did exactly that: its client exit code was not
-        # special, so the refusal looked like a daemon failure and triggered the
-        # fallback.)
         speak_log = os.path.join(self.tmp, "speak.log")
         fake_python = os.path.join(self.fakebin, "venv-python")
         write_script(fake_python, FAKE_KOKORO_PYTHON)
@@ -334,8 +379,10 @@ class TestDaemonPath(SayTest):
             proc = self.run_say(["hello"], env=self.env(
                 SAY_DUCK=0, KOKORO_ALLOW_LOAD=1, KOKORO_PYTHON=fake_python,
                 FAKE_SPEAK_LOG=speak_log))
-        self.assertEqual(proc.returncode, 3)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode())
         self.assertIn("model not loaded", proc.stderr.decode())
+        self.assertIn("speaking with", proc.stderr.decode())
+        self.assertEqual(self.espeak_text(), b"hello\n")
         self.assertFalse(os.path.exists(speak_log))  # the venv was never run
 
     def test_playback_failure_without_allow_load_gives_up(self):
@@ -491,6 +538,27 @@ class TestDucking(SayTest):
         self.assertEqual(spotify[-1], ("5", "80%"))
         self.assertEqual(self.state_files(), ["lock"])
 
+    def test_fallback_speech_is_not_ducked(self):
+        # The gate is closed: ai-say falls back to espeak-ng. Spotify is ducked and
+        # restored as usual; the espeak-ng stream (speech) is never ducked.
+        with open(self.list_file, "w") as f:
+            f.write(LIST_SPOTIFY_PWPLAY + """
+Sink Input #42
+\tDriver: PipeWire
+\tClient: 51
+\tVolume: front-left: 33554 / 65% / -14.00 dB
+\tProperties:
+\t\tapplication.name = "espeak-ng"
+""")
+        proc = self.run_say(["hello"], env=self.env(FAKE_ESPEAK_DELAY="0.3"))
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+        self.assertEqual(self.espeak_text(), b"hello\n")
+        spotify = self.volume_sets(5)
+        self.assertIn(("5", "40%"), spotify)          # ducked
+        self.assertEqual(spotify[-1], ("5", "80%"))   # restored
+        self.assertEqual(self.volume_sets(42), [])    # speech: never touched
+        self.assertEqual(self.state_files(), ["lock"])
+
     def test_duck_off_is_neutral(self):
         with FakeDaemon(self.socket_path, speak_delay=0.2):
             proc = self.run_say(["hello"], env=self.env(SAY_DUCK=0))
@@ -503,8 +571,8 @@ class TestDucking(SayTest):
 class TestParser(SayTest):
     def load_say_module(self):
         # bin/ai-say has no .py suffix; load it explicitly, without writing bytecode
-        # next to it. Its module level needs a pw-play on PATH (the fake one): put
-        # fakebin first so the check passes on a host with no PipeWire (CI runners).
+        # next to it. fakebin first so any PATH lookup finds the fakes, not the host's
+        # real binaries (CI runners have no PipeWire).
         sys.dont_write_bytecode = True
         saved_path = os.environ.get("PATH")
         os.environ["PATH"] = self.fakebin + os.pathsep + (saved_path or "")
