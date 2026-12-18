@@ -414,20 +414,24 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
             "drain" => {
                 let snap = gather(&url);
                 let mut errors = Vec::new();
+                let mut drained = 0usize;
                 for m in resident_ids(&snap) {
-                    if let Err(e) = router::unload(&url, &m, Duration::from_secs(30)) {
-                        errors.push(format!("{m}: {e}"));
+                    match router::unload(&url, &m, Duration::from_secs(30)) {
+                        Ok(()) => drained += 1,
+                        Err(e) => errors.push(format!("{m}: {e}")),
                     }
                 }
                 if let Some(t) = &snap.tts
                     && t.loaded
                     && t.busy == 0
-                    && let Err(e) = tts::control("unload")
                 {
-                    errors.push(format!("kokoro: {e}"));
+                    match tts::control("unload") {
+                        Ok(()) => drained += 1,
+                        Err(e) => errors.push(format!("kokoro: {e}")),
+                    }
                 }
                 if errors.is_empty() {
-                    json!({"ok": true})
+                    json!({"ok": true, "drained": drained})
                 } else {
                     json!({"ok": false, "error": errors.join("; ")})
                 }

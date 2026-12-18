@@ -377,11 +377,14 @@ pub fn drain(args: &[String]) -> i32 {
     };
     match result {
         Ok(v) => {
-            if let Some(n) = v.get("drained").and_then(|n| n.as_u64())
-                && idle
-                && n == 0
-            {
-                println!("nothing idle to drain");
+            // One message shape for both modes and both paths (daemon or
+            // direct): the full drain used to say nothing at all on success.
+            if let Some(n) = v.get("drained").and_then(|n| n.as_u64()) {
+                if n == 0 {
+                    println!("nothing{} to drain", if idle { " idle" } else { "" });
+                } else {
+                    println!("drained {n}");
+                }
             }
             0
         }
@@ -399,6 +402,7 @@ fn direct_drain(idle: bool, url: &str, with_tts: bool) -> Result<Value, String> 
     let mode = if idle { "loaded" } else { "resident" };
     let ms = router::models(url, Duration::from_secs(5)).ok_or_else(|| format!("{url} unreachable"))?;
     let mut errors = Vec::new();
+    let mut drained = 0usize;
     for m in ms.iter().filter(|m| {
         (mode == "resident" && matches!(m.state.as_str(), "loaded" | "loading" | "sleeping"))
             || (mode == "loaded" && m.state == "loaded")
@@ -419,7 +423,10 @@ fn direct_drain(idle: bool, url: &str, with_tts: bool) -> Result<Value, String> 
         print!("unload {} ... ", m.id);
         std::io::stdout().flush().ok();
         match router::unload(url, &m.id, Duration::from_secs(30)) {
-            Ok(()) => println!("ok"),
+            Ok(()) => {
+                println!("ok");
+                drained += 1;
+            }
             Err(e) => {
                 println!("FAILED");
                 errors.push(format!("{}: {e}", m.id));
@@ -434,7 +441,10 @@ fn direct_drain(idle: bool, url: &str, with_tts: bool) -> Result<Value, String> 
         print!("unload kokoro (tts) ... ");
         std::io::stdout().flush().ok();
         match tts::control("unload") {
-            Ok(()) => println!("ok"),
+            Ok(()) => {
+                println!("ok");
+                drained += 1;
+            }
             Err(e) => {
                 println!("FAILED ({e})");
                 errors.push(format!("kokoro: {e}"));
@@ -442,7 +452,7 @@ fn direct_drain(idle: bool, url: &str, with_tts: bool) -> Result<Value, String> 
         }
     }
     if errors.is_empty() {
-        Ok(json!({"ok": true}))
+        Ok(json!({"ok": true, "drained": drained}))
     } else {
         Err(errors.join("; "))
     }

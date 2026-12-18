@@ -167,7 +167,7 @@ Unix socket: `$XDG_RUNTIME_DIR/los.sock`, else `/tmp/los-<uid>.sock`, else
 {"op":"status"}                                  -> {"ok":true,"snapshot":{...}}
 {"op":"load","model":"<id>"}                     -> {"ok":true,"state":"loaded"}   // waits, gated
 {"op":"unload","model":"<id>"}                   -> {"ok":true}
-{"op":"drain"}                                   -> {"ok":true}
+{"op":"drain"}                                   -> {"ok":true,"drained":N}
 {"op":"drain-idle"}                              -> {"ok":true,"drained":N}
 {"op":"restart"}                                 -> {"ok":true}                    // waits for :7070
 {"op":"snapshot"}                                -> {"ok":true,"resident":[...]}
@@ -231,9 +231,9 @@ model loaded or unloaded, shows up within a second without the TUI asking.
 - **Keys:** every printable character filters as you type (backspace edits;
   the list title shows the active filter), `↑/↓` move, Home/End top/bottom,
   `tab` mark, `enter` opens the selected model's action menu or toggles the
-  marked batch, `^D` drain idle, `^R` restart, `F1` help, `esc` clears the
-  filter/marks and then quits, `ctrl-c` quits. Marks are keyed by model id and
-  survive refreshes.
+  marked batch (every mark, even the ones a filter hides), `^D` drain idle,
+  `^R` restart, `F1` help, `esc` clears the filter/marks and then quits,
+  `ctrl-c` quits. Marks are keyed by model id and survive refreshes.
 - **Action menu (`enter` on a row):** load or unload, plus three autorouter
   actions for a model row — "set as the auto default", "auto-load on/off",
   "in/out of auto-lama". The three write the autorouter's overrides file

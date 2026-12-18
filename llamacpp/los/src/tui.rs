@@ -30,6 +30,10 @@ static RED: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Red));
 static DIM: LazyLock<Style> = LazyLock::new(|| Style::default().add_modifier(Modifier::DIM));
 static BOLD: LazyLock<Style> = LazyLock::new(|| Style::default().add_modifier(Modifier::BOLD));
 
+/// The Kokoro row's id. It is not a router model, but it shares the list, the
+/// marks and the batch, so the id lives here once instead of as a literal.
+const TTS_ID: &str = "kokoro";
+
 // ---- the handover ---------------------------------------------------------------
 
 /// Inside herdr, `los` does not draw in place: it focuses the open `los` tab,
@@ -200,10 +204,10 @@ impl App {
             rows.push(Row { id: m.id.clone(), is_tts: false, state, model: Some(m.clone()) });
         }
         if let Some(t) = &snap.tts
-            && (filter.is_empty() || "kokoro".contains(&filter))
+            && (filter.is_empty() || TTS_ID.contains(&filter))
         {
             let state = if t.busy > 0 { "busy" } else if t.loaded { "loaded" } else { "unloaded" };
-            rows.push(Row { id: "kokoro".into(), is_tts: true, state: state.to_string(), model: None });
+            rows.push(Row { id: TTS_ID.into(), is_tts: true, state: state.to_string(), model: None });
         }
         let free = snap.free_gtt.unwrap_or(0);
         let measured = &snap.measured;
@@ -594,6 +598,28 @@ fn unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// A row's status badge: the transient op phase with its elapsed time while an
+/// operation is in flight (from the TUI or any shell, via the daemon's op
+/// list), else the steady state. The router's own "loading" state (a load
+/// started outside the control API -- the replay, a manual POST) has no op to
+/// time, so it shows the plain "loading…".
+fn badge_of(r: &Row, ops: &[daemon::OpInfo], now: u64) -> (String, Style) {
+    if let Some(o) = ops.iter().find(|o| o.model == r.id) {
+        return match o.phase.as_str() {
+            "loading" => (format!("loading {}s", now.saturating_sub(o.started)), *YEL),
+            "unloading" => (format!("unloading {}s", now.saturating_sub(o.started)), *YEL),
+            _ => (o.phase.clone(), *YEL),
+        };
+    }
+    match r.state.as_str() {
+        "loaded" => ("loaded".to_string(), *GRN),
+        "busy" => ("busy".to_string(), *YEL),
+        "sleeping" => ("asleep".to_string(), *DIM),
+        "loading" => ("loading…".to_string(), *YEL),
+        _ => ("unloaded".to_string(), *DIM),
+    }
+}
+
 fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let Some(snap) = &app.snap else {
         frame.render_widget(Paragraph::new("los: waiting for the first observation..."), area);
@@ -602,7 +628,9 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let mut spans: Vec<Span> = Vec::new();
     // GPU free of total GTT: green > 16 GiB, yellow > 8, red below.
     if let (Some(used), Some(total)) = (snap.gpu.gtt_used, snap.gpu.gtt_total) {
-        let free = total - used;
+        // Saturating: a sysfs read where used > total (a shrinking GTT window,
+        // a torn read) must not underflow into a wrap-around "free" figure.
+        let free = total.saturating_sub(used);
         let style = if free > 16 * (1 << 30) {
             *GRN
         } else if free > 8 * (1 << 30) {
@@ -692,7 +720,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
     // with one shows the transient phase instead of its steady state.
     let ops = app.snap.as_ref().map(|s| s.ops.clone()).unwrap_or_default();
     let now = unix_secs();
-    let op_of = |id: &str| ops.iter().find(|o| o.model == id);
+    let badges: Vec<(String, Style)> = rows.iter().map(|r| badge_of(r, &ops, now)).collect();
     // The prefix column: the slot bar plus the busy/total count. Padded to the
     // widest row's prefix so the badges and sizes line up.
     let prefix_of = |r: &Row| -> (String, Style) {
@@ -709,6 +737,10 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
         }
     };
     let pw = rows.iter().map(|r| prefix_of(r).0.chars().count()).max().unwrap_or(6).max(6);
+    // The badge column sizes to the widest badge: the transient op phases are
+    // the widest ("unloading 30s"), and a fixed width pushed the size column
+    // out of alignment whenever one ran.
+    let bw = badges.iter().map(|b| b.0.chars().count()).max().unwrap_or(8);
     let sel = app.visible_index();
     let items: Vec<ListItem> = rows
         .iter()
@@ -724,22 +756,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
                 if marked { "»" } else { " " }
             );
             let (prefix, prefix_style) = prefix_of(r);
-            let badge = match op_of(&r.id) {
-                Some(o) => match o.phase.as_str() {
-                    "loading" => (format!("loading {}s", now.saturating_sub(o.started)), *YEL),
-                    "unloading" => (format!("unloading {}s", now.saturating_sub(o.started)), *YEL),
-                    _ => (o.phase.clone(), *YEL),
-                },
-                None => match r.state.as_str() {
-                    "loaded" => ("loaded".to_string(), *GRN),
-                    "busy" => ("busy".to_string(), *YEL),
-                    "sleeping" => ("asleep".to_string(), *DIM),
-                    // The router's own "loading": a load started outside the
-                    // control API (the replay, a manual POST), so no op to time.
-                    "loading" => ("loading…".to_string(), *YEL),
-                    _ => ("unloaded".to_string(), *DIM),
-                },
-            };
+            let badge = &badges[i];
             let size = match &r.model {
                 Some(m) => {
                     if m.state == "loaded" {
@@ -763,7 +780,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
                 Span::raw("  "),
                 Span::styled(format!("{:<wid$}", r.id, wid = wid), *BOLD),
                 Span::raw("  "),
-                Span::styled(format!("{:<12}", badge.0), badge.1),
+                Span::styled(format!("{:<bw$}", badge.0, bw = bw), badge.1),
                 Span::styled(size, *DIM),
             ]);
             // The selected row is the only one with a filled background: bold,
@@ -1057,8 +1074,6 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_help(frame: &mut Frame, area: Rect) {
-    let popup = centered(area, 66, 20);
-    frame.render_widget(Clear, popup);
     let text = vec![
         Line::from(Span::styled("los", *BOLD)),
         Line::from(""),
@@ -1079,6 +1094,13 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         Line::from(Span::styled("  auto from picking the model; auto-lama is the auto-* tiers.", *DIM)),
         Line::from(Span::styled("  Press F1 or esc to close.", *DIM)),
     ];
+    // Size the box to the content: the old fixed 66x20 wrapped the two
+    // longest lines and clipped the popup's last rows. Two cells for the
+    // borders; centered() still clamps to the screen.
+    let width = text.iter().map(Line::width).max().unwrap_or(40) as u16 + 2;
+    let height = text.len() as u16 + 2;
+    let popup = centered(area, width, height);
+    frame.render_widget(Clear, popup);
     frame.render_widget(
         Paragraph::new(text).wrap(Wrap { trim: false }).block(
             Block::default().borders(Borders::ALL).title(" help "),
@@ -1265,15 +1287,17 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                 }
             }
             KeyCode::Enter => {
-                let marked: Vec<(String, bool)> = rows
-                    .iter()
-                    .filter(|r| app.marked.contains(&r.id))
-                    .map(|r| (r.id.clone(), r.is_tts))
-                    .collect();
-                if marked.is_empty() {
+                if app.marked.is_empty() {
                     // No marks: ask what to do with the selected model.
                     app.open_menu();
                 } else {
+                    // Every mark, not just the visible ones: the marks are the
+                    // batch the user built, and a filter must not silently
+                    // drop part of it (the old code cleared the hidden marks
+                    // without acting on them).
+                    let mut marked: Vec<(String, bool)> =
+                        app.marked.iter().map(|id| (id.clone(), id == TTS_ID)).collect();
+                    marked.sort();
                     app.toggle(marked);
                     app.marked.clear();
                 }
@@ -1293,5 +1317,33 @@ impl App {
         if let Some(r) = rows.get(i) {
             self.selected = r.id.clone();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: &str, state: &str) -> Row {
+        Row { id: id.into(), is_tts: false, state: state.into(), model: None }
+    }
+
+    #[test]
+    fn badge_is_the_steady_state_without_an_op() {
+        assert_eq!(badge_of(&row("m", "loaded"), &[], 0).0, "loaded");
+        assert_eq!(badge_of(&row("m", "sleeping"), &[], 0).0, "asleep");
+        assert_eq!(badge_of(&row("m", "loading"), &[], 0).0, "loading…");
+        assert_eq!(badge_of(&row("m", "unloaded"), &[], 0).0, "unloaded");
+    }
+
+    #[test]
+    fn badge_is_the_op_phase_with_elapsed_time() {
+        let ops = vec![daemon::OpInfo { model: "m".into(), phase: "unloading".into(), started: 100 }];
+        assert_eq!(badge_of(&row("m", "loaded"), &ops, 130).0, "unloading 30s");
+        // The elapsed time never goes negative, even if the clock is behind.
+        assert_eq!(badge_of(&row("m", "loaded"), &ops, 50).0, "unloading 0s");
+        // Another model's op does not touch this row.
+        let other = vec![daemon::OpInfo { model: "x".into(), phase: "loading".into(), started: 100 }];
+        assert_eq!(badge_of(&row("m", "loaded"), &other, 130).0, "loaded");
     }
 }

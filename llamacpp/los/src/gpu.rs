@@ -59,7 +59,9 @@ pub fn probe() -> Gpu {
 }
 
 pub fn free_gtt(g: &Gpu) -> Option<u64> {
-    Some(g.gtt_total? - g.gtt_used.unwrap_or(0))
+    // Saturating: a sysfs read where used > total (a shrinking GTT window, a
+    // torn read) must not underflow into a wrap-around "free" figure.
+    Some(g.gtt_total?.saturating_sub(g.gtt_used.unwrap_or(0)))
 }
 
 /// Resident GTT per model, in ONE pass over /proc: find each llama-server child
