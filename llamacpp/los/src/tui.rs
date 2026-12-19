@@ -164,10 +164,11 @@ impl App {
         }
     }
 
-    /// The rows to show: filtered, sorted busy-first, then loaded idle, sleeping,
-    /// unloaded that fit, unloaded that do not -- the old menu's order, with the
-    /// Kokoro row sorted in with them. Within a group the id breaks ties,
-    /// case-insensitive.
+    /// The rows to show: filtered, sorted generating-first (the most busy
+    /// model on top), then the loaded idle ones (the most free slots first),
+    /// then sleeping, then the unloaded by size (biggest first). The Kokoro
+    /// row follows the same rules with its single slot. Within a group the id
+    /// breaks ties, case-insensitive.
     fn rows(&self) -> Vec<Row> {
         let Some(snap) = &self.snap else { return Vec::new() };
         let filter = self.filter.to_lowercase();
@@ -189,37 +190,59 @@ impl App {
             let state = if t.busy > 0 { "busy" } else if t.loaded { "loaded" } else { "unloaded" };
             rows.push(Row { id: TTS_ID.into(), is_tts: true, state: state.to_string(), model: None });
         }
-        let free = snap.free_gtt.unwrap_or(0);
         let measured = &snap.measured;
-        let key = |r: &Row| -> (u8, u32, u32, String) {
+        let tts = snap.tts.as_ref();
+        // The order, top to bottom:
+        //   1. models generating, the most busy first;
+        //   2. loaded idle, the most free slots first (still after every busy
+        //      model, whatever the totals);
+        //   3. sleeping;
+        //   4. unloaded, biggest first, alpha within equal sizes.
+        // Kokoro owns a single slot, so it seats by the same rules.
+        let key = |r: &Row| -> (u8, u64, u64, String) {
             // The id tiebreak is case-insensitive: the ids mix cases
             // ("GLM-...", "Qwen4-...", "qwen2.5-...", "kokoro"), and a
             // byte-wise compare put the lowercase kokoro under every
             // uppercase-leading id -- mid-list, reading as unsorted.
             let id = r.id.to_lowercase();
+            // (busy, total) for the seat: the loaded model's slot probe, or
+            // Kokoro's single slot while it is resident.
+            let (busy, total) = match &r.model {
+                Some(m) if m.state == "loaded" => m.slots.map(|s| (s.busy, s.total)).unwrap_or((0, 0)),
+                None if matches!(r.state.as_str(), "loaded" | "busy") => {
+                    tts.map(|t| (t.busy.min(1) as usize, 1)).unwrap_or((0, 1))
+                }
+                _ => (0, 0),
+            };
+            let seat = |busy: usize, total: usize| -> (u64, u64) {
+                // MAX - busy puts the most-generating model first and the
+                // idle one last in the group; MAX - free does the same for
+                // the free-slot count inside a busy count.
+                let free = total.saturating_sub(busy.min(total));
+                (u64::MAX - busy as u64, u64::MAX - free as u64)
+            };
             match &r.model {
                 Some(m) if m.state == "loaded" => {
-                    let (tot, busy) = m.slots.map(|s| (s.total as u32, s.busy as u32)).unwrap_or((0, 0));
-                    // Busy-first: MAX - busy puts the most-generating model
-                    // first and the idle one last in the group, whatever the
-                    // totals. The old max(1).wrapping_neg tied busy=0 with
-                    // busy=1 and let the free-slot count break the tie: a
-                    // busy model on a big total sorted UNDER an idle one on
-                    // a small total.
-                    (0, u32::MAX - busy, tot - busy.min(tot), id)
+                    let (a, b) = seat(busy, total);
+                    (0, a, b, id)
                 }
                 Some(m) if m.state == "sleeping" => (1, 0, 0, id),
                 Some(m) => {
+                    // Unloaded: the measured footprint when there is one, the
+                    // weights on disk otherwise -- biggest first.
                     let need = measured.get(&m.id).copied().unwrap_or(m.bytes);
-                    let too_big = if need > 0 && free > 0 && need > free { 1 } else { 0 };
-                    ((2 + too_big) as u8, 0, 0, id)
+                    (2, u64::MAX - need, 0, id)
                 }
                 None => {
-                    // Kokoro: loaded sits UNDER the loaded models -- the
-                    // busy-first rank tops out at u32::MAX (the idle seat)
-                    // and no free-slot count reaches it, so MAX/MAX is the
-                    // group's last seat; unloaded goes with the loadable.
-                    if r.state == "loaded" || r.state == "busy" { (0, u32::MAX, u32::MAX, id) } else { (2, 0, 0, id) }
+                    if matches!(r.state.as_str(), "loaded" | "busy") {
+                        let (a, b) = seat(busy, total);
+                        (0, a, b, id)
+                    } else {
+                        // Unloaded Kokoro: no size figure of its own, so it
+                        // sits at the bottom of the unloaded group, alpha
+                        // among the equals.
+                        (2, u64::MAX, 0, id)
+                    }
                 }
             }
         };
@@ -1739,7 +1762,7 @@ mod tests {
     }
 
     #[test]
-    fn a_loaded_kokoro_sits_under_the_loaded_models() {
+    fn a_loaded_kokoro_seats_by_its_single_slot_like_any_model() {
         // The row's own comment promises it; the key used to put it above
         // every loaded model (its busy-first rank was 0, not the group's
         // last seat).
@@ -1749,8 +1772,43 @@ mod tests {
         assert_eq!(ids, vec!["idle", "kokoro"], "{ids:?}");
     }
 
+    #[test]
+    fn idle_loaded_models_sort_by_most_free_slots_first() {
+        // The most free slots first, still after every busy model: the busy
+        // one leads whatever its total, then the idle ones by free count.
+        let app = app_with(
+            vec![loaded_model("few-free", 0, 2), loaded_model("busy", 1, 8), loaded_model("many-free", 0, 8)],
+            false,
+        );
+        let rows = app.rows();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["busy", "many-free", "few-free", "kokoro"], "{ids:?}");
+    }
+
+    #[test]
+    fn generating_models_sort_by_highest_usage_first() {
+        let app = app_with(vec![loaded_model("one-busy", 1, 8), loaded_model("three-busy", 3, 8)], false);
+        let rows = app.rows();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["three-busy", "one-busy", "kokoro"], "{ids:?}");
+    }
+
     fn unloaded_model(id: &str) -> router::Model {
         router::Model { id: id.into(), state: "unloaded".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn unloaded_models_sort_by_size_biggest_first_then_alpha() {
+        let mut big = unloaded_model("big");
+        big.bytes = 80 << 30;
+        let mut small = unloaded_model("small");
+        small.bytes = 2 << 30;
+        let app = app_with(vec![small, unloaded_model("mid"), big], false);
+        let rows = app.rows();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        // Biggest first; the zero-size ones (mid, kokoro) fall to the bottom,
+        // alpha among themselves.
+        assert_eq!(ids, vec!["big", "small", "kokoro", "mid"], "{ids:?}");
     }
 
     #[test]
