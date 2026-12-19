@@ -133,6 +133,8 @@ if [ "${1:-}" = "--tests" ]; then
   python3 -B tests/audit/test_audit.py || fails=$((fails + 1))
   echo "== tests/ai-loop (loop logic: chat log, notes, prompts, events; temp git trees, fake gh) =="
   python3 -B tests/ai-loop/test_ai_loop.py || fails=$((fails + 1))
+  echo "== tests/qa-loop (QA loop: arg shapes, gh gate, qa label, prompts, run-app skill commit; temp git trees, fake gh) =="
+  python3 -B tests/qa-loop/test_qa_loop.py || fails=$((fails + 1))
   echo "== tests/update-sync (dotfiles_update guard: dirty/unpushed abort, clean pass; temp repos) =="
   python3 -B tests/update-sync/test_update_sync.py || fails=$((fails + 1))
   echo "== tests/variant-detect (OS detection: one shared dotfiles_variant, no fork in setup.sh) =="

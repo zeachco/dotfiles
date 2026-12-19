@@ -83,6 +83,10 @@ Knobs (environment):
 
 Every log line is appended to:
   ${XDG_STATE_HOME:-~/.local/state}/ai-loop/<repo-path-with-underscores>.log
+
+bin/qa-loop reuses this file (it imports it as a module) for the loop
+mechanics, the TUI and the knobs, on top of a QA persona, an app URL and a
+hard gh/remote gate. See bin/qa-loop --help.
 """
 
 import curses
@@ -245,6 +249,15 @@ class App:
     S_TREE, S_BUILD, S_START, S_RUNNING, S_PAUSE = range(5)
     S_FINALIZE, S_DONE = 6, 7
 
+    # Hooks a reusing loop overrides (bin/qa-loop): the loop's name (header,
+    # log dir, messages), the prompt every run gets, whether the periodic
+    # refactor pass runs, and the review skill the finalize step runs on the
+    # draft PR (None skips it).
+    name = "ai-loop"
+    base_prompt = BASE_PROMPT
+    refactor_enabled = True
+    review_skill = "/skill:zeachco-code-review"
+
     def __init__(self, stdscr, repo, directive):
         global REPO
         REPO = str(repo)
@@ -284,7 +297,7 @@ class App:
     # ---- logging -------------------------------------------------------
     def _open_log(self):
         log_dir = (Path(os.environ.get("XDG_STATE_HOME", "~/.local/state"))
-                   .expanduser() / "ai-loop")
+                   .expanduser() / self.name)
         try:
             log_dir.mkdir(parents=True, exist_ok=True)
             name = re.sub(r"[/ ]", "_", str(REPO)).lstrip("_") + ".log"
@@ -308,23 +321,17 @@ class App:
     # ---- startup -------------------------------------------------------
     def setup(self):
         if which("pi") is None:
-            raise SystemExit("ai-loop: pi not found on PATH")
+            raise SystemExit(f"{self.name}: pi not found on PATH")
         rc, _ = git("rev-parse", "--is-inside-work-tree")
         if rc != 0:
-            raise SystemExit(f"ai-loop: {REPO} is not a git repository")
+            raise SystemExit(f"{self.name}: {REPO} is not a git repository")
         self.base_branch = git("rev-parse", "--abbrev-ref", "HEAD")[1] or "?"
         issues = fetch_trusted_issues()
         if issues:
             self.log("startup: trusted open issues (author, assignee, or todo label):")
             for line in issues.splitlines():
                 self.log("    " + line)
-            self.issue_block = (
-                "Consider these open issues as part of your work. Take each issue as a "
-                "markdown spec. One pass of the loop can complete an issue, so only pick "
-                "one that fits in a single pass; if it is too large, drop it and work on "
-                "something else. When you finish an issue, comment on it with the gh CLI "
-                "and close it. Do not work on any other issue.\n\n" + issues + "\n\n"
-            )
+            self.issue_block = self.issue_framing(issues)
         else:
             self.log("startup: no trusted open issues (author, assignee, or todo label)")
         if self.directive:
@@ -333,6 +340,16 @@ class App:
         self.log("hint: type a note and press Enter to steer the next run; "
                  "@<hash> tags a past commit; PageUp/PageDown scroll the log; "
                  "Ctrl+C stops the loop")
+
+    def issue_framing(self, issues):
+        """How the open-issue list is presented in every run's prompt."""
+        return (
+            "Consider these open issues as part of your work. Take each issue as a "
+            "markdown spec. One pass of the loop can complete an issue, so only pick "
+            "one that fits in a single pass; if it is too large, drop it and work on "
+            "something else. When you finish an issue, comment on it with the gh CLI "
+            "and close it. Do not work on any other issue.\n\n" + issues + "\n\n"
+        )
 
     # ---- notes ---------------------------------------------------------
     def send_note(self):
@@ -436,6 +453,51 @@ class App:
             "Before you start on something new, the user wants you to focus on "
             "these <USER>\n" + "\n---\n".join(blocks) + "\n</USER>\n\n"
         )
+
+    def build_run_prompt(self, user_block):
+        """The prompt of a normal (non-refactor) run."""
+        directive = (f"Special directive for this run: {self.directive}\n\n"
+                     if self.directive else "")
+        return self.issue_block + user_block + directive + self.base_prompt
+
+    def check_tree(self):
+        """The pre-run tree check: move to S_BUILD, or stop at S_DONE.
+
+        Uncommitted changes stop the loop, unless the previous run timed out,
+        then the leftovers are committed first. Subclasses that own extra
+        files in the tree commit them here, then call super().
+        """
+        rc, status = git("status", "--porcelain")
+        if rc != 0:
+            self.log(f"loop {self.run + 1}: WARNING could not read git status; "
+                     "continuing without the tree check")
+        if rc == 0 and status:
+            if self.timed_out:
+                self.log(f"loop {self.run + 1}: previous run timed out, "
+                         "committing leftover changes")
+                git("add", "-A")
+                rc2, out2 = git("commit", "-m",
+                                f"{self.name}: leftover changes from the timed-out run")
+                if rc2 == 0:
+                    self.log(f"loop {self.run + 1}: leftover changes committed")
+                else:
+                    self.error(f"loop {self.run + 1}: could not commit leftover "
+                               f"changes: {out2}")
+            rc, status = git("status", "--porcelain")
+            if rc == 0 and status:
+                self.error(f"loop {self.run + 1}: WARNING early exit: the repo has "
+                           "uncommitted changes (staged, unstaged, or untracked), "
+                           f"so {self.name} stops instead of starting a new run.")
+                for line in status.splitlines():
+                    self.log("    " + line)
+                self.error(f"Commit or stash the changes, then run {self.name} again.")
+                self.exit_notice = (
+                    f"{self.name}: WARNING early exit: the repo has uncommitted "
+                    f"changes, so {self.name} stopped instead of starting a new "
+                    "run. Commit or stash them, then run it again.")
+                self.state = self.S_DONE
+                return
+        self.state = self.S_BUILD
 
     # ---- pi runs -------------------------------------------------------
     def start_pi(self, prompt, label):
@@ -611,42 +673,13 @@ class App:
     # ---- state machine ---------------------------------------------------
     def step(self):
         if self.state == self.S_TREE:
-            rc, status = git("status", "--porcelain")
-            if rc != 0:
-                self.log(f"loop {self.run + 1}: WARNING could not read git status; "
-                         "continuing without the tree check")
-            if rc == 0 and status:
-                if self.timed_out:
-                    self.log(f"loop {self.run + 1}: previous run timed out, "
-                             "committing leftover changes")
-                    git("add", "-A")
-                    rc2, out2 = git("commit", "-m",
-                                    "ai-loop: leftover changes from the timed-out run")
-                    if rc2 == 0:
-                        self.log(f"loop {self.run + 1}: leftover changes committed")
-                    else:
-                        self.error(f"loop {self.run + 1}: could not commit leftover "
-                                   f"changes: {out2}")
-                rc, status = git("status", "--porcelain")
-                if rc == 0 and status:
-                    self.error(f"loop {self.run + 1}: WARNING early exit: the repo has "
-                               "uncommitted changes (staged, unstaged, or untracked), "
-                               "so ai-loop stops instead of starting a new run.")
-                    for line in status.splitlines():
-                        self.log("    " + line)
-                    self.error("Commit or stash the changes, then run ai-loop again.")
-                    self.exit_notice = (
-                        "ai-loop: WARNING early exit: the repo has uncommitted changes, "
-                        "so ai-loop stopped instead of starting a new run. Commit or "
-                        "stash them, then run ai-loop again.")
-                    self.state = self.S_DONE
-                    return
-            self.state = self.S_BUILD
+            self.check_tree()
 
         elif self.state == self.S_BUILD:
             self.run += 1
             user_block = self.build_user_block()
-            if REFACTOR_COMMITS > 0 and self.total_commits >= self.next_refactor:
+            if (self.refactor_enabled and REFACTOR_COMMITS > 0
+                    and self.total_commits >= self.next_refactor):
                 prompt = "/skill:zeachco-refactor-simplify"
                 if user_block:
                     prompt += "\n\n" + user_block
@@ -654,9 +687,7 @@ class App:
                     self.total_commits // REFACTOR_COMMITS + 1) * REFACTOR_COMMITS
                 self.log(f"loop {self.run}: refactor pass at {self.total_commits} commits")
             else:
-                directive = (f"Special directive for this run: {self.directive}\n\n"
-                             if self.directive else "")
-                prompt = self.issue_block + user_block + directive + BASE_PROMPT
+                prompt = self.build_run_prompt(user_block)
             self.start_pi(prompt, f"loop {self.run}")
 
         elif self.state == self.S_RUNNING:
@@ -721,10 +752,12 @@ class App:
                 "refactors, then everything else. Use the gh CLI to read the commit "
                 "history and to update the PR description. Do not change any code.",
             ),
-            lambda: self.fin_run_pi("finalize: review",
-                                    f"/skill:zeachco-code-review {self.fin_pr}"),
-            self.fin_checkout_base,
         ]
+        if self.review_skill:
+            self.fin_steps.append(
+                lambda: self.fin_run_pi("finalize: review",
+                                        f"{self.review_skill} {self.fin_pr}"))
+        self.fin_steps.append(self.fin_checkout_base)
         self.state = self.S_FINALIZE
 
     def advance_finalize(self):
@@ -761,7 +794,7 @@ class App:
         proc = subprocess.run(
             ["gh", "pr", "create", "--draft",
              "--base", self.base_branch, "--head", self.tmp_branch,
-             "--title", f"ai-loop: {self.total_commits} improvement commits",
+             "--title", f"{self.name}: {self.total_commits} improvement commits",
              "--body", f"The loop reached {MAX_COMMITS} commits on top of "
                        f"{self.base_branch}. The description is filled in by the "
                        "next step."],
@@ -820,7 +853,7 @@ class App:
             self.S_FINALIZE: "finalizing",
             self.S_DONE: "stopped",
         }.get(self.state, "?")
-        head = (f" ai-loop  run #{self.run}  branch {self.base_branch}  "
+        head = (f" {self.name}  run #{self.run}  branch {self.base_branch}  "
                 f"commits {self.total_commits}/{MAX_COMMITS}  "
                 f"refactor at {self.next_refactor}  state: {state_txt}")
         if self.notes:
@@ -964,7 +997,7 @@ class App:
             # kill_pi is a no-op once the run is over, so the stop paths merge.
             if self.stop_requested or self.state == self.S_DONE:
                 self.kill_pi()
-                self.log("ai-loop: stopped.")
+                self.log(f"{self.name}: stopped.")
                 return
             time.sleep(self.TICK_SLEEP)
 

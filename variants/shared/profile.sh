@@ -156,6 +156,15 @@ alias secrets="pp"
 ai-loop() {
   "$DOT_DIR/bin/ai-loop" "$@"
 }
+# The QA sibling of ai-loop: a zero-knowledge QA agent forever on one project
+# (bin/qa-loop). It opens the app with the browse MCP, walks every flow as a
+# first-time user, files every concern as a GitHub issue (label qa), then fixes
+# one open issue per pass. How to run the app is recorded in the project skill
+# .agents/skills/run-app/, so later iterations start faster. Needs gh, a remote
+# and gh auth. Usage: qa-loop [repo_dir] [url] [directive]
+qa-loop() {
+  "$DOT_DIR/bin/qa-loop" "$@"
+}
 # One-shot UX review of a project through opencode: the AI crawls the app
 # with the browse MCP as a new user, judges the screenshots (not the markup),
 # and ends with an improvement plan. No code is changed.
