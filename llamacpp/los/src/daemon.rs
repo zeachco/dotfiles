@@ -608,85 +608,8 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
                 ));
                 json!({"ok": true, "freed": freed})
             }
-            "drain" => {
-                let snap = gather(&url);
-                let mut errors = Vec::new();
-                let mut drained = 0usize;
-                let mut names: Vec<String> = Vec::new();
-                for m in resident_ids(&snap) {
-                    match router::unload(&url, &m, Duration::from_secs(30)) {
-                        Ok(()) => {
-                            drained += 1;
-                            names.push(m);
-                        }
-                        Err(e) => errors.push(format!("{m}: {e}")),
-                    }
-                }
-                if let Some(t) = &snap.tts
-                    && t.loaded
-                    && t.busy == 0
-                {
-                    match tts::control("unload") {
-                        Ok(()) => {
-                            drained += 1;
-                            names.push("kokoro".into());
-                        }
-                        Err(e) => errors.push(format!("kokoro: {e}")),
-                    }
-                }
-                // The one line that answers "what drained the box" -- kokoro
-                // included: without it, an unload from a drain left no trace.
-                log(&format!(
-                    "op: drain{} -> {} ({})",
-                    if errors.is_empty() { "" } else { " with errors" },
-                    drained,
-                    names.join(", ")
-                ));
-                if errors.is_empty() {
-                    json!({"ok": true, "drained": drained})
-                } else {
-                    json!({"ok": false, "error": errors.join("; ")})
-                }
-            }
-            "drain-idle" => {
-                let snap = gather(&url);
-                let mut errors = Vec::new();
-                let mut drained = 0usize;
-                let mut names: Vec<String> = Vec::new();
-                for m in snap.models.iter().filter(|m| m.state == "loaded") {
-                    match m.slots {
-                        Some(s) if s.busy == 0 => {
-                            if router::unload(&url, &m.id, Duration::from_secs(30)).is_ok() {
-                                drained += 1;
-                                names.push(m.id.clone());
-                            } else {
-                                errors.push(m.id.clone());
-                            }
-                        }
-                        Some(_) => {} // generating: leave it
-                        None => {}    // unknown: leave it
-                    }
-                }
-                if let Some(t) = &snap.tts
-                    && t.loaded
-                    && t.busy == 0
-                    && tts::control("unload").is_ok()
-                {
-                    drained += 1;
-                    names.push("kokoro".into());
-                }
-                log(&format!(
-                    "op: drain-idle{} -> {} ({})",
-                    if errors.is_empty() { "" } else { " with errors" },
-                    drained,
-                    names.join(", ")
-                ));
-                if errors.is_empty() {
-                    json!({"ok": true, "drained": drained})
-                } else {
-                    json!({"ok": false, "error": format!("could not unload: {}", errors.join(", "))})
-                }
-            }
+            "drain" => drain(&url, false),
+            "drain-idle" => drain(&url, true),
             "restart" => {
                 d.op_begin("", "restarting");
                 let result = restart_router();
@@ -746,6 +669,68 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
             }
             _ => json!({"ok": false, "error": format!("unknown op: {op}")}),
         }
+    }
+}
+
+/// Both drain ops, one body: the target list is the only difference --
+/// `drain` unloads everything resident, `drain-idle` only the loaded models
+/// whose slots are all free (a generating model and an unknown slot state are
+/// left alone). Kokoro rides along when nothing is speaking, in both.
+///
+/// A refused unload keeps its reason (`{model}: {reason}`) in both: the old
+/// drain-idle collected bare ids wrapped in "could not unload", and dropped a
+/// failed kokoro unload entirely -- a silent failure is worse than a refused
+/// op.
+fn drain(url: &str, idle: bool) -> Value {
+    let snap = gather(url);
+    let targets: Vec<String> = if idle {
+        snap.models
+            .iter()
+            .filter(|m| m.state == "loaded" && m.slots.map(|s| s.busy == 0).unwrap_or(false))
+            .map(|m| m.id.clone())
+            .collect()
+    } else {
+        resident_ids(&snap)
+    };
+    let mut errors = Vec::new();
+    let mut drained = 0usize;
+    let mut names: Vec<String> = Vec::new();
+    for m in &targets {
+        match router::unload(url, m, Duration::from_secs(30)) {
+            Ok(()) => {
+                drained += 1;
+                names.push(m.clone());
+            }
+            Err(e) => errors.push(format!("{m}: {e}")),
+        }
+    }
+    // Kokoro: one sentence at a time, so it owns a single slot; unload it
+    // only when nothing is speaking.
+    if let Some(t) = &snap.tts
+        && t.loaded
+        && t.busy == 0
+    {
+        match tts::control("unload") {
+            Ok(()) => {
+                drained += 1;
+                names.push("kokoro".into());
+            }
+            Err(e) => errors.push(format!("kokoro: {e}")),
+        }
+    }
+    // The one line that answers "what drained the box" -- kokoro included:
+    // without it, an unload from a drain left no trace.
+    log(&format!(
+        "op: {}{} -> {} ({})",
+        if idle { "drain-idle" } else { "drain" },
+        if errors.is_empty() { "" } else { " with errors" },
+        drained,
+        names.join(", ")
+    ));
+    if errors.is_empty() {
+        json!({"ok": true, "drained": drained})
+    } else {
+        json!({"ok": false, "error": errors.join("; ")})
     }
 }
 

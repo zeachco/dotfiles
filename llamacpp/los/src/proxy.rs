@@ -25,7 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use crate::{config, gpu, http, router};
+use crate::{config, gpu, http, overrides, router};
 
 /// How long the router's model list is reused (the node autorouter's
 /// MODELS_CACHE_MS): routing decisions and slot views read it per request.
@@ -36,6 +36,12 @@ const LOAD_POLL: Duration = Duration::from_secs(2);
 const LOAD_WAIT: Duration = Duration::from_secs(120);
 /// The request body ceiling (the node autorouter's 256 MiB).
 const MAX_BODY: usize = 256 * 1024 * 1024;
+/// The request line and each header line, and the whole head with them: a
+/// client that never sends a newline would otherwise grow the read buffer
+/// without bound (the node autorouter's parser capped headers too). The 64 KiB
+/// total matches http.rs's cap on response headers.
+const MAX_HEAD_LINE: usize = 16 * 1024;
+const MAX_HEAD_TOTAL: usize = 64 * 1024;
 /// A lease token is shown by its first 8 characters in the view and gone lists.
 const TOKEN_DISPLAY_LEN: usize = 8;
 /// The arbiter's ceiling on outstanding leases.
@@ -58,28 +64,11 @@ fn now_ms() -> u64 {
 }
 
 // ---- the overrides file ------------------------------------------------------------
-
-/// The autorouter's overrides file (see config::autorouter_overrides): what the
-/// los TUI writes -- `default` (what `auto` loads and prefers), `excluded`
-/// (auto-load off: `auto` never picks the model), `unlisted` (out of the
-/// auto-* tiers). Read fresh on every decision: the file is tiny, and a TUI
-/// edit must land on the very next request.
-#[derive(Clone, Debug, Default, serde::Deserialize)]
-struct Overrides {
-    #[serde(default)]
-    default: Option<String>,
-    #[serde(default)]
-    excluded: Vec<String>,
-    #[serde(default)]
-    unlisted: Vec<String>,
-}
-
-fn read_overrides() -> Overrides {
-    std::fs::read_to_string(config::autorouter_overrides())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
-}
+//
+// The file's shape lives in overrides.rs -- one definition for every reader
+// and writer (the TUI's menu, the delete op's forget, this proxy). The proxy
+// reads it fresh on every decision: the file is tiny, and a TUI edit must
+// land on the very next request.
 
 // ---- the routing policy --------------------------------------------------------------
 
@@ -94,12 +83,14 @@ struct Decision {
 }
 
 /// One tier's decision: the first member (preference order) the router reports
-/// resident. `missing` lists the members the router knows but has not loaded,
+/// resident. `members` is the tier minus the unlisted overrides, in preference
+/// order; `missing` lists the members the router knows but has not loaded,
 /// `unknown` the ones it lacks (the node autorouter's observeTier()).
 struct TierDecision {
     alias: String,
     target: Option<String>,
     card: Option<router::Model>,
+    members: Vec<String>,
     resident: Vec<String>,
     missing: Vec<String>,
     unknown: Vec<String>,
@@ -133,7 +124,7 @@ impl Proxy {
     }
 
     fn decide(&self, models: &[router::Model]) -> Decision {
-        let ov = read_overrides();
+        let ov = overrides::read();
         let by_id = |id: &str| models.iter().find(|m| m.id == id).cloned();
         let excluded = |id: &str| ov.excluded.iter().any(|x| x == id);
         let candidates: Vec<router::Model> = models
@@ -215,7 +206,7 @@ impl Proxy {
     /// load the effective default (the overrides file wins over the env) and
     /// wait for it. Err(message) is the 503 the client gets.
     fn route(&self) -> Result<Decision, String> {
-        let def = read_overrides().default.unwrap_or_else(config::auto_default);
+        let def = overrides::read().default.unwrap_or_else(config::auto_default);
         let obs = self.decide(&self.models(false));
         if !obs.candidates.is_empty() {
             return Ok(obs);
@@ -249,7 +240,7 @@ impl Proxy {
     /// One tier's decision: members = the tier minus the unlisted overrides;
     /// the first resident member wins.
     fn decide_tier(&self, alias: &str, models: &[router::Model]) -> TierDecision {
-        let ov = read_overrides();
+        let ov = overrides::read();
         let members: Vec<String> = config::tiers()
             .into_iter()
             .find(|(a, _)| a == alias)
@@ -270,6 +261,7 @@ impl Proxy {
             alias: alias.to_string(),
             target: target.clone(),
             card,
+            members: members.clone(),
             missing: members.iter().filter(|id| state(id).is_some() && !resident.contains(id)).cloned().collect(),
             unknown: members.iter().filter(|id| state(id).is_none()).cloned().collect(),
             resident,
@@ -526,23 +518,42 @@ fn handle_conn(stream: TcpStream, proxy: &Proxy) -> io::Result<()> {
     if reader.read_line(&mut req_line)? == 0 {
         return Ok(());
     }
+    if req_line.len() > MAX_HEAD_LINE {
+        return reject_head(&mut reader, "request line too large");
+    }
     let mut parts = req_line.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let target = parts.next().unwrap_or("/").to_string();
     let path = target.split('?').next().unwrap_or("/").to_string();
 
     let mut headers: Vec<(String, String)> = Vec::new();
+    let mut head_len = 0usize;
     loop {
         let mut line = String::new();
         let n = reader.read_line(&mut line)?;
         if n == 0 || line == "\r\n" || line == "\n" {
             break;
         }
+        head_len += n;
+        if line.len() > MAX_HEAD_LINE || head_len > MAX_HEAD_TOTAL {
+            return reject_head(&mut reader, "request head too large");
+        }
         if let Some((k, v)) = line.split_once(':') {
             headers.push((k.trim().to_string(), v.trim().to_string()));
         }
     }
-    let body = read_body(&mut reader, &headers)?;
+    let body = match read_body(&mut reader, &headers) {
+        Ok(b) => b,
+        // The body is over the ceiling, or a chunk size is not hex: the client
+        // gets the HTTP answer, not a dropped connection -- a reset reads as a
+        // dead router. (A connection that broke mid-body maps here too; the
+        // answer write simply fails on a socket that is already gone.)
+        Err((status, message)) => {
+            log(&format!("req: {method} {path} {status} {message}"));
+            let _ = write_json(reader.get_mut(), status, &json!({"error": {"message": message, "type": "invalid_request_error"}}));
+            return Ok(());
+        }
+    };
     let req = Request { method, path, target, headers, body };
 
     let started = Instant::now();
@@ -563,31 +574,34 @@ struct Failed {
 }
 
 /// Read the request body: Content-Length, or chunked (de-chunked to memory;
-/// the 256 MiB ceiling applies to both).
-fn read_body(reader: &mut BufReader<TcpStream>, headers: &[(String, String)]) -> io::Result<Vec<u8>> {
+/// the 256 MiB ceiling applies to both). Err is the HTTP answer a refused
+/// body deserves: (413, over the ceiling) or (400, a chunk size that is not
+/// hex) -- dropping the connection instead reads as a dead router.
+fn read_body(reader: &mut BufReader<TcpStream>, headers: &[(String, String)]) -> Result<Vec<u8>, (u16, &'static str)> {
     let header = |name: &str| {
         headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.clone())
     };
+    let broken = || (400u16, "could not read the request body");
     if header("transfer-encoding").map(|v| v.to_lowercase().contains("chunked")).unwrap_or(false) {
         let mut out = Vec::new();
         loop {
             let mut size_line = String::new();
-            if reader.read_line(&mut size_line)? == 0 {
+            if reader.read_line(&mut size_line).map_err(|_| broken())? == 0 {
                 break;
             }
             let size = usize::from_str_radix(size_line.trim().split(';').next().unwrap_or("").trim(), 16)
-                .map_err(|_| bad_request("bad chunk size"))?;
+                .map_err(|_| (400, "bad chunk size"))?;
             if size == 0 {
                 break;
             }
             if out.len() + size > MAX_BODY {
-                return Err(bad_request("request body too large"));
+                return Err((413, "request body too large"));
             }
             let mut data = vec![0u8; size];
-            reader.read_exact(&mut data)?;
+            reader.read_exact(&mut data).map_err(|_| broken())?;
             let mut crlf = [0u8; 2];
             let _ = reader.read_exact(&mut crlf);
             out.extend_from_slice(&data);
@@ -599,15 +613,27 @@ fn read_body(reader: &mut BufReader<TcpStream>, headers: &[(String, String)]) ->
         return Ok(Vec::new());
     }
     if len > MAX_BODY {
-        return Err(bad_request("request body too large"));
+        return Err((413, "request body too large"));
     }
     let mut data = vec![0u8; len];
-    reader.read_exact(&mut data)?;
+    reader.read_exact(&mut data).map_err(|_| broken())?;
     Ok(data)
 }
 
 fn bad_request(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_string())
+}
+
+/// The head went past its cap: answer 431 and drop the connection. The client
+/// may still be writing; the close is the answer.
+fn reject_head(reader: &mut BufReader<TcpStream>, note: &str) -> io::Result<()> {
+    log(&format!("req: 431 {note}"));
+    let _ = write_json(
+        reader.get_mut(),
+        431,
+        &json!({"error": {"message": note, "type": "invalid_request_error", "code": "head_too_large"}}),
+    );
+    Ok(())
 }
 
 /// Route one request to its handler. The Ok value is the log's "what" column
@@ -618,7 +644,7 @@ fn dispatch(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<Stri
         ("GET", "/v1/models") | ("GET", "/models") => {
             let models = proxy.models(false);
             let decision = proxy.decide(&models);
-            let ov = read_overrides();
+            let ov = overrides::read();
             let config_value = json!({
                 "default": ov.default.clone().unwrap_or_else(config::auto_default),
                 "main": ov.default.clone().unwrap_or_else(config::auto_main),
@@ -628,14 +654,6 @@ fn dispatch(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<Stri
             let mut data = vec![alias_card(&decision, "auto", &proxy.upstream, &config_value)];
             for (alias, _) in config::tiers() {
                 let t = proxy.decide_tier(&alias, &models);
-                let members: Vec<String> = config::tiers()
-                    .into_iter()
-                    .find(|(a, _)| a == &alias)
-                    .map(|(_, ids)| ids)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|id| !ov.unlisted.iter().any(|x| x == id))
-                    .collect();
                 let mut card = alias_card(
                     &Decision {
                         target: t.target.clone(),
@@ -651,7 +669,7 @@ fn dispatch(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<Stri
                 card["routing"] = json!({
                     "target": t.target,
                     "reason": t.reason,
-                    "members": members,
+                    "members": t.members,
                     "resident": t.resident,
                     "missing": t.missing,
                 });
@@ -664,7 +682,7 @@ fn dispatch(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<Stri
         ("GET", "/v1/routing") | ("GET", "/routing") => {
             let models = proxy.models(false);
             let decision = proxy.decide(&models);
-            let ov = read_overrides();
+            let ov = overrides::read();
             let mut tiers = serde_json::Map::new();
             for (alias, _) in config::tiers() {
                 let t = proxy.decide_tier(&alias, &models);
@@ -959,7 +977,7 @@ fn model_load(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<St
         .map_err(io_fail)?;
         return Ok(format!("load auto already-resident {target}"));
     }
-    let def = read_overrides().default.unwrap_or_else(config::auto_default);
+    let def = overrides::read().default.unwrap_or_else(config::auto_default);
     let body = json!({"model": def}).to_string();
     // A non-2xx is NOT an error: an already-loading or already-resident model
     // still ends up loaded; the client polls.
@@ -1490,6 +1508,8 @@ fn reason(status: u16) -> &'static str {
         404 => "Not Found",
         408 => "Request Timeout",
         409 => "Conflict",
+        413 => "Payload Too Large",
+        431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
