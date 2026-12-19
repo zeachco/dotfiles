@@ -265,6 +265,15 @@ class PromptTest(LoopTest):
         prompt = app.build_run_prompt("")
         self.assertIn("No URL was given", prompt)
 
+    def test_prompt_asks_for_responsive_validation(self):
+        app = self.make_app()
+        prompt = app.build_run_prompt("")
+        self.assertIn("responsive web skill", prompt)
+        self.assertIn("setviewport", prompt)
+        self.assertIn("375x667", prompt)
+        self.assertIn("1920x1080", prompt)
+        self.assertIn("edge cases", prompt)
+
     def test_user_block_and_directive_survive(self):
         app = self.make_app(directive="focus on signup")
         app.notes = ["check the empty state"]

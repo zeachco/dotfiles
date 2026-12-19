@@ -1384,23 +1384,40 @@ impl Upstream {
     }
 
     /// The whole body, whatever the framing (only for responses small enough
-    /// to hold: JSON answers, error bodies).
+    /// to hold: JSON answers, error bodies). The request body's ceiling
+    /// (MAX_BODY) bounds it too: this is an allocation site, and a
+    /// content-length past the ceiling would die on the spot -- an
+    /// allocation failure aborts the process, and with it the daemon, the
+    /// control API and the replay.
     fn read_whole(&mut self) -> io::Result<Vec<u8>> {
         if self.chunked {
             let mut dec = ChunkDecoder { reader: &mut self.reader };
             let mut out = Vec::new();
             while let Some(chunk) = dec.next_chunk()? {
                 out.extend_from_slice(&chunk);
+                if out.len() > MAX_BODY {
+                    return Err(bad_request("response body too large"));
+                }
             }
             return Ok(out);
         }
         if let Some(len) = self.content_length {
+            if len > MAX_BODY {
+                return Err(bad_request("response body too large"));
+            }
             let mut data = vec![0u8; len];
             self.reader.read_exact(&mut data)?;
             return Ok(data);
         }
+        // No length and no chunking: read to the close, bounded -- a
+        // close-delimited body past the ceiling is a broken answer, not a
+        // buffer to grow.
         let mut out = Vec::new();
-        self.reader.read_to_end(&mut out)?;
+        let mut bounded = (&mut self.reader).take(MAX_BODY as u64 + 1);
+        bounded.read_to_end(&mut out)?;
+        if out.len() > MAX_BODY {
+            return Err(bad_request("response body too large"));
+        }
         Ok(out)
     }
 }
@@ -1439,17 +1456,29 @@ fn forward(proxy: &Proxy, req: &Request, target: &str, body: &[u8]) -> Result<Up
     stream.flush().map_err(io_fail)?;
 
     let mut reader = BufReader::new(stream);
+    // The response side gets the same bounds as the request side: the cap
+    // binds DURING the read (take stops at the cap), so a router -- or
+    // anything answering in its place -- that never sends a newline cannot
+    // grow the daemon's read buffer without bound.
     let mut status_line = String::new();
-    if reader.read_line(&mut status_line).map_err(io_fail)? == 0 {
+    if (&mut reader).take(MAX_LINE as u64 + 1).read_line(&mut status_line).map_err(io_fail)? == 0 {
         return Err(Failed { status: 502, note: "the router closed before answering".into() });
+    }
+    if status_line.len() > MAX_LINE {
+        return Err(Failed { status: 502, note: "the router's status line is too large".into() });
     }
     let status = status_line.split_whitespace().nth(1).and_then(|c| c.parse::<u16>().ok()).unwrap_or(502);
     let mut headers: Vec<(String, String)> = Vec::new();
+    let mut head_len = 0usize;
     loop {
         let mut line = String::new();
-        let n = reader.read_line(&mut line).map_err(io_fail)?;
+        let n = (&mut reader).take(MAX_LINE as u64 + 1).read_line(&mut line).map_err(io_fail)?;
         if n == 0 || line == "\r\n" || line == "\n" {
             break;
+        }
+        head_len += n;
+        if line.len() > MAX_LINE || head_len > MAX_HEAD_TOTAL {
+            return Err(Failed { status: 502, note: "the router's response head is too large".into() });
         }
         if let Some((k, v)) = line.split_once(':') {
             headers.push((k.trim().to_string(), v.trim().to_string()));
@@ -1477,14 +1506,27 @@ fn raw_response(stream: &mut TcpStream, up: &mut Upstream, target: Option<&str>)
             write_chunk(stream, &chunk)?;
         }
         write_chunk_end(stream)?;
-    } else if let Some(len) = up.content_length {
-        let mut data = vec![0u8; len];
-        up.reader.read_exact(&mut data)?;
-        stream.write_all(&data)?;
     } else {
-        let mut data = Vec::new();
-        up.reader.read_to_end(&mut data)?;
-        stream.write_all(&data)?;
+        // With or without a content-length: stream in bounded slices. The
+        // old shape allocated the whole body up front -- a content-length
+        // past what the box can hold would die on the spot, and an
+        // allocation failure aborts the process (the daemon, the control
+        // API and the replay with it). Streaming costs nothing here:
+        // loopback, one connection.
+        let mut left = up.content_length.unwrap_or(usize::MAX);
+        let mut buf = [0u8; 64 * 1024];
+        while left > 0 {
+            let want = buf.len().min(left);
+            let n = up.reader.read(&mut buf[..want])?;
+            if n == 0 {
+                break;
+            }
+            stream.write_all(&buf[..n])?;
+            left -= n;
+        }
+        if up.content_length.is_some() && left > 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the router closed mid-body"));
+        }
     }
     stream.flush()
 }
@@ -1565,8 +1607,16 @@ struct ChunkDecoder<'a, R: BufRead> {
 impl<R: BufRead> ChunkDecoder<'_, R> {
     fn next_chunk(&mut self) -> io::Result<Option<Vec<u8>>> {
         let mut size_line = String::new();
-        if self.reader.read_line(&mut size_line)? == 0 {
+        // The size line is a line the request parser reads too: the cap binds
+        // DURING the read, the same rule the request side keeps -- an
+        // upstream that never sends a newline cannot grow the buffer without
+        // bound.
+        let n = (&mut *self.reader).take(MAX_LINE as u64 + 1).read_line(&mut size_line)?;
+        if n == 0 {
             return Ok(None);
+        }
+        if size_line.len() > MAX_LINE {
+            return Err(bad_request("chunk size line too large"));
         }
         let size = usize::from_str_radix(size_line.trim().split(';').next().unwrap_or("").trim(), 16)
             .map_err(|_| bad_request("bad chunk size"))?;

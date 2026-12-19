@@ -55,6 +55,29 @@ function json(res, status, obj) {
 	res.end(body);
 }
 
+/**
+ * The pathological upstream answers the limit tests need: raw bytes on the
+ * socket, because node's response writer would validate them.
+ *   head   -- a status line plus a header line past the 16 KiB per-line cap
+ *   length -- a JSON answer declaring usize::MAX as its content-length (an
+ *            allocation of that size aborts the process on the reading side)
+ *   chunk  -- a chunked answer whose first size line never ends
+ * The socket is always ended: a dripping variant would need the test to hold
+ * it open, and the caps are pinned by the daemon's log line either way.
+ */
+function badAnswer(res, mode) {
+	const sock = res.socket;
+	if (mode === "head") {
+		sock.write(`HTTP/1.1 200 OK\r\nx-big: ${"x".repeat(32 * 1024)}\r\ncontent-length: 2\r\n\r\n{}`);
+	} else if (mode === "length") {
+		sock.write("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 18446744073709551615\r\n\r\n");
+	} else if (mode === "chunk") {
+		sock.write("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n");
+		sock.write("x".repeat(64 * 1024));
+	}
+	sock.end();
+}
+
 function readBody(req) {
 	return new Promise((resolve, reject) => {
 		const chunks = [];
@@ -66,7 +89,7 @@ function readBody(req) {
 
 /** The fake llama.cpp router. `state` is the mutable test surface. */
 export async function startFakeUpstream() {
-	const state = { models: [], busy: [], loads: [], sse: false, lastChat: null };
+	const state = { models: [], busy: [], loads: [], sse: false, lastChat: null, bad: null };
 	const server = http.createServer(async (req, res) => {
 		const url = new URL(req.url, "http://fake-upstream");
 		try {
@@ -91,6 +114,7 @@ export async function startFakeUpstream() {
 					parsed = JSON.parse(raw.toString("utf8"));
 				} catch { /* the router only forwards what it parsed */ }
 				state.lastChat = parsed;
+				if (state.bad) return badAnswer(res, state.bad);
 				if (state.sse) {
 					res.writeHead(200, { "content-type": "text/event-stream" });
 					const chunk = (content) =>

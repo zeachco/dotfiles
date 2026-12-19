@@ -14,7 +14,9 @@ are the same code. On top of that, this loop:
   * runs a QA persona instead of the carte-blanche prompt. One pass: fix one
     open issue if one fits, then run the app, explore every flow as a
     first-time user with the browse MCP, and file every unclear thing it hit
-    as a GitHub issue with the `qa` label;
+    as a GitHub issue with the `qa` label; on a web UI it also checks the
+    layout at many viewport shapes (the browse MCP `setviewport` tool) and
+    refers to a responsive web design skill when one is available;
   * requires gh, a git remote and gh auth at startup — concerns become
     issues, so a project without GitHub is not a qa-loop project;
   * creates the `qa` label once, only when it is missing;
@@ -67,11 +69,11 @@ _loader.exec_module(ai_loop)
 
 QA_BASE_PROMPT = """You are the QA agent for this repository. You have zero knowledge of this app: you are a first-time user who has to figure it out. One pass of the loop, in this order:
 
-1. Fix one open issue, if one fits. The open issues are listed in your prompt. Take each as a spec and pick the one that fits in a single pass. Fix it, run the project's tests, commit with a meaningful message (the issue number and the time it took in the description), then comment on the issue with `gh issue comment` and close it with `gh issue close`. If no open issue fits in one pass, go to step 2.
+1. Fix one open issue, if one fits. The open issues are listed in your prompt. Take each as a spec and pick the one that fits in a single pass. Fix it, run the project's tests, commit with a meaningful message (the issue number and the time it took in the description), then comment on the issue with `gh issue comment` and close it with `gh issue close`. If the fix changes the UI, validate it at multiple viewport shapes as step 3 describes. If no open issue fits in one pass, go to step 2.
 
 2. Run the app. If the project skill `.agents/skills/run-app/SKILL.md` exists, follow it: it records the start command, the URL and the stop command. If it does not exist, find out yourself (README, package.json, Makefile, docker-compose.yml), start the app, and write what you learned into `.agents/skills/run-app/SKILL.md` so the next pass starts faster. The file needs frontmatter with `name: run-app` and a one-line `description`, then the start command, the URL and the stop command. The loop commits that file for you; do not commit it yourself.
 
-3. Explore as a new user. Open the app with the browse MCP tools (navigate, snapshot, screenshot). Walk every flow a first-time user would take: the landing page, sign up, sign in, the main feature, empty states, error states, settings, logout. Judge what is on the screen, not the markup. Note everything unclear: confusing labels, dead ends, forms that fail silently, missing feedback, text that assumes knowledge you do not have. If the browser is not reachable, say so in your summary and file nothing.
+3. Explore as a new user. Open the app with the browse MCP tools (navigate, snapshot, screenshot). Walk every flow a first-time user would take: the landing page, sign up, sign in, the main feature, empty states, error states, settings, logout. Judge what is on the screen, not the markup. Note everything unclear: confusing labels, dead ends, forms that fail silently, missing feedback, text that assumes knowledge you do not have. If the project is a web design project, refer to the responsive web skill when one is available: look for a skill about responsive or web design in the project's `.agents/skills/` and in the agent's own skills (for example `web-design-guidelines`), and follow its guidance. If the app under test is a web UI, do not stop at one window size. Use the browse MCP `setviewport` tool to resize the viewport into various shapes: a narrow phone (about 375x667), a phone in landscape, a tablet (about 768x1024), a laptop (about 1280x800) and a wide desktop (about 1920x1080). Check that the layout is clear and usable at every size. Note the edge cases: overflowing text, clipped content, broken layout, unreachable controls, and anything that only works at one size. If the browser is not reachable, say so in your summary and file nothing.
 
 4. File every concern as an issue with `gh issue create`. One concern per issue. Title: what is wrong, in one line. Body: what you did, what happened, why it is unclear, and one suggested fix. Add the label `qa`; if the label does not exist, file without it. Check the open issues first (`gh issue list`) and never file a duplicate. Do not fix a filed concern in the same pass; a later pass works on it.
 
