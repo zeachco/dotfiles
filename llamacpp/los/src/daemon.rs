@@ -382,7 +382,7 @@ fn tick(d: &Arc<Daemon>) {
 /// --metrics (every probe fails): the last readout stays rather than flicker.
 fn sample_speed(d: &Arc<Daemon>) {
     // The loaded set and the busy set from the latest snapshot, cloned under
-    // the lock and released before any probe runs.
+    // their lock and released before anything else runs.
     let (loaded, busy): (Vec<String>, Vec<String>) = {
         let latest = d.latest.lock().unwrap();
         let models = latest.as_ref().map(|s| s.models.as_slice()).unwrap_or_default();
@@ -395,14 +395,9 @@ fn sample_speed(d: &Arc<Daemon>) {
                 .collect(),
         )
     };
-    let mut speed = d.speed.lock().unwrap();
-    if loaded.is_empty() {
-        speed.prev.clear();
-        speed.rates.clear();
-        speed.total = None;
-        speed.sessions.clear();
-        return;
-    }
+    // The probes run BEFORE the speed lock is taken: each is an HTTP call of
+    // up to 2 s and the sampler runs every loop iteration, so a status reader
+    // (the "status" op below, the TUI) must not queue behind them.
     let samples: Vec<(String, Option<metrics::Totals>)> = std::thread::scope(|s| {
         let handles: Vec<_> = loaded
             .iter()
@@ -417,6 +412,15 @@ fn sample_speed(d: &Arc<Daemon>) {
             .collect();
         handles.into_iter().filter_map(|h| h.join().ok()).collect()
     });
+    let mut speed = d.speed.lock().unwrap();
+    if loaded.is_empty() {
+        speed.prev.clear();
+        // Nothing loaded: the sampler is idle, keep the readouts empty.
+        speed.rates.clear();
+        speed.total = None;
+        speed.sessions.clear();
+        return;
+    }
     let now = unix_now();
     let mut answered = false;
     let mut prev = BTreeMap::new();
