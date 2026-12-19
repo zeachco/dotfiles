@@ -655,7 +655,9 @@ fn draw(frame: &mut Frame, app: &mut App) {
     draw_footer(frame, chunks[3], app);
 
     if app.menu.is_some() {
-        draw_menu(frame, area, app);
+        // The menu acts on the row under the cursor, so it opens over the list
+        // column it came from, not over the whole application.
+        draw_menu(frame, body[0], app);
     }
     if app.confirm.is_some() {
         draw_confirm(frame, area, app);
