@@ -663,7 +663,7 @@ fn draw(frame: &mut Frame, app: &mut App) {
         draw_confirm(frame, area, app);
     }
     if app.show_help {
-        draw_help(frame, area);
+        draw_help(frame, area, app);
     }
 }
 
@@ -1390,9 +1390,29 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(Line::from(spans)), cols[0]);
 }
 
-fn draw_help(frame: &mut Frame, area: Rect) {
+/// The F1 help. The first two lines are the version stamps of BOTH sides: the
+/// TUI's own and the daemon's, so a daemon that was never restarted after a
+/// rebuild is visible at a glance. A mismatch (or a daemon with no stamp, or
+/// none running) shows yellow; a match shows green.
+fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
+    let (daemon_stamp, daemon_style) = if !app.daemon_up {
+        ("offline (direct read)".to_string(), *YEL)
+    } else {
+        match &app.daemon_version {
+            Some(v) if v == crate::VERSION => (v.clone(), *GRN),
+            Some(v) => (v.clone(), *YEL),
+            None => ("no version stamp".to_string(), *YEL),
+        }
+    };
     let text = vec![
-        Line::from(Span::styled(format!("los {}", crate::VERSION), *BOLD)),
+        Line::from(vec![
+            Span::styled("tui     los ", *DIM),
+            Span::styled(crate::VERSION, *BOLD),
+        ]),
+        Line::from(vec![
+            Span::styled("daemon  los ", *DIM),
+            Span::styled(daemon_stamp, daemon_style),
+        ]),
         Line::from(""),
         Line::from("  type               filter as you type; backspace edits"),
         Line::from("  up/down            move               home/end top/bottom"),
