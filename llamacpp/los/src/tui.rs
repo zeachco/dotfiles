@@ -1560,16 +1560,8 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                     let tx = app.tx.clone();
                     app.busy = Some("restarting the los daemon...".into());
                     std::thread::spawn(move || {
-                        let st = if config::is_mac() {
-                            std::process::Command::new("launchctl")
-                                .args(["kickstart", "-k", &format!("gui/{}/com.zeachco.los", config::uid())])
-                                .status()
-                        } else {
-                            std::process::Command::new("systemctl").args(["--user", "restart", "los.service"]).status()
-                        };
-                        let done = match st {
-                            Ok(s) if s.success() => "los daemon restarted".to_string(),
-                            Ok(_) => "could not restart the los daemon -- see the unit's logs".to_string(),
+                        let done = match config::restart_service(config::los_unit()) {
+                            Ok(()) => "los daemon restarted".to_string(),
                             Err(e) => format!("could not restart the los daemon: {e}"),
                         };
                         let _ = tx.send(Msg::Done(done));

@@ -334,8 +334,41 @@ pub fn router_unit() -> &'static str {
     "llama-router.service"
 }
 
+/// The los daemon's own unit -- the TUI's ^u restarts it after a rebuild.
+pub fn los_unit() -> &'static str {
+    "los.service"
+}
+
 pub fn launchd_target(unit: &str) -> String {
     format!("gui/{}/com.zeachco.{}", uid(), unit.trim_end_matches(".service"))
+}
+
+/// Restart a service unit: the systemd user unit on Linux, the launchd target
+/// on macOS. `los restart`, the daemon's restart op and the TUI's ^u all go
+/// through here, so the platform switch lives in exactly one place.
+pub fn restart_service(unit: &str) -> Result<(), String> {
+    if is_mac() {
+        let target = launchd_target(unit);
+        let status = std::process::Command::new("launchctl")
+            .args(["kickstart", "-k", &target])
+            .status()
+            .map_err(|e| format!("launchctl: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("launchctl kickstart -k {target} failed"))
+        }
+    } else {
+        let status = std::process::Command::new("systemctl")
+            .args(["--user", "restart", unit])
+            .status()
+            .map_err(|e| format!("systemctl: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("systemctl --user restart {unit} failed"))
+        }
+    }
 }
 #[cfg(test)]
 mod tests {

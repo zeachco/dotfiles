@@ -742,24 +742,7 @@ fn drain(url: &str, idle: bool) -> Value {
 /// the header lists as unreachable, or to pick up an edited .ini. Every model is
 /// unloaded by this: in-flight requests die and all cached contexts are gone.
 fn restart_router() -> Result<(), String> {
-    if config::is_mac() {
-        let target = config::launchd_target(config::router_unit());
-        let status = std::process::Command::new("launchctl")
-            .args(["kickstart", "-k", &target])
-            .status()
-            .map_err(|e| format!("launchctl: {e}"))?;
-        if !status.success() {
-            return Err(format!("launchctl kickstart -k {target} failed"));
-        }
-    } else {
-        let status = std::process::Command::new("systemctl")
-            .args(["--user", "restart", config::router_unit()])
-            .status()
-            .map_err(|e| format!("systemctl: {e}"))?;
-        if !status.success() {
-            return Err(format!("systemctl --user restart {} failed", config::router_unit()));
-        }
-    }
+    config::restart_service(config::router_unit())?;
     // Wait for the router to answer again (the old menu waited up to 30 s).
     let url = config::router_url();
     for _ in 0..60 {

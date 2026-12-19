@@ -514,7 +514,7 @@ pub fn restart(_args: &[String]) -> i32 {
         }
         Err(_) => {
             // No daemon: restart the unit directly.
-            match daemon_restart_direct() {
+            match config::restart_service(config::router_unit()) {
                 Ok(()) => {
                     println!("restarted {}", config::router_unit());
                     0
@@ -524,31 +524,6 @@ pub fn restart(_args: &[String]) -> i32 {
                     1
                 }
             }
-        }
-    }
-}
-
-fn daemon_restart_direct() -> Result<(), String> {
-    if config::is_mac() {
-        let target = config::launchd_target(config::router_unit());
-        let st = std::process::Command::new("launchctl")
-            .args(["kickstart", "-k", &target])
-            .status()
-            .map_err(|e| e.to_string())?;
-        if st.success() {
-            Ok(())
-        } else {
-            Err(format!("launchctl kickstart -k {target} failed"))
-        }
-    } else {
-        let st = std::process::Command::new("systemctl")
-            .args(["--user", "restart", config::router_unit()])
-            .status()
-            .map_err(|e| e.to_string())?;
-        if st.success() {
-            Ok(())
-        } else {
-            Err(format!("systemctl --user restart {} failed", config::router_unit()))
         }
     }
 }
