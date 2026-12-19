@@ -554,6 +554,7 @@ fn handle_conn(stream: TcpStream, proxy: &Proxy) -> io::Result<()> {
         Err((status, message)) => {
             log(&format!("req: {method} {path} {status} {message}"));
             let _ = write_json(reader.get_mut(), status, &json!({"error": {"message": message, "type": "invalid_request_error"}}));
+            drain_rest(&mut reader);
             return Ok(());
         }
     };
@@ -630,8 +631,7 @@ fn bad_request(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_string())
 }
 
-/// The head went past its cap: answer 431 and drop the connection. The client
-/// may still be writing; the close is the answer.
+/// The head went past its cap: answer 431 and drop the connection.
 fn reject_head(reader: &mut BufReader<TcpStream>, note: &str) -> io::Result<()> {
     log(&format!("req: 431 {note}"));
     let _ = write_json(
@@ -639,7 +639,30 @@ fn reject_head(reader: &mut BufReader<TcpStream>, note: &str) -> io::Result<()> 
         431,
         &json!({"error": {"message": note, "type": "invalid_request_error", "code": "head_too_large"}}),
     );
+    drain_rest(reader);
     Ok(())
+}
+
+/// A refusal fires on the first byte that is past its cap, but most HTTP
+/// clients write the WHOLE request in one go: bytes are still in flight when
+/// the answer is sent. Closing a socket with unread bytes in the receive queue
+/// makes the kernel send a RST instead of a FIN, and the client reads the RST
+/// as a dead router instead of the refusal. Drain what is left -- short
+/// deadline, capped -- so the close is clean and the answer arrives.
+const DRAIN_CAP: usize = 1024 * 1024;
+const DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
+
+fn drain_rest(reader: &mut BufReader<TcpStream>) {
+    reader.get_mut().set_read_timeout(Some(DRAIN_TIMEOUT)).ok();
+    let mut sink = [0u8; 8192];
+    let mut total = 0usize;
+    while total < DRAIN_CAP {
+        match reader.read(&mut sink) {
+            // EOF, or the deadline (a client that stopped sending): done.
+            Ok(0) | Err(_) => break,
+            Ok(n) => total += n,
+        }
+    }
 }
 
 /// Route one request to its handler. The Ok value is the log's "what" column
