@@ -38,26 +38,33 @@ find_cargo() {
     return 1
 }
 
-if [ -z "${LOS_NO_REBUILD:-}" ] && [ -d "$SRC/src" ]; then
+if [ -d "$SRC/src" ]; then
     BIN="$SRC/target/release/los"
-    # Anything that feeds a rebuild and is newer than the binary: the sources,
-    # the manifest, the build script, the lockfile. find's -newer is the
-    # portable comparison (test -nt is not POSIX).
-    NEWEST=""
-    if [ ! -x "$BIN" ] || [ -n "$(find "$SRC/src" -newer "$BIN" -print -quit 2>/dev/null)" ]; then
-        NEWEST=1
-    else
-        for f in "$SRC/Cargo.toml" "$SRC/Cargo.lock" "$SRC/build.rs"; do
-            [ -f "$f" ] || continue
-            [ -n "$(find "$f" -newer "$BIN" -print -quit 2>/dev/null)" ] && NEWEST=1
-        done
-    fi
-    if [ -n "$NEWEST" ]; then
-        CARGO="$(find_cargo || true)"
-        if [ -n "$CARGO" ]; then
-            echo "los: source changed -- rebuilding (cargo build --release)" >&2
-            (cd "$SRC" && "$CARGO" build --release --quiet) >&2 \
-                || echo "los: rebuild failed -- running the previous binary" >&2
+    # LOS_NO_REBUILD skips the freshness check and the rebuild. "Run what is
+    # there" means the source binary as it stands: falling through to los.bin
+    # here would run an old build with no rebuild and no visible reason -- the
+    # exact failure this knob must not cause. los.bin stays the fallback for a
+    # box without a source tree.
+    if [ -z "${LOS_NO_REBUILD:-}" ]; then
+        # Anything that feeds a rebuild and is newer than the binary: the sources,
+        # the manifest, the build script, the lockfile. find's -newer is the
+        # portable comparison (test -nt is not POSIX).
+        NEWEST=""
+        if [ ! -x "$BIN" ] || [ -n "$(find "$SRC/src" -newer "$BIN" -print -quit 2>/dev/null)" ]; then
+            NEWEST=1
+        else
+            for f in "$SRC/Cargo.toml" "$SRC/Cargo.lock" "$SRC/build.rs"; do
+                [ -f "$f" ] || continue
+                [ -n "$(find "$f" -newer "$BIN" -print -quit 2>/dev/null)" ] && NEWEST=1
+            done
+        fi
+        if [ -n "$NEWEST" ]; then
+            CARGO="$(find_cargo || true)"
+            if [ -n "$CARGO" ]; then
+                echo "los: source changed -- rebuilding (cargo build --release)" >&2
+                (cd "$SRC" && "$CARGO" build --release --quiet) >&2 \
+                    || echo "los: rebuild failed -- running the previous binary" >&2
+            fi
         fi
     fi
     [ -x "$BIN" ] && exec "$BIN" "$@"
