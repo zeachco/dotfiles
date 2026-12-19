@@ -666,10 +666,27 @@ fn draw(frame: &mut Frame, app: &mut App) {
 
     draw_header(frame, chunks[0], app);
 
-    let body = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(40), Constraint::Percentage(60)])
-        .split(chunks[1]);
+    // The list keeps exactly the width its rows need; the preview takes the
+    // rest and loses width first as the terminal narrows. When what is left
+    // can no longer hold a preview worth reading, the preview flows under the
+    // list instead of beside it -- the rows never wrap to save place.
+    let m = list_metrics(app);
+    let natural = (3 + m.emoji_w + m.pw + 2 + m.wid + 2 + m.bw + 1 + m.size_max + 2) as u16;
+    const PREVIEW_MIN: u16 = 40;
+    let body = if area.width >= natural + PREVIEW_MIN {
+        Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Length(natural), Constraint::Min(0)])
+            .split(chunks[1])
+    } else {
+        // Too narrow for both side by side: stack them, the list on top at
+        // the height its rows want (never more than half the body).
+        let list_h = (app.rows().len() as u16 + 2).min((chunks[1].height / 2).max(3));
+        Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(list_h), Constraint::Min(0)])
+            .split(chunks[1])
+    };
     // The list viewport height, for the PgUp/PgDn step (the borders are not rows).
     app.view_h = body[0].height.saturating_sub(2) as usize;
     draw_list(frame, body[0], app);
@@ -871,87 +888,97 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(para, area);
 }
 
-fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
+/// 🏠 the auto default, ⭐ a starred model (display only; routing never reads
+/// it). Kokoro carries none. Once any row carries one, every row reserves the
+/// column so the bars line up.
+fn emoji_of(app: &App, r: &Row) -> Option<&'static str> {
+    if r.is_tts {
+        return None;
+    }
+    if app.overrides.default.as_deref() == Some(r.id.as_str()) {
+        return Some("🏠");
+    }
+    if app.overrides.favorites.contains(&r.id) {
+        return Some("⭐");
+    }
+    None
+}
+
+/// The prefix column: the slot bar plus the busy/total count. Kokoro gets one
+/// of its own ("0/1" -- it has a single slot and no busy telemetry), so every
+/// row reads the same way.
+fn prefix_of(r: &Row) -> (String, Style) {
+    match &r.model {
+        Some(m) if m.state == "loaded" => match m.slots {
+            Some(s) => {
+                let style = if s.busy == 0 { *GRN } else if s.busy >= s.total { *RED } else { *YEL };
+                (format!("{} {}/{}", slot_bar(s.busy, s.cached, s.total), s.busy, s.total), style)
+            }
+            None => ("      ".into(), *DIM),
+        },
+        Some(_) => ("      ".into(), *DIM),
+        None => {
+            let style = if r.state == "loaded" { *GRN } else { *DIM };
+            (format!("{} 0/1", slot_bar(0, 0, 1)), style)
+        }
+    }
+}
+
+/// The size string at the end of a row: the GTT pin while loaded, the disk
+/// weight otherwise, Kokoro's system RAM.
+fn size_of(app: &App, r: &Row) -> String {
+    match &r.model {
+        Some(m) => {
+            if m.state == "loaded" {
+                format!("{} GTT", gib(if m.gtt > 0 { m.gtt } else { m.bytes }))
+            } else if m.state == "sleeping" {
+                "no GTT, wakes on request".into()
+            } else {
+                format!("{} on disk", gib(m.bytes))
+            }
+        }
+        None => app
+            .snap
+            .as_ref()
+            .and_then(|s| s.tts.as_ref())
+            .map(|t| format!("{} MiB RSS", t.rss_mb))
+            .unwrap_or_default(),
+    }
+}
+
+/// The column widths the list renders at: the slot column, the id column, the
+/// badge column, the widest size string and the emoji column. draw() sums
+/// them into the width the list needs; draw_list renders with them.
+struct ListMetrics {
+    pw: usize,
+    wid: usize,
+    bw: usize,
+    size_max: usize,
+    emoji_w: usize,
+}
+
+fn list_metrics(app: &App) -> ListMetrics {
     let rows = app.rows();
-    // The emoji column, before the slot bar: 🏠 the auto default, ⭐ the
-    // models the user starred in the enter menu (display only; routing never
-    // reads it). Every model starts unfavourited, so the ⭐ stays meaningful.
-    // Kokoro carries none.
-    let emoji_of = |r: &Row| -> Option<&'static str> {
-        if r.is_tts {
-            return None;
-        }
-        if app.overrides.default.as_deref() == Some(r.id.as_str()) {
-            return Some("🏠");
-        }
-        if app.overrides.favorites.contains(&r.id) {
-            return Some("⭐");
-        }
-        None
-    };
-    let any_emoji = rows.iter().any(|r| emoji_of(r).is_some());
+    let any_emoji = rows.iter().any(|r| emoji_of(app, r).is_some());
+    let pw = rows.iter().map(|r| prefix_of(r).0.chars().count()).max().unwrap_or(8);
     let wid = rows.iter().map(|r| r.id.chars().count()).max().unwrap_or(10).max(10);
     // Ops in flight (from any client: the TUI, `los load` in a shell): a row
-    // with one shows the transient phase instead of its steady state.
+    // with one shows the transient phase instead of its steady state. The
+    // transient phases are the widest badges ("unloading 30s"), and a fixed
+    // width pushed the size column out of alignment whenever one ran.
+    let ops = app.snap.as_ref().map(|s| s.ops.clone()).unwrap_or_default();
+    let now = unix_secs();
+    let bw = rows.iter().map(|r| badge_of(r, &ops, now).0.chars().count()).max().unwrap_or(8);
+    let size_max = rows.iter().map(|r| size_of(app, r).chars().count()).max().unwrap_or(0);
+    ListMetrics { pw, wid, bw, size_max, emoji_w: if any_emoji { 3 } else { 0 } }
+}
+
+fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
+    let rows = app.rows();
+    let m = list_metrics(app);
     let ops = app.snap.as_ref().map(|s| s.ops.clone()).unwrap_or_default();
     let now = unix_secs();
     let badges: Vec<(String, Style)> = rows.iter().map(|r| badge_of(r, &ops, now)).collect();
-    // The prefix column: the slot bar plus the busy/total count. Kokoro gets
-    // one of its own ("0/1" -- it has a single slot and no busy telemetry),
-    // so every row reads the same way. Padded to the widest row's prefix so
-    // the badges and sizes line up.
-    let prefix_of = |r: &Row| -> (String, Style) {
-        match &r.model {
-            Some(m) if m.state == "loaded" => match m.slots {
-                Some(s) => {
-                    let style = if s.busy == 0 { *GRN } else if s.busy >= s.total { *RED } else { *YEL };
-                    (format!("{} {}/{}", slot_bar(s.busy, s.cached, s.total), s.busy, s.total), style)
-                }
-                None => ("      ".into(), *DIM),
-            },
-            Some(_) => ("      ".into(), *DIM),
-            None => {
-                let style = if r.state == "loaded" { *GRN } else { *DIM };
-                (format!("{} 0/1", slot_bar(0, 0, 1)), style)
-            }
-        }
-    };
-    let pw = rows.iter().map(|r| prefix_of(r).0.chars().count()).max().unwrap_or(8);
-    // The badge column sizes to the widest badge: the transient op phases are
-    // the widest ("unloading 30s"), and a fixed width pushed the size column
-    // out of alignment whenever one ran.
-    let bw = badges.iter().map(|b| b.0.chars().count()).max().unwrap_or(8);
-    // The size strings, built once: the wrap decision below needs their widest
-    // figure, and the item loop reuses them.
-    let sizes: Vec<String> = rows
-        .iter()
-        .map(|r| match &r.model {
-            Some(m) => {
-                if m.state == "loaded" {
-                    format!("{} GTT", gib(if m.gtt > 0 { m.gtt } else { m.bytes }))
-                } else if m.state == "sleeping" {
-                    "no GTT, wakes on request".into()
-                } else {
-                    format!("{} on disk", gib(m.bytes))
-                }
-            }
-            None => app
-                .snap
-                .as_ref()
-                .and_then(|s| s.tts.as_ref())
-                .map(|t| format!("{} MiB RSS", t.rss_mb))
-                .unwrap_or_default(),
-        })
-        .collect();
-    // Portrait mode: when the column is narrower than one row needs, the badge
-    // and the size drop to a second line under the name instead of being
-    // clipped at the border. The threshold is the natural width of the widest
-    // row: marks + emoji + slot column + id + badge + size.
-    let inner = area.width.saturating_sub(2) as usize;
-    let emoji_w = if any_emoji { 3 } else { 0 };
-    let size_max = sizes.iter().map(|s| s.chars().count()).max().unwrap_or(0);
-    let natural = 3 + emoji_w + pw + 2 + wid + 2 + bw + 1 + size_max;
-    let wrap = inner < natural;
     let sel = app.visible_index();
     let items: Vec<ListItem> = rows
         .iter()
@@ -967,56 +994,32 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
                 if marked { "»" } else { " " }
             );
             let (prefix, prefix_style) = prefix_of(r);
-            // The emoji column, before the slot bar. Once any row carries an
-            // emoji, every row reserves the column (three cells: the emoji and
-            // its space), so the bars line up; with no emoji at all the column
-            // disappears and the bars start at the left edge.
-            let emoji_span = match emoji_of(r) {
+            let emoji_span = match emoji_of(app, r) {
                 Some(e) => format!("{e} "),
-                None if any_emoji => "   ".to_string(),
+                None if m.emoji_w > 0 => "   ".to_string(),
                 None => String::new(),
             };
             let badge = &badges[i];
-            let size = &sizes[i];
-            let marks_style = if selected || marked { *YEL } else { *DIM };
-            // The slot column is RIGHT-aligned against the name: the bar
-            // and the busy/total count end at one column, so the counts
-            // read as a column next to the ids instead of a ragged left
-            // edge. The emoji column stays left.
-            let slot_span = Span::styled(format!("{:>pw$}", prefix, pw = pw), prefix_style);
-            let mut lines: Vec<Line> = Vec::new();
-            if wrap {
-                // Line one keeps the identity (marks, emoji, slots, name, the
-                // name shortened to what is left); line two carries the state
-                // and the size under it.
-                let head_w = 3 + emoji_w + pw + 2;
-                let id_fit = inner.saturating_sub(head_w).max(4);
-                lines.push(Line::from(vec![
-                    Span::styled(marks, marks_style),
-                    Span::styled(emoji_span, prefix_style),
-                    slot_span,
-                    Span::raw("  "),
-                    Span::styled(fmt::short(&r.id, id_fit), *BOLD),
-                ]));
-                lines.push(Line::from(vec![
-                    Span::raw("  "),
-                    Span::styled(format!("{:<bw$}", badge.0, bw = bw), badge.1),
-                    Span::raw(" "),
-                    Span::styled(size.clone(), *DIM),
-                ]));
-            } else {
-                lines.push(Line::from(vec![
-                    Span::styled(marks, marks_style),
-                    Span::styled(emoji_span, prefix_style),
-                    slot_span,
-                    Span::raw("  "),
-                    Span::styled(format!("{:<pad$}", r.id, pad = wid), *BOLD),
-                    Span::raw("  "),
-                    Span::styled(format!("{:<bw$}", badge.0, bw = bw), badge.1),
-                    Span::raw(" "),
-                    Span::styled(size.clone(), *DIM),
-                ]));
-            }
+            let size = size_of(app, r);
+            // One line per row, always: the layout gives the list the width it
+            // needs (and the preview the rest) instead of the row wrapping to
+            // save place. On a terminal too narrow even for that, the row
+            // clips at the border.
+            let line = Line::from(vec![
+                Span::styled(marks, if selected || marked { *YEL } else { *DIM }),
+                Span::styled(emoji_span, prefix_style),
+                // The slot column is RIGHT-aligned against the name: the bar
+                // and the busy/total count end at one column, so the counts
+                // read as a column next to the ids instead of a ragged left
+                // edge. The emoji column stays left.
+                Span::styled(format!("{:>pw$}", prefix, pw = m.pw), prefix_style),
+                Span::raw("  "),
+                Span::styled(format!("{:<pad$}", r.id, pad = m.wid), *BOLD),
+                Span::raw("  "),
+                Span::styled(format!("{:<bw$}", badge.0, bw = m.bw), badge.1),
+                Span::raw(" "),
+                Span::styled(size, *DIM),
+            ]);
             // The selected row is the only one with a filled background: bold,
             // a grey block and the ▶ in the marks column. Marked rows keep only
             // their », so the two cues never look alike.
@@ -1024,7 +1027,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
             if selected {
                 style = style.bg(ratatui::style::Color::DarkGray).add_modifier(Modifier::BOLD);
             }
-            ListItem::new(lines).style(style)
+            ListItem::new(line).style(style)
         })
         .collect();
     let mut state = ListState::default();
@@ -1860,6 +1863,43 @@ mod tests {
         let rows = app.rows();
         let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, vec!["apple", "kokoro", "Zebra"], "{ids:?}");
+    }
+
+    #[test]
+    fn the_preview_sits_beside_when_there_is_room_and_below_when_there_is_not() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        // Wide: side by side, and the list keeps exactly the width its rows
+        // need -- the preview takes the rest and loses width first.
+        let mut app = app_with(vec![loaded_model("idle", 0, 4)], false);
+        let mut term = Terminal::new(TestBackend::new(200, 40)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let m = list_metrics(&app);
+        let natural = (3 + m.emoji_w + m.pw + 2 + m.wid + 2 + m.bw + 1 + m.size_max + 2) as u16;
+        let col = (10..190u16).find(|&x| buf[(x, 10)].symbol() == "│");
+        assert_eq!(col, Some(natural - 1), "the list's right border sits at its natural width");
+
+        // Narrow: no room left for the preview beside the list, so it flows
+        // under it -- the list spans the full width and the preview title
+        // sits below the list's bottom border.
+        let mut app = app_with(vec![loaded_model("idle", 0, 4)], false);
+        let mut term = Terminal::new(TestBackend::new(70, 40)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        assert_eq!(buf[(69u16, 10)].symbol(), "│", "stacked: the list spans the terminal");
+        assert_ne!(buf[(natural, 10)].symbol(), "│", "stacked: no column split at the natural width");
+        let rows: Vec<String> = (0..40u16)
+            .map(|y| (0..70u16).map(|x| buf[(x, y)].symbol().to_string()).collect())
+            .collect();
+        let list_bottom = rows.iter().position(|r| r.starts_with('└')).expect("list bottom border");
+        let preview_row = rows[list_bottom + 1..]
+            .iter()
+            .position(|r| r.contains("preview"))
+            .map(|p| p + list_bottom + 1)
+            .expect("preview below the list");
+        assert!(preview_row > list_bottom);
     }
 
     #[test]
