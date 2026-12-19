@@ -36,11 +36,12 @@ const LOAD_POLL: Duration = Duration::from_secs(2);
 const LOAD_WAIT: Duration = Duration::from_secs(120);
 /// The request body ceiling (the node autorouter's 256 MiB).
 const MAX_BODY: usize = 256 * 1024 * 1024;
-/// The request line and each header line, and the whole head with them: a
-/// client that never sends a newline would otherwise grow the read buffer
-/// without bound (the node autorouter's parser capped headers too). The 64 KiB
-/// total matches http.rs's cap on response headers.
-const MAX_HEAD_LINE: usize = 16 * 1024;
+/// The cap on every line the request parser reads -- the request line, the
+/// header lines, and each chunk size line: a client that never sends a
+/// newline would otherwise grow the read buffer without bound (the node
+/// autorouter's parser capped headers too). The 64 KiB head total matches
+/// http.rs's cap on response headers.
+const MAX_LINE: usize = 16 * 1024;
 const MAX_HEAD_TOTAL: usize = 64 * 1024;
 /// A lease token is shown by its first 8 characters in the view and gone lists.
 const TOKEN_DISPLAY_LEN: usize = 8;
@@ -518,10 +519,10 @@ fn handle_conn(stream: TcpStream, proxy: &Proxy) -> io::Result<()> {
     // The cap binds DURING the read: read_line alone would grow the buffer
     // without bound for a line that never ends. Take stops at the cap, and the
     // over-cap line is refused below.
-    if (&mut reader).take(MAX_HEAD_LINE as u64 + 1).read_line(&mut req_line)? == 0 {
+    if (&mut reader).take(MAX_LINE as u64 + 1).read_line(&mut req_line)? == 0 {
         return Ok(());
     }
-    if req_line.len() > MAX_HEAD_LINE {
+    if req_line.len() > MAX_LINE {
         return reject_head(&mut reader, "request line too large");
     }
     let mut parts = req_line.split_whitespace();
@@ -533,12 +534,12 @@ fn handle_conn(stream: TcpStream, proxy: &Proxy) -> io::Result<()> {
     let mut head_len = 0usize;
     loop {
         let mut line = String::new();
-        let n = (&mut reader).take(MAX_HEAD_LINE as u64 + 1).read_line(&mut line)?;
+        let n = (&mut reader).take(MAX_LINE as u64 + 1).read_line(&mut line)?;
         if n == 0 || line == "\r\n" || line == "\n" {
             break;
         }
         head_len += n;
-        if line.len() > MAX_HEAD_LINE || head_len > MAX_HEAD_TOTAL {
+        if line.len() > MAX_LINE || head_len > MAX_HEAD_TOTAL {
             return reject_head(&mut reader, "request head too large");
         }
         if let Some((k, v)) = line.split_once(':') {
@@ -580,7 +581,8 @@ struct Failed {
 /// Read the request body: Content-Length, or chunked (de-chunked to memory;
 /// the 256 MiB ceiling applies to both). Err is the HTTP answer a refused
 /// body deserves: (413, over the ceiling) or (400, a chunk size that is not
-/// hex) -- dropping the connection instead reads as a dead router.
+/// hex, or a size line past the per-line cap) -- dropping the connection
+/// instead reads as a dead router.
 fn read_body(reader: &mut BufReader<TcpStream>, headers: &[(String, String)]) -> Result<Vec<u8>, (u16, &'static str)> {
     let header = |name: &str| {
         headers
@@ -593,8 +595,15 @@ fn read_body(reader: &mut BufReader<TcpStream>, headers: &[(String, String)]) ->
         let mut out = Vec::new();
         loop {
             let mut size_line = String::new();
-            if reader.read_line(&mut size_line).map_err(|_| broken())? == 0 {
+            // The size line is a line the parser reads too: the cap binds
+            // DURING the read, the same rule as the request head. A flood
+            // with no newline would otherwise grow the buffer without bound.
+            let n = (&mut *reader).take(MAX_LINE as u64 + 1).read_line(&mut size_line).map_err(|_| broken())?;
+            if n == 0 {
                 break;
+            }
+            if size_line.len() > MAX_LINE {
+                return Err((400, "chunk size line too large"));
             }
             let size = usize::from_str_radix(size_line.trim().split(';').next().unwrap_or("").trim(), 16)
                 .map_err(|_| (400, "bad chunk size"))?;

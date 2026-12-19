@@ -100,6 +100,17 @@ test("a newline-free head flood is refused with 431 instead of hanging", async (
 	assert.match(out, /^HTTP\/1\.1 431 /, out.slice(0, 120));
 });
 
+test("a newline-free chunk size flood is refused with 400, not a grown buffer", async () => {
+	// The chunk size line is a line the parser reads too: the per-line cap
+	// binds during the read, the same rule as the request head (the 431
+	// test above). A flood with no newline used to grow the buffer without
+	// bound; the refusal answers and drains like every other refusal.
+	const out = await rawRequest(() =>
+		head("transfer-encoding: chunked\r\n") + "x".repeat(64 * 1024));
+	assert.match(out, /^HTTP\/1\.1 400 /, out.slice(0, 120));
+	assert.match(out, /chunk size line too large/);
+});
+
 test("a normal request still works after the refusals", async () => {
 	// The refusals above must not have taken the listener down: any HTTP
 	// answer proves it is still there.
