@@ -131,6 +131,12 @@ struct App {
     /// The list's visible height in rows, set on every draw: the PgUp/PgDn
     /// step, so a page move always matches what is on screen.
     view_h: usize,
+    /// True when a source file is newer than this binary's build stamp: the
+    /// wrapper's rebuild before launch did not run or failed, so this TUI runs
+    /// code older than the tree. The wrapper says so on stderr, but stderr goes
+    /// by before ratatui takes the screen -- invisible in the TUI -- so the
+    /// footer says it instead.
+    sources_stale: bool,
 }
 
 impl App {
@@ -154,6 +160,7 @@ impl App {
             tx,
             last_fetch: Instant::now() - Duration::from_secs(10),
             view_h: 10,
+            sources_stale: sources_newer_than_build(),
         }
     }
 
@@ -1234,6 +1241,57 @@ fn draw_warnings(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(para, area);
 }
 
+/// The newest mtime, in seconds since the epoch, of everything that feeds a
+/// rebuild: the sources, the manifest, the lockfile, the build script -- the
+/// wrapper's own input set (its freshness check watches the same files).
+fn newest_source_secs() -> u64 {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut newest: u64 = 0;
+    let mut stack = vec![root.join("src")];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() {
+                stack.push(e.path());
+            } else if let Ok(t) = e.metadata().and_then(|m| m.modified()) {
+                if let Ok(s) = t.duration_since(std::time::UNIX_EPOCH) {
+                    newest = newest.max(s.as_secs());
+                }
+            }
+        }
+    }
+    for f in ["Cargo.toml", "Cargo.lock", "build.rs"] {
+        if let Ok(t) = root.join(f).metadata().and_then(|m| m.modified()) {
+            if let Ok(s) = t.duration_since(std::time::UNIX_EPOCH) {
+                newest = newest.max(s.as_secs());
+            }
+        }
+    }
+    newest
+}
+
+/// True when a source file is newer than this binary's build stamp: the
+/// wrapper rebuilds before it execs, so a binary older than the tree means
+/// that rebuild failed or was skipped (LOS_NO_REBUILD).
+fn sources_newer_than_build() -> bool {
+    newest_source_secs() > crate::build_secs()
+}
+
+/// Some when this binary was compiled before the newest source change: the
+/// wrapper says so on stderr, but the alternate screen takes over before the
+/// eye lands there -- the rebuild reason is invisible in the TUI, so the
+/// footer says it instead.
+fn stale_build(app: &App) -> Option<(String, Style)> {
+    if !app.sources_stale {
+        return None;
+    }
+    Some((
+        " this build is older than the sources -- the rebuild before launch failed or was skipped; cargo build --release in llamacpp/los".into(),
+        *RED,
+    ))
+}
+
 /// The version skew: Some when the daemon runs a build other than this TUI's.
 /// A daemon that does not report a version at all predates the version stamp,
 /// which by definition makes it older. The footer offers ^u for the restart.
@@ -1301,6 +1359,8 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         spans.push(Span::styled(format!(" {busy}"), *YEL));
     } else if !ops_line.is_empty() {
         spans.push(Span::styled(format!(" {ops_line}"), *YEL));
+    } else if let Some((msg, style)) = stale_build(app) {
+        spans.push(Span::styled(msg, style));
     } else if let Some((msg, style)) = skew(app) {
         spans.push(Span::styled(msg, style));
     } else if !app.status.is_empty() {
