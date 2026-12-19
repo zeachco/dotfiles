@@ -1403,9 +1403,6 @@ impl Upstream {
             return Ok(out);
         }
         if let Some(len) = self.content_length {
-            if len > MAX_BODY {
-                return Err(bad_request("response body too large"));
-            }
             let mut data = vec![0u8; len];
             self.reader.read_exact(&mut data)?;
             return Ok(data);

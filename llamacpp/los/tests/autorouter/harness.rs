@@ -263,7 +263,6 @@ fn free_port() -> u16 {
 /// writes in a private temp dir. Kill on drop.
 pub struct Router {
     pub port: u16,
-    pub url: String,
     child: Child,
     tmp: PathBuf,
     output: Arc<Mutex<String>>,
@@ -334,7 +333,6 @@ pub fn start_router(upstream_port: u16, extra_env: &[(&str, &str)]) -> Router {
             output.lock().unwrap().push_str(&String::from_utf8_lossy(&buf));
         });
     }
-    let url = format!("http://127.0.0.1:{port}");
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         if let Some(code) = child.try_wait().expect("try_wait") {
@@ -351,7 +349,7 @@ pub fn start_router(upstream_port: u16, extra_env: &[(&str, &str)]) -> Router {
         }
         thread::sleep(Duration::from_millis(100));
     }
-    Router { port, url, child, tmp, output }
+    Router { port, child, tmp, output }
 }
 
 // ---- the test-side HTTP client ----------------------------------------------------

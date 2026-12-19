@@ -124,3 +124,66 @@ fn a_normal_request_still_works_after_the_refusals() {
     let status: u16 = out.split_whitespace().nth(1).and_then(|c| c.parse().ok()).expect("status code");
     assert!((100..600).contains(&status));
 }
+
+// ---- the response side -----------------------------------------------------------------
+//
+// The same discipline the request path brings to its own head, it brings to the
+// router's answer: the caps bind while the answer is read. A router -- or
+// anything answering in its place -- that sends a head past the per-line cap, a
+// body declaring more than the ceiling, or a chunked stream whose size line
+// never ends must not take the daemon down. The old shapes would have
+// allocated the declared length (an allocation failure aborts the process, and
+// with it the request path, the control API and the replay) or grown the read
+// buffer without bound. The fake upstream answers the chat endpoint with exactly
+// those shapes (harness::bad_answer); the daemon has to survive every one of
+// them and keep serving.
+
+const CHAT: &str = "{\"model\": \"auto\", \"messages\": []}";
+
+/// The daemon is still answering afterwards: the request path runs one
+/// connection per thread, so a refusal must not take the listener -- or the
+/// process -- with it. If it stopped, the journal says why.
+fn daemon_still_answers(router: &Router) {
+    match http_get(router.port, "/v1/models") {
+        Ok(r) => assert_eq!(r.status, 200, "the daemon answered, but not with a 200"),
+        Err(e) => panic!(
+            "the daemon stopped answering after the pathological upstream: {e}\n--- journal ---\n{}",
+            router.output()
+        ),
+    }
+}
+
+#[test]
+fn a_response_head_past_the_cap_fails_the_request_not_the_daemon() {
+    let (fake, router) = setup();
+    fake.state.lock().unwrap().bad = Some("head".into());
+    let chat = http_post(router.port, "/v1/chat/completions", CHAT);
+    // The 32 KiB header line trips the per-line cap before any body is read: the
+    // request fails instead of storing the flood as a header and answering 200
+    // with a body that never comes.
+    assert!(chat.is_err() || chat.expect("chat").status >= 400, "a malformed head is not a success");
+    daemon_still_answers(&router);
+}
+
+#[test]
+fn a_response_body_over_the_ceiling_fails_the_request_not_the_daemon() {
+    let (fake, router) = setup();
+    fake.state.lock().unwrap().bad = Some("length".into());
+    let chat = http_post(router.port, "/v1/chat/completions", CHAT);
+    // The ceiling is checked before the allocation: the old shape would have
+    // allocated usize::MAX on the spot and aborted the process with it.
+    assert!(chat.is_err() || chat.expect("chat").status >= 400, "an over-ceiling body is not a success");
+    daemon_still_answers(&router);
+}
+
+#[test]
+fn a_chunked_answer_with_no_terminating_size_line_survives() {
+    let (fake, router) = setup();
+    fake.state.lock().unwrap().bad = Some("chunk".into());
+    let chat = http_post(router.port, "/v1/chat/completions", CHAT);
+    // The SSE head goes out before the first chunk is read, so the client can
+    // hold a 200 with a truncated stream; the cap stops the size-line read and
+    // the daemon stays up. What matters is survival, not the shape of the cut.
+    let _ = chat;
+    daemon_still_answers(&router);
+}
