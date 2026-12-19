@@ -162,13 +162,13 @@ pub fn report(snap: &crate::daemon::Snapshot, interval: Duration) {
         }
         let (tot, b) = m.slots.map(|s| (s.total, s.busy)).unwrap_or((0, 0));
         let count = if tot > 0 { format!("{b}/{tot}") } else { "\u{2013}".into() };
-        rows.push(format!("{} {} {}", glyph(b, tot), fmt::short(&m.id, 24), count));
+        rows.push(format!("{} {} {}", glyph(b, tot), count, fmt::short(&m.id, 24)));
     }
     if let Some(t) = &snap.tts
         && t.loaded
     {
         let g = if t.busy > 0 { GLYPH_FULL } else { GLYPH_IDLE };
-        rows.push(format!("{g} kokoro {}/1", t.busy.min(1)));
+        rows.push(format!("{g} {}/1 kokoro", t.busy.min(1)));
     }
     rows.truncate(MAX_ROWS);
     if rows.is_empty() {
