@@ -308,14 +308,16 @@ pub fn slot_headroom() -> usize {
 pub fn lease_ttl_ms(asked: Option<f64>) -> u64 {
     const MIN: f64 = 15_000.0;
     const MAX: f64 = 600_000.0;
+    // A garbage env value (NaN, inf, unparseable) falls back to the default,
+    // same as a non-finite asked ttl below.
     let default = std::env::var("AUTOROUTER_SLOT_TTL_MS")
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
-        .unwrap_or(90_000.0)
-        .max(MIN)
-        .min(MAX);
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(MIN, MAX))
+        .unwrap_or(90_000.0);
     match asked {
-        Some(v) if v.is_finite() && v >= MIN && v <= MAX => v as u64,
+        Some(v) if v.is_finite() && (MIN..=MAX).contains(&v) => v as u64,
         _ => default as u64,
     }
 }

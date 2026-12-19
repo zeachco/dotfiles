@@ -162,7 +162,7 @@ impl Proxy {
         };
 
         if resident(&main) && resident(&fast) {
-            let use_main = free_gib.map_or(true, |f| f >= config::switch_gib());
+            let use_main = free_gib.is_none_or(|f| f >= config::switch_gib());
             let target = if use_main { main } else { fast };
             let card = by_id(&target);
             let free = free_gib.map_or("?".to_string(), |f| format!("{f:.0}"));
@@ -380,9 +380,9 @@ fn ttl_left(expires: u64) -> u64 {
 /// next one. `model` None (nothing resident) prunes by expiry only.
 fn live_leases(leases: &mut HashMap<String, Lease>, model: Option<&str>) -> Vec<Lease> {
     let now = now_ms();
-    leases.retain(|_, l| l.expires > now && model.map_or(true, |m| l.model == m));
-    let mut held: Vec<Lease> = leases.values().map(|l| l.clone()).collect();
-    held.sort_by(|a, b| a.at.cmp(&b.at));
+    leases.retain(|_, l| l.expires > now && model.is_none_or(|m| l.model == m));
+    let mut held: Vec<Lease> = leases.values().cloned().collect();
+    held.sort_by_key(|a| a.at);
     held
 }
 
@@ -677,7 +677,7 @@ fn dispatch(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<Stri
             }
             let what = format!("200 target={}", decision.target.as_deref().unwrap_or("?"));
             write_json(stream, 200, &json!({"object": "list", "data": data})).map_err(io_fail)?;
-            return Ok(what);
+            Ok(what)
         }
         ("GET", "/v1/routing") | ("GET", "/routing") => {
             let models = proxy.models(false);
@@ -720,7 +720,7 @@ fn dispatch(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<Stri
                 }),
             )
             .map_err(io_fail)?;
-            return Ok(what);
+            Ok(what)
         }
         ("GET", "/health") => {
             let up = http::request("GET", &format!("{}/health", proxy.upstream), None, Duration::from_secs(2))
@@ -733,25 +733,25 @@ fn dispatch(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<Stri
                 &json!({"status": if up { "ok" } else { "degraded" }, "upstream": proxy.upstream, "upstream_healthy": up}),
             )
             .map_err(io_fail)?;
-            return Ok(format!("{status}"));
+            Ok(format!("{status}"))
         }
         ("POST", "/v1/chat/completions") | ("POST", "/v1/completions") => {
-            return chat(stream, proxy, req);
+            chat(stream, proxy, req)
         }
         ("POST", "/models/load") => {
-            return model_load(stream, proxy, req);
+            model_load(stream, proxy, req)
         }
         ("GET", "/v1/slots") | ("GET", "/slots") => {
             let view = proxy.slots_view_now();
             write_json(stream, 200, &view).map_err(io_fail)?;
-            return Ok(format!(
+            Ok(format!(
                 "slots model={} free={}",
                 view.get("model").and_then(|v| v.as_str()).unwrap_or("?"),
                 view.get("free").and_then(|v| v.as_u64()).unwrap_or(0)
-            ));
+            ))
         }
         ("POST", p) if p.ends_with("/slots/claim") || p.ends_with("/slots/renew") || p.ends_with("/slots/release") || p.ends_with("/slots/wait") => {
-            return lease_op(stream, proxy, req, p);
+            lease_op(stream, proxy, req, p)
         }
         _ => {
             // Everything else: raw pass-through (the node autorouter's catch-all).
@@ -762,7 +762,7 @@ fn dispatch(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<Stri
             if !(200..300).contains(&up.status) {
                 return Err(Failed { status: up.status, note });
             }
-            return Ok(what);
+            Ok(what)
         }
     }
 }
@@ -868,7 +868,7 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
             match t.target.clone() {
                 None => {
                     let f = tier_empty_error(&t);
-                    write_json(stream, f.status, &error_body(&f.note.trim_start_matches("tier_empty "), Some("tier_empty")))
+                    write_json(stream, f.status, &error_body(f.note.trim_start_matches("tier_empty "), Some("tier_empty")))
                         .map_err(io_fail)?;
                     return Err(f);
                 }
@@ -885,7 +885,7 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
             }
         }
         Some(a) => {
-            if models.iter().any(|m| &m.id == a) {
+            if models.iter().any(|m| m.id == a) {
                 (req.body.clone(), None, a.to_string(), Some(a.to_string()))
             } else {
                 let msg = format!("unknown model '{a}'; the auto router serves 'auto' plus every model of {}", proxy.upstream);
@@ -949,7 +949,7 @@ fn model_load(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<St
         match t.target {
             None => {
                 let f = tier_empty_error(&t);
-                write_json(stream, f.status, &error_body(&f.note.trim_start_matches("tier_empty "), Some("tier_empty")))
+                write_json(stream, f.status, &error_body(f.note.trim_start_matches("tier_empty "), Some("tier_empty")))
                     .map_err(io_fail)?;
                 return Err(f);
             }
@@ -1068,16 +1068,15 @@ impl Proxy {
         let mut leases = self.leases.inner.lock().unwrap();
 
         // A held token renews: the same slot, a new expiry, new labels.
-        if let Some(token) = body.get("token").and_then(|v| v.as_str()) {
-            if let Some(l) = leases.get_mut(token) {
-                l.expires = now + ttl;
-                l.client = client;
-                l.kind = kind;
-                l.pane = pane;
-                let lease = l.clone();
-                let view = self.slots_view(&mut leases);
-                return Ok(json!({"granted": true, "renewed": true, "lease": public_lease(&lease), "view": view}));
-            }
+        if let Some(token) = body.get("token").and_then(|v| v.as_str())
+            && let Some(l) = leases.get_mut(token) {
+            l.expires = now + ttl;
+            l.client = client;
+            l.kind = kind;
+            l.pane = pane;
+            let lease = l.clone();
+            let view = self.slots_view(&mut leases);
+            return Ok(json!({"granted": true, "renewed": true, "lease": public_lease(&lease), "view": view}));
         }
 
         let view = self.slots_view(&mut leases);
@@ -1567,11 +1566,7 @@ fn sse_rewrite(stream: &mut TcpStream, up: &mut Upstream, alias: &str, target: O
     let mut dec = ChunkDecoder { reader: &mut up.reader };
     let mut line_buf = String::new();
     let mut usage = None;
-    loop {
-        let chunk = match dec.next_chunk()? {
-            Some(c) => c,
-            None => break,
-        };
+    while let Some(chunk) = dec.next_chunk()? {
         line_buf.push_str(&String::from_utf8_lossy(&chunk));
         // Process every complete line; the tail (no newline yet) waits.
         let mut out = String::new();

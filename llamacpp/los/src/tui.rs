@@ -859,7 +859,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
         if app.overrides.default.as_deref() == Some(r.id.as_str()) {
             return Some("🏠");
         }
-        if app.overrides.favorites.iter().any(|x| *x == r.id) {
+        if app.overrides.favorites.contains(&r.id) {
             return Some("⭐");
         }
         None
@@ -1254,18 +1254,16 @@ fn newest_source_secs() -> u64 {
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
                 stack.push(e.path());
-            } else if let Ok(t) = e.metadata().and_then(|m| m.modified()) {
-                if let Ok(s) = t.duration_since(std::time::UNIX_EPOCH) {
-                    newest = newest.max(s.as_secs());
-                }
+            } else if let Ok(t) = e.metadata().and_then(|m| m.modified())
+                && let Ok(s) = t.duration_since(std::time::UNIX_EPOCH) {
+                newest = newest.max(s.as_secs());
             }
         }
     }
     for f in ["Cargo.toml", "Cargo.lock", "build.rs"] {
-        if let Ok(t) = root.join(f).metadata().and_then(|m| m.modified()) {
-            if let Ok(s) = t.duration_since(std::time::UNIX_EPOCH) {
-                newest = newest.max(s.as_secs());
-            }
+        if let Ok(t) = root.join(f).metadata().and_then(|m| m.modified())
+            && let Ok(s) = t.duration_since(std::time::UNIX_EPOCH) {
+            newest = newest.max(s.as_secs());
         }
     }
     newest
@@ -1300,7 +1298,7 @@ fn skew(app: &App) -> Option<(String, Style)> {
         return None;
     }
     let Some(dv) = &app.daemon_version else {
-        return Some((format!(" daemon runs an older build (no version stamp) -- ^u restarts it"), *YEL));
+        return Some((" daemon runs an older build (no version stamp) -- ^u restarts it".to_string(), *YEL));
     };
     if dv == crate::VERSION {
         return None;
