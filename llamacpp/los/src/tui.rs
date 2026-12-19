@@ -921,6 +921,37 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
     // the widest ("unloading 30s"), and a fixed width pushed the size column
     // out of alignment whenever one ran.
     let bw = badges.iter().map(|b| b.0.chars().count()).max().unwrap_or(8);
+    // The size strings, built once: the wrap decision below needs their widest
+    // figure, and the item loop reuses them.
+    let sizes: Vec<String> = rows
+        .iter()
+        .map(|r| match &r.model {
+            Some(m) => {
+                if m.state == "loaded" {
+                    format!("{} GTT", gib(if m.gtt > 0 { m.gtt } else { m.bytes }))
+                } else if m.state == "sleeping" {
+                    "no GTT, wakes on request".into()
+                } else {
+                    format!("{} on disk", gib(m.bytes))
+                }
+            }
+            None => app
+                .snap
+                .as_ref()
+                .and_then(|s| s.tts.as_ref())
+                .map(|t| format!("{} MiB RSS", t.rss_mb))
+                .unwrap_or_default(),
+        })
+        .collect();
+    // Portrait mode: when the column is narrower than one row needs, the badge
+    // and the size drop to a second line under the name instead of being
+    // clipped at the border. The threshold is the natural width of the widest
+    // row: marks + emoji + slot column + id + badge + size.
+    let inner = area.width.saturating_sub(2) as usize;
+    let emoji_w = if any_emoji { 3 } else { 0 };
+    let size_max = sizes.iter().map(|s| s.chars().count()).max().unwrap_or(0);
+    let natural = 3 + emoji_w + pw + 2 + wid + 2 + bw + 1 + size_max;
+    let wrap = inner < natural;
     let sel = app.visible_index();
     let items: Vec<ListItem> = rows
         .iter()
@@ -946,37 +977,46 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
                 None => String::new(),
             };
             let badge = &badges[i];
-            let size = match &r.model {
-                Some(m) => {
-                    if m.state == "loaded" {
-                        format!("{} GTT", gib(if m.gtt > 0 { m.gtt } else { m.bytes }))
-                    } else if m.state == "sleeping" {
-                        "no GTT, wakes on request".into()
-                    } else {
-                        format!("{} on disk", gib(m.bytes))
-                    }
-                }
-                None => app
-                    .snap
-                    .as_ref()
-                    .and_then(|s| s.tts.as_ref())
-                    .map(|t| format!("{} MiB RSS", t.rss_mb))
-                    .unwrap_or_default(),
-            };
-            let line = Line::from(vec![
-                Span::styled(marks, if selected || marked { *YEL } else { *DIM }),
-                Span::styled(emoji_span, prefix_style),
-                // The slot column is RIGHT-aligned against the name: the bar
-                // and the busy/total count end at one column, so the counts
-                // read as a column next to the ids instead of a ragged left
-                // edge. The emoji column stays left.
-                Span::styled(format!("{:>pw$}", prefix, pw = pw), prefix_style),
-                Span::raw("  "),
-                Span::styled(format!("{:<pad$}", r.id, pad = wid), *BOLD),
-                Span::raw("  "),
-                Span::styled(format!("{:<bw$}", badge.0, bw = bw), badge.1),
-                Span::styled(size, *DIM),
-            ]);
+            let size = &sizes[i];
+            let marks_style = if selected || marked { *YEL } else { *DIM };
+            // The slot column is RIGHT-aligned against the name: the bar
+            // and the busy/total count end at one column, so the counts
+            // read as a column next to the ids instead of a ragged left
+            // edge. The emoji column stays left.
+            let slot_span = Span::styled(format!("{:>pw$}", prefix, pw = pw), prefix_style);
+            let mut lines: Vec<Line> = Vec::new();
+            if wrap {
+                // Line one keeps the identity (marks, emoji, slots, name, the
+                // name shortened to what is left); line two carries the state
+                // and the size under it.
+                let head_w = 3 + emoji_w + pw + 2;
+                let id_fit = inner.saturating_sub(head_w).max(4);
+                lines.push(Line::from(vec![
+                    Span::styled(marks, marks_style),
+                    Span::styled(emoji_span, prefix_style),
+                    slot_span,
+                    Span::raw("  "),
+                    Span::styled(fmt::short(&r.id, id_fit), *BOLD),
+                ]));
+                lines.push(Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(format!("{:<bw$}", badge.0, bw = bw), badge.1),
+                    Span::raw(" "),
+                    Span::styled(size.clone(), *DIM),
+                ]));
+            } else {
+                lines.push(Line::from(vec![
+                    Span::styled(marks, marks_style),
+                    Span::styled(emoji_span, prefix_style),
+                    slot_span,
+                    Span::raw("  "),
+                    Span::styled(format!("{:<pad$}", r.id, pad = wid), *BOLD),
+                    Span::raw("  "),
+                    Span::styled(format!("{:<bw$}", badge.0, bw = bw), badge.1),
+                    Span::raw(" "),
+                    Span::styled(size.clone(), *DIM),
+                ]));
+            }
             // The selected row is the only one with a filled background: bold,
             // a grey block and the ▶ in the marks column. Marked rows keep only
             // their », so the two cues never look alike.
@@ -984,7 +1024,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
             if selected {
                 style = style.bg(ratatui::style::Color::DarkGray).add_modifier(Modifier::BOLD);
             }
-            ListItem::new(line).style(style)
+            ListItem::new(lines).style(style)
         })
         .collect();
     let mut state = ListState::default();
