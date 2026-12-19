@@ -9,8 +9,9 @@
 // "The request path"): the same endpoints, the same response bodies, the same
 // routing policy and the same lease contract, so llamacpp-sync, pi's
 // llamacpp-discover and slot-gate, opencode, claude-llamacpp and bin/subslots
-// keep working unchanged. The contract is pinned by tests/autorouter/, which
-// spawns this binary against a fake upstream.
+// keep working unchanged. The contract is pinned by tests/autorouter/ inside
+// this crate (llamacpp/los/tests/autorouter/), which spawns this binary against
+// a fake upstream.
 //
 // One thread per connection, std::net only: the binary keeps its dependency
 // list (serde + serde_json + ratatui + libc). Responses stream: a generation

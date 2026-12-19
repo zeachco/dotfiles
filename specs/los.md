@@ -307,8 +307,8 @@ The daemon doubles as the HTTP front for every request -- the old node
 autorouter's job, moved into the daemon so one process owns routing, leases and
 the request log (the 2026-12-18 reversal of the "usage-logging reverse proxy"
 rejection below; the contract the node version shipped is pinned, endpoint for
-endpoint, by tests/autorouter/, which spawns this binary against a fake
-upstream).
+endpoint, by llamacpp/los/tests/autorouter/, which spawns this binary against a
+fake upstream).
 
 `proxy.rs` binds :7080 (`AUTOROUTER_HOST` / `AUTOROUTER_PORT`, 0 turns it off)
 in the daemon's own thread; a port it cannot bind costs the request path only,

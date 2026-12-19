@@ -150,7 +150,7 @@ else
   # ---- retire the node auto router: the los daemon serves :7080 now --------------
   # The request path (the `auto` alias, the auto-* tiers, the slot leases, the
   # request log) moved into the daemon; the node autorouter's contract is pinned
-  # by tests/autorouter/ against this binary.
+  # by llamacpp/los/tests/autorouter/ against this binary.
   old_ar="llama-autorouter.service"
   if systemctl --user is-active --quiet "$old_ar" 2>/dev/null ||
      [[ -f "$HOME/.config/systemd/user/$old_ar" ]] ||

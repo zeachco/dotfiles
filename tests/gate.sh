@@ -125,8 +125,12 @@ if [ "${1:-}" = "--tests" ]; then
   node --test tests/discover/ || fails=$((fails + 1))
   echo "== tests/gwshare (ARP takeover wire format) =="
   python3 -B tests/gwshare/test_arp_takeover.py || fails=$((fails + 1))
-  echo "== tests/autorouter (slot lease arbiter + routing contract; fake upstream + spawned router) =="
-  node --test tests/autorouter/ || fails=$((fails + 1))
+  echo "== llamacpp/los request path (slot lease arbiter + routing contract; fake upstream + spawned router; Rust) =="
+  if command -v cargo >/dev/null 2>&1; then
+    cargo test --quiet --manifest-path llamacpp/los/Cargo.toml --test autorouter || fails=$((fails + 1))
+  else
+    echo "SKIP: cargo not found -- the los request-path suite is Rust and needs it"
+  fi
   echo "== tests/llamacpp-sync (JSONC splice + context maths + both-client sync; fake router, no network) =="
   python3 -B tests/llamacpp-sync/test_sync.py || fails=$((fails + 1))
   echo "== tests/audit (llamacpp-audit: local-router filter, preset cascade, context maths; temp trees only) =="

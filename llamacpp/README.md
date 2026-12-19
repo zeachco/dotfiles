@@ -46,7 +46,7 @@ sits in front of the router on loopback :7080. On the Mac its plist sets the ids
 is `Qwen3.8-27B`. The Mac has no GTT statistics, so with both mains resident the main model
 wins. The values below are those of the Arch box. The daemon adds one virtual model, `auto`,
 resolved **per request** (the node `autorouter.mjs` that used to own this port is retired;
-the contract is pinned by `tests/autorouter/`, which spawns the los binary):
+the contract is pinned by `llamacpp/los/tests/autorouter/`, which spawns the los binary):
 
 1. a candidate is a chat model the router reports `loaded` or `sleeping` (gemma-4 excluded);
 2. both mains resident → **free GTT picks**: ≥ `AUTOROUTER_SWITCH_GIB` (48 GiB) free →
