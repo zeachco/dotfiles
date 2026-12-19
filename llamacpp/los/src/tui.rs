@@ -941,7 +941,11 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
             let line = Line::from(vec![
                 Span::styled(marks, if selected || marked { *YEL } else { *DIM }),
                 Span::styled(emoji_span, prefix_style),
-                Span::styled(format!("{:<pw$}", prefix, pw = pw), prefix_style),
+                // The slot column is RIGHT-aligned against the name: the bar
+                // and the busy/total count end at one column, so the counts
+                // read as a column next to the ids instead of a ragged left
+                // edge. The emoji column stays left.
+                Span::styled(format!("{:>pw$}", prefix, pw = pw), prefix_style),
                 Span::raw("  "),
                 Span::styled(format!("{:<pad$}", r.id, pad = wid), *BOLD),
                 Span::raw("  "),
