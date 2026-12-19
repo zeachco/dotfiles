@@ -31,13 +31,26 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd)"
 
-if ! command -v cargo >/dev/null 2>&1; then
-  echo "los: skipped -- cargo is not installed (the router itself is unaffected)"
+# The same verify-and-fallback rule as los.sh's find_cargo: the cargo on PATH
+# may be a mise shim that cannot run outside a shell (no rust version pinned in
+# mise, no real cargo on the shim's fallback PATH), so pick the first candidate
+# that actually runs `cargo --version`.
+CARGO_BIN=""
+for c in "$(command -v cargo 2>/dev/null)" \
+         "$HOME/.cargo/bin/cargo" \
+         "$HOME/.local/share/mise/shims/cargo" \
+         /opt/homebrew/bin/cargo \
+         /usr/local/bin/cargo; do
+  [ -n "$c" ] && [ -x "$c" ] || continue
+  if "$c" --version >/dev/null 2>&1; then CARGO_BIN="$c"; break; fi
+done
+if [[ -z "$CARGO_BIN" ]]; then
+  echo "los: skipped -- no working cargo found (the router itself is unaffected)"
   exit 0
 fi
 
 echo -e "\033[0;34mcheck \033[0mlos daemon..."
-cargo build --release --manifest-path "$SCRIPT_DIR/Cargo.toml" --quiet || {
+"$CARGO_BIN" build --release --manifest-path "$SCRIPT_DIR/Cargo.toml" --quiet || {
   echo -e "\033[0;31mlos: build failed\033[0m"
   exit 1
 }

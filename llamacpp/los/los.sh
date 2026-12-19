@@ -17,12 +17,23 @@ set -u
 SRC="${LOS_SRC:-${DOT_DIR:-$HOME/dotfiles}/llamacpp/los}"
 SELF_DIR="$(dirname "$0")"
 
-# cargo: on PATH, or one of the usual installs -- a systemd/launchd unit gets a
-# minimal PATH, and the daemon must still be able to rebuild itself.
+# cargo: on PATH first (the user's active toolchain), then one of the usual
+# installs -- a systemd/launchd unit gets a minimal PATH, and the daemon must
+# still be able to rebuild itself. Every candidate must pass a `cargo
+# --version` check, not just exist: the mise shim on PATH
+# (~/.local/share/mise/shims/cargo) errors with "No version is set for shim:
+# cargo" when mise pins no rust version and no real cargo is on its fallback
+# PATH (the daemon's is), and trusting it would fail every rebuild and run the
+# previous binary. The rustup cargo at ~/.cargo/bin/cargo works in any
+# environment, so it is the fallback that has to be reached.
 find_cargo() {
-    command -v cargo 2>/dev/null && return 0
-    for c in "$HOME/.cargo/bin/cargo" "$HOME/.local/share/mise/shims/cargo" /opt/homebrew/bin/cargo /usr/local/bin/cargo; do
-        [ -x "$c" ] && { printf '%s' "$c"; return 0; }
+    for c in "$(command -v cargo 2>/dev/null)" \
+             "$HOME/.cargo/bin/cargo" \
+             "$HOME/.local/share/mise/shims/cargo" \
+             /opt/homebrew/bin/cargo \
+             /usr/local/bin/cargo; do
+        [ -n "$c" ] && [ -x "$c" ] || continue
+        "$c" --version >/dev/null 2>&1 && { printf '%s' "$c"; return 0; }
     done
     return 1
 }
