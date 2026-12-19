@@ -515,7 +515,10 @@ fn handle_conn(stream: TcpStream, proxy: &Proxy) -> io::Result<()> {
     let mut reader = BufReader::new(stream);
 
     let mut req_line = String::new();
-    if reader.read_line(&mut req_line)? == 0 {
+    // The cap binds DURING the read: read_line alone would grow the buffer
+    // without bound for a line that never ends. Take stops at the cap, and the
+    // over-cap line is refused below.
+    if (&mut reader).take(MAX_HEAD_LINE as u64 + 1).read_line(&mut req_line)? == 0 {
         return Ok(());
     }
     if req_line.len() > MAX_HEAD_LINE {
@@ -530,7 +533,7 @@ fn handle_conn(stream: TcpStream, proxy: &Proxy) -> io::Result<()> {
     let mut head_len = 0usize;
     loop {
         let mut line = String::new();
-        let n = reader.read_line(&mut line)?;
+        let n = (&mut reader).take(MAX_HEAD_LINE as u64 + 1).read_line(&mut line)?;
         if n == 0 || line == "\r\n" || line == "\n" {
             break;
         }
@@ -597,7 +600,10 @@ fn read_body(reader: &mut BufReader<TcpStream>, headers: &[(String, String)]) ->
             if size == 0 {
                 break;
             }
-            if out.len() + size > MAX_BODY {
+            // saturating: a chunk size near usize::MAX must not wrap the
+            // ceiling check into a pass (debug: overflow panic, release: the
+            // check passes and the allocation below dies on the spot).
+            if size > MAX_BODY.saturating_sub(out.len()) {
                 return Err((413, "request body too large"));
             }
             let mut data = vec![0u8; size];
@@ -1534,6 +1540,12 @@ impl<R: BufRead> ChunkDecoder<'_, R> {
             .map_err(|_| bad_request("bad chunk size"))?;
         if size == 0 {
             return Ok(None);
+        }
+        // Same ceiling as the request body: a chunk size past it is a broken
+        // router answer, not a body to allocate (the allocation would die on
+        // the spot and take the connection with it).
+        if size > MAX_BODY {
+            return Err(bad_request("chunk size too large"));
         }
         let mut data = vec![0u8; size];
         self.reader.read_exact(&mut data)?;

@@ -82,6 +82,34 @@ test("a chunk size that is not hex is refused with 400", async () => {
 	assert.match(out, /bad chunk size/);
 });
 
+test("a chunk size near usize::MAX is refused with 413, not a reset", async () => {
+	// The ceiling check must not wrap: out.len() + size used to overflow
+	// (debug: panic, release: the check passed and the allocation died),
+	// which dropped the connection instead of answering.
+	const out = await rawRequest(() =>
+		head("transfer-encoding: chunked\r\n") + "5\r\nhello\r\n" + "FFFFFFFFFFFFFFFF\r\n");
+	assert.match(out, /^HTTP\/1\.1 413 /, out.slice(0, 120));
+	assert.match(out, /request body too large/);
+});
+
+test("a newline-free head flood is refused with 431 instead of hanging", async () => {
+	// read_line alone would grow the buffer without bound for a line that
+	// never ends; the cap must bind DURING the read. The server answers
+	// 431 and closes with unread bytes pending, so the client may see a
+	// reset after the answer -- resolve with whatever arrived.
+	const out = await new Promise((resolve) => {
+		const sock = net.connect(router.port, "127.0.0.1");
+		let buf = "";
+		const timer = setTimeout(() => { sock.destroy(); resolve(buf + " <TIMEOUT>"); }, 5000);
+		const done = () => { clearTimeout(timer); resolve(buf); };
+		sock.on("connect", () => { sock.write("x".repeat(64 * 1024)); sock.end(); });
+		sock.on("data", (c) => { buf += c.toString("latin1"); });
+		sock.on("close", done);
+		sock.on("error", done);
+	});
+	assert.match(out, /^HTTP\/1\.1 431 /, out.slice(0, 120));
+});
+
 test("a normal request still works after the refusals", async () => {
 	// The refusals above must not have taken the listener down: any HTTP
 	// answer proves it is still there.

@@ -167,7 +167,10 @@ fn decode_chunked(mut data: &[u8]) -> std::io::Result<String> {
         if size == 0 {
             break;
         }
-        if data.len() < size + 2 {
+        // saturating: a size near usize::MAX must not wrap size + 2 into a
+        // small number (the check would pass and the slice below panic). A
+        // size that cannot fit the buffer is a truncated tail: stop.
+        if data.len() < size.saturating_add(2) {
             break;
         }
         out.extend_from_slice(&data[..size]);
