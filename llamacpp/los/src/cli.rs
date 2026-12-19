@@ -194,14 +194,19 @@ fn crossterm_poll_keypress() -> std::io::Result<()> {
     use ratatui::crossterm::event::{self, Event, KeyEventKind};
     use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
     enable_raw_mode()?;
-    let result = loop {
-        if event::poll(Duration::from_millis(200))?
-            && let Event::Key(k) = event::read()?
-            && k.kind == KeyEventKind::Press
-        {
-            break Ok(());
+    // The wait is a closure so its errors still pass through the disable
+    // below: a terminal left in raw mode keeps the user's input broken after
+    // this returns.
+    let result = (|| -> std::io::Result<()> {
+        loop {
+            if event::poll(Duration::from_millis(200))?
+                && let Event::Key(k) = event::read()?
+                && k.kind == KeyEventKind::Press
+            {
+                return Ok(());
+            }
         }
-    };
+    })();
     let _ = disable_raw_mode();
     result
 }
