@@ -4,13 +4,27 @@
 // the router's lifecycle, so the load gate (LOS_LOAD_PARALLEL) and the restore
 // replay live with it instead of being re-invented per client.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+
+/// The cap on the one request line: far past any real op (the largest is a
+/// load/unload with a model id), and a bound on what a client that never
+/// sends a newline can grow the read buffer to -- the same rule the request
+/// path's parser keeps (proxy.rs, MAX_LINE).
+const MAX_LINE: usize = 64 * 1024;
+/// How much of a refused request is drained before closing (the request
+/// path's DRAIN_CAP): enough to let the client finish its write, bounded so
+/// a flood cannot tie the thread up.
+const DRAIN_CAP: usize = 1024 * 1024;
+/// A request line that has not arrived within this is a dead client: the
+/// thread goes, not the daemon. Same value the request path gives a
+/// connection (proxy.rs, handle_conn).
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// One request in, one reply out. The handler is the daemon's dispatch table.
 pub fn serve(socket: &Path, handler: Arc<dyn Fn(Value) -> Value + Send + Sync>) {
@@ -38,20 +52,52 @@ pub fn serve(socket: &Path, handler: Arc<dyn Fn(Value) -> Value + Send + Sync>) 
 }
 
 fn handle(stream: UnixStream, handler: &Arc<dyn Fn(Value) -> Value + Send + Sync>) -> std::io::Result<()> {
+    // The cap binds DURING the read and a deadline bounds the wait: a client
+    // that never sends a newline (or nothing at all) must not grow the read
+    // buffer or hold the thread forever. The request path enforces the same
+    // two rules on its HTTP parser.
+    stream.set_read_timeout(Some(READ_TIMEOUT))?;
+    let mut stream = stream;
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
-    if reader.read_line(&mut line)? == 0 {
+    if (&mut reader).take(MAX_LINE as u64 + 1).read_line(&mut line)? == 0 {
+        return Ok(());
+    }
+    if line.len() > MAX_LINE {
+        let _ = write_reply(&mut stream, &json!({"ok": false, "error": "request line too large"}));
+        drain_rest(&mut reader);
         return Ok(());
     }
     let req: Value = serde_json::from_str(line.trim()).unwrap_or_else(|_| json!({"op": ""}));
     let reply = handler(req);
-    let mut stream = stream;
+    write_reply(&mut stream, &reply)?;
+    Ok(())
+}
+
+/// One JSON reply line -- the API's only answer shape.
+fn write_reply(stream: &mut UnixStream, reply: &Value) -> std::io::Result<()> {
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-    let mut out = serde_json::to_string(&reply).unwrap_or_else(|_| json!({"ok": false, "error": "serialization"}).to_string());
+    let mut out =
+        serde_json::to_string(reply).unwrap_or_else(|_| json!({"ok": false, "error": "serialization"}).to_string());
     out.push('\n');
     stream.write_all(out.as_bytes())?;
-    stream.flush()?;
-    Ok(())
+    stream.flush()
+}
+
+/// A refusal closes the connection while the client may still be writing:
+/// drain what is left, short deadline and capped, so the close is clean and
+/// the answer arrives (the request path's rule, proxy.rs drain_rest).
+fn drain_rest(reader: &mut BufReader<UnixStream>) {
+    reader.get_mut().set_read_timeout(Some(Duration::from_millis(250))).ok();
+    let mut sink = [0u8; 8192];
+    let mut total = 0usize;
+    while total < DRAIN_CAP {
+        match reader.read(&mut sink) {
+            // EOF, or the deadline (a client that stopped sending): done.
+            Ok(0) | Err(_) => break,
+            Ok(n) => total += n,
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -79,3 +125,60 @@ pub fn call(socket: &Path, req: Value, timeout: Duration) -> Result<Value, Strin
     let v: Value = serde_json::from_str(reply.trim()).map_err(|e| format!("bad reply from the daemon: {e}"))?;
     Ok(v)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stand-in for the daemon's dispatch: "ping" answers, anything else
+    /// (including the empty op a malformed line becomes) is refused.
+    fn handler() -> Arc<dyn Fn(Value) -> Value + Send + Sync> {
+        Arc::new(|req: Value| match req.get("op").and_then(|v| v.as_str()) {
+            Some("ping") => json!({"ok": true}),
+            _ => json!({"ok": false, "error": "unknown op"}),
+        })
+    }
+
+    /// One request in, one reply out, over a socket pair: the client side
+    /// writes `send`, then reads until the daemon closes.
+    fn round_trip(send: &[u8]) -> String {
+        let (client, daemon_end) = UnixStream::pair().unwrap();
+        let h = handler();
+        let send = send.to_vec();
+        let reader = std::thread::spawn(move || {
+            let mut client = client;
+            let _ = client.write_all(&send);
+            let _ = client.flush();
+            let mut out = Vec::new();
+            let _ = client.read_to_end(&mut out);
+            String::from_utf8_lossy(&out).into_owned()
+        });
+        handle(daemon_end, &h).unwrap();
+        reader.join().unwrap()
+    }
+
+    #[test]
+    fn a_normal_request_gets_its_reply() {
+        let out = round_trip(b"{\"op\": \"ping\"}\n");
+        assert!(out.contains("\"ok\":true"), "{out}");
+    }
+
+    #[test]
+    fn an_over_cap_line_gets_an_error_instead_of_a_grown_buffer() {
+        // A line past the cap, with no newline: the read is bounded (the
+        // take() stops at the cap + 1), and the client gets the error reply
+        // -- a silent close reads as a dead daemon.
+        let big = vec![b'x'; MAX_LINE + 4096];
+        let out = round_trip(&big);
+        assert!(out.contains("request line too large"), "{out}");
+    }
+
+    #[test]
+    fn garbage_still_answers_the_way_it_always_did() {
+        // The cap did not change the malformed-line rule: a line that is not
+        // JSON is an empty op, which the handler refuses.
+        let out = round_trip(b"not json\n");
+        assert!(out.contains("unknown op"), "{out}");
+    }
+}
+
