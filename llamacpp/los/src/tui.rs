@@ -19,11 +19,11 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::fmt::{self, gib};
-use crate::{api, config, daemon, herdr, router, tts};
+use crate::overrides::Overrides;
+use crate::{api, config, daemon, herdr, overrides, router, tts};
 
 static GRN: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Green));
 static YEL: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Yellow));
@@ -35,33 +35,21 @@ static BOLD: LazyLock<Style> = LazyLock::new(|| Style::default().add_modifier(Mo
 /// marks and the batch, so the id lives here once instead of as a literal.
 const TTS_ID: &str = "kokoro";
 
-// ---- the handover ---------------------------------------------------------------
+// ---- the herdr agent claim ---------------------------------------------------------
 
-/// Inside herdr, `los` does not draw in place: it focuses the open `los` tab,
-/// or creates one. LOS_TAB=1 marks "this IS the tab", which is what keeps a
-/// re-typed `los` from stacking a second TUI in the same pane. Returns Some(code)
-/// when the handover happened and the TUI must not start.
-fn herdr_handover() -> Option<i32> {
-    let pane = std::env::var("HERDR_PANE_ID").ok().filter(|p| !p.is_empty())?;
-    if std::env::var("LOS_TAB").is_ok() {
-        // The tab's own copy: claim the "resources" agent for this pane so the
-        // daemon feeds the sidebar tokens here.
+// Inside herdr, `los` draws in place, in whatever pane it was typed -- there is
+// no tab handover. The pane claims the "resources" agent (the daemon feeds the
+// sidebar tokens there): unconditionally for the plugin tab's own copy
+// (LOS_TAB=1 marks it), and for an in-place run only when no agent holds that
+// label yet -- a pane running another agent (opencode, pi) never loses its
+// label to los.
+fn claim_resources_agent() {
+    let Ok(pane) = std::env::var("HERDR_PANE_ID") else { return };
+    if pane.is_empty() {
+        return;
+    }
+    if std::env::var("LOS_TAB").is_ok() || !herdr::resources_taken() {
         herdr::register_agent(&pane);
-        return None;
-    }
-    if let Some((tab, _, _)) = herdr::los_tabs().into_iter().next() {
-        if herdr::focus_tab(&tab) {
-            return Some(0);
-        }
-        eprintln!("los: could not focus the open los tab ({tab})");
-        return Some(1);
-    }
-    match herdr::create_tab(&["los"]) {
-        Some(_) => Some(0),
-        None => {
-            eprintln!("los: herdr tab create failed");
-            Some(1)
-        }
     }
 }
 
@@ -87,50 +75,6 @@ enum Msg {
     Done(String),
 }
 
-/// The autorouter's overrides file (see config::autorouter_overrides): what the
-/// `auto` alias and the `auto-*` tiers serve, edited here from the TUI. The
-/// autorouter re-reads it on its own cache interval, so a write here takes
-/// effect within seconds without a restart.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct Overrides {
-    /// The model `auto` loads when nothing is resident (and prefers while it
-    /// is): the autorouter lets this win over its env default and main.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    default: Option<String>,
-    /// Models `auto` never picks: the "auto-load" toggle.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    excluded: Vec<String>,
-    /// Models no `auto-*` tier serves: "removed from auto-lama".
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    unlisted: Vec<String>,
-    /// The models the user starred in the list: display only (the routing
-    /// policy never reads it), so the default state of every model is
-    /// unfavourited and the ⭐ stays meaningful.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    favorites: Vec<String>,
-}
-
-fn read_overrides() -> Overrides {
-    std::fs::read_to_string(config::autorouter_overrides())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
-}
-
-/// Atomic (tmp + rename), same rule as the daemon's state files: the autorouter
-/// may read at any moment and must never see a half-written intent.
-fn write_overrides(ov: &Overrides) -> Result<(), String> {
-    let path = config::autorouter_overrides();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    let body = serde_json::to_string_pretty(ov).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
-    Ok(())
-}
-
 /// What the enter menu can do to the selected row.
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
@@ -144,6 +88,9 @@ enum Action {
     ToggleUnlisted,
     /// Star the row in the list (display only).
     ToggleFavorite,
+    /// Delete the model's files from disk (frees space), behind the
+    /// confirmation popup -- the one destructive action in the menu.
+    Delete,
 }
 
 /// The open enter menu: one model's actions, plus the cursor.
@@ -151,6 +98,14 @@ struct Menu {
     id: String,
     options: Vec<Action>,
     sel: usize,
+}
+
+/// The open delete confirmation (draw_confirm): the model id, its --model
+/// path, and the bytes its files occupy on disk. Enter deletes, esc keeps.
+struct Confirm {
+    id: String,
+    path: String,
+    bytes: u64,
 }
 
 struct App {
@@ -168,6 +123,7 @@ struct App {
     status: String,
     busy: Option<String>,
     menu: Option<Menu>,
+    confirm: Option<Confirm>,
     overrides: Overrides,
     rx: Receiver<Msg>,
     tx: Sender<Msg>,
@@ -192,6 +148,7 @@ impl App {
             status: String::new(),
             busy: None,
             menu: None,
+            confirm: None,
             overrides: Overrides::default(),
             rx,
             tx,
@@ -202,7 +159,8 @@ impl App {
 
     /// The rows to show: filtered, sorted busy-first, then loaded idle, sleeping,
     /// unloaded that fit, unloaded that do not -- the old menu's order, with the
-    /// Kokoro row sorted in with them.
+    /// Kokoro row sorted in with them. Within a group the id breaks ties,
+    /// case-insensitive.
     fn rows(&self) -> Vec<Row> {
         let Some(snap) = &self.snap else { return Vec::new() };
         let filter = self.filter.to_lowercase();
@@ -227,6 +185,11 @@ impl App {
         let free = snap.free_gtt.unwrap_or(0);
         let measured = &snap.measured;
         let key = |r: &Row| -> (u8, u32, u32, String) {
+            // The id tiebreak is case-insensitive: the ids mix cases
+            // ("GLM-...", "Qwen4-...", "qwen2.5-...", "kokoro"), and a
+            // byte-wise compare put the lowercase kokoro under every
+            // uppercase-leading id -- mid-list, reading as unsorted.
+            let id = r.id.to_lowercase();
             match &r.model {
                 Some(m) if m.state == "loaded" => {
                     let (tot, busy) = m.slots.map(|s| (s.total as u32, s.busy as u32)).unwrap_or((0, 0));
@@ -236,20 +199,20 @@ impl App {
                     // busy=1 and let the free-slot count break the tie: a
                     // busy model on a big total sorted UNDER an idle one on
                     // a small total.
-                    (0, u32::MAX - busy, tot - busy.min(tot), r.id.clone())
+                    (0, u32::MAX - busy, tot - busy.min(tot), id)
                 }
-                Some(m) if m.state == "sleeping" => (1, 0, 0, r.id.clone()),
+                Some(m) if m.state == "sleeping" => (1, 0, 0, id),
                 Some(m) => {
                     let need = measured.get(&m.id).copied().unwrap_or(m.bytes);
                     let too_big = if need > 0 && free > 0 && need > free { 1 } else { 0 };
-                    ((2 + too_big) as u8, 0, 0, r.id.clone())
+                    ((2 + too_big) as u8, 0, 0, id)
                 }
                 None => {
                     // Kokoro: loaded sits UNDER the loaded models -- the
                     // busy-first rank tops out at u32::MAX (the idle seat)
                     // and no free-slot count reaches it, so MAX/MAX is the
                     // group's last seat; unloaded goes with the loadable.
-                    if r.state == "loaded" || r.state == "busy" { (0, u32::MAX, u32::MAX, r.id.clone()) } else { (2, 0, 0, r.id.clone()) }
+                    if r.state == "loaded" || r.state == "busy" { (0, u32::MAX, u32::MAX, id) } else { (2, 0, 0, id) }
                 }
             }
         };
@@ -270,7 +233,7 @@ impl App {
         // The overrides file is tiny and local; re-read it with the snapshot so
         // the menu labels and the preview stay honest after any edit (by us or
         // by hand).
-        self.overrides = read_overrides();
+        self.overrides = overrides::read();
         match api::call(&config::socket_path(), json!({"op": "status"}), Duration::from_secs(2)) {
             Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
                 if let Ok(s) = serde_json::from_value(v.get("snapshot").cloned().unwrap_or_default()) {
@@ -427,6 +390,9 @@ impl App {
             options.push(Action::ToggleAutoload);
             options.push(Action::ToggleUnlisted);
             options.push(Action::ToggleFavorite);
+            // Last and behind a confirmation: the one action that takes files
+            // off the disk, where a misfire costs a re-download.
+            options.push(Action::Delete);
         }
         self.show_help = false;
         self.menu = Some(Menu { id: row.id.clone(), options, sel: 0 });
@@ -467,6 +433,22 @@ impl App {
                     "favorite (star it in the list)".into()
                 }
             }
+            Action::Delete => {
+                // The freed figure is the files' on-disk size -- what deleting
+                // frees -- not the GTT pin: a resident model's files go too.
+                // Unknown size (no path, or already gone) leaves the label plain.
+                let bytes = self
+                    .snap
+                    .as_ref()
+                    .and_then(|s| s.models.iter().find(|m| m.id == id))
+                    .map(|m| router::model_files_bytes(&m.args, id))
+                    .unwrap_or(0);
+                if bytes > 0 {
+                    format!("delete files (frees {})", gib(bytes))
+                } else {
+                    "delete files".into()
+                }
+            }
         }
     }
 
@@ -477,7 +459,7 @@ impl App {
         // A load/unload refused because another op is in flight leaves the
         // menu open: the user can pick again once the box is free. Closing
         // it first made the refused action look like it did nothing at all.
-        if matches!(action, Action::Load | Action::Unload) && self.busy.is_some() {
+        if matches!(action, Action::Load | Action::Unload | Action::Delete) && self.busy.is_some() {
             return;
         }
         let Some(menu) = self.menu.take() else { return };
@@ -485,8 +467,23 @@ impl App {
         match action {
             Action::Load => self.run_ops(vec![Op::Load { id: menu.id }]),
             Action::Unload => self.run_ops(vec![Op::Unload { id: menu.id }]),
+            Action::Delete => {
+                // The busy check here, not at run time: the confirmation would
+                // otherwise promise a delete the daemon refuses mid-generation.
+                let model = self.snap.as_ref().and_then(|s| s.models.iter().find(|m| m.id == menu.id));
+                if model.map(|m| m.state == "loaded" && m.slots.map(|s| s.busy > 0).unwrap_or(false)).unwrap_or(false) {
+                    self.status = format!("{} is generating -- wait for the request to finish", menu.id);
+                    return;
+                }
+                let path = model
+                    .and_then(|m| router::arg(&m.args, "--model"))
+                    .unwrap_or("(path unknown)")
+                    .to_string();
+                let bytes = model.map(|m| router::model_files_bytes(&m.args, &menu.id)).unwrap_or(0);
+                self.confirm = Some(Confirm { id: menu.id, path, bytes });
+            }
             _ => {
-                let mut ov = read_overrides();
+                let mut ov = overrides::read();
                 let msg = match action {
                     Action::SetDefault => {
                         if ov.default.as_deref() == Some(menu.id.as_str()) {
@@ -525,7 +522,7 @@ impl App {
                         }
                     }
                 };
-                match write_overrides(&ov) {
+                match overrides::write(&ov) {
                     Ok(()) => {
                         self.overrides = ov;
                         self.status = msg;
@@ -534,6 +531,46 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Run the confirmed delete: through the daemon op when it answers (one
+    /// process drives the box, the op shows in every client's row badge), else
+    /// the same steps directly -- unload, delete the files, rescan.
+    fn run_delete(&mut self, c: Confirm) {
+        if self.busy.is_some() {
+            // The op in flight owns the box; the popup is gone, so say why.
+            self.status = "another operation is in flight -- open the menu again".into();
+            return;
+        }
+        self.status.clear();
+        self.busy = Some(format!("deleting {}...", c.id));
+        let tx = self.tx.clone();
+        let id = c.id.clone();
+        std::thread::spawn(move || {
+            let socket = config::socket_path();
+            let done = if api::call(&socket, json!({"op": "ping"}), Duration::from_secs(1)).is_ok() {
+                match api::call(&socket, json!({"op": "delete", "model": id}), Duration::from_secs(180)) {
+                    Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                        let freed = v.get("freed").and_then(|n| n.as_u64()).unwrap_or(0);
+                        if freed > 0 {
+                            format!("deleted {id} -- freed {} of disk", gib(freed))
+                        } else {
+                            format!("deleted {id} (nothing left on disk)")
+                        }
+                    }
+                    Ok(v) => format!("delete {id}: {}", v.get("error").and_then(|e| e.as_str()).unwrap_or("failed")),
+                    Err(e) => format!("delete {id}: {e}"),
+                }
+            } else {
+                // No daemon: drive the router directly, the way load/unload do.
+                match router::delete_model(&config::router_url(), &id, true) {
+                    Ok(freed) if freed > 0 => format!("deleted {id} -- freed {} of disk", gib(freed)),
+                    Ok(_) => format!("deleted {id} (nothing left on disk)"),
+                    Err(e) => format!("delete {id}: {e}"),
+                }
+            };
+            let _ = tx.send(Msg::Done(done));
+        });
     }
 }
 
@@ -612,6 +649,9 @@ fn draw(frame: &mut Frame, app: &mut App) {
 
     if app.menu.is_some() {
         draw_menu(frame, area, app);
+    }
+    if app.confirm.is_some() {
+        draw_confirm(frame, area, app);
     }
     if app.show_help {
         draw_help(frame, area);
@@ -966,6 +1006,39 @@ fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_stateful_widget(list, popup, &mut state);
 }
 
+/// The delete confirmation: what goes, how much disk it frees, and what stays
+/// behind. Modal like the menu -- the event loop gives it every key until
+/// enter deletes or esc keeps.
+fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
+    let Some(c) = &app.confirm else { return };
+    let lines = vec![
+        format!("This deletes {} from disk, for good:", c.id),
+        format!("  {}", c.path),
+        format!("frees {} of disk space.", gib(c.bytes)),
+        String::new(),
+        "If it is resident, it unloads first.".to_string(),
+        "Its preset ini section is removed too, so the id".to_string(),
+        "leaves the router's list. The fetch script's line".to_string(),
+        "stays: a re-run of the fetch brings the model back.".to_string(),
+    ];
+    // Two cells for the borders plus the bottom title; centered() clamps to
+    // the screen, and Wrap folds the long model path inside it.
+    let width = (lines.iter().map(|l| l.chars().count()).max().unwrap_or(40) as u16 + 4).min(area.width);
+    let height = (lines.len() as u16 + 4).min(area.height);
+    let popup = centered(area, width, height);
+    frame.render_widget(Clear, popup);
+    let text: Vec<Line> = lines.into_iter().map(Line::from).collect();
+    frame.render_widget(
+        Paragraph::new(text).wrap(Wrap { trim: false }).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(format!(" delete {} ", c.id))
+                .title_bottom(Line::from(" enter delete · esc keep ").alignment(ratatui::layout::Alignment::Center)),
+        ),
+        popup,
+    );
+}
+
 fn dim(lines: Vec<String>) -> Vec<Line<'static>> {
     lines.into_iter().map(|l| Line::from(Span::styled(l, *DIM))).collect()
 }
@@ -1084,7 +1157,7 @@ fn preview_model(app: &App, m: &router::Model) -> Vec<Line<'static>> {
     out.push(Line::from(""));
     out.push(Line::from(vec![
         Span::styled("[enter] ", *BOLD),
-        Span::raw("actions for this model (load / unload / auto default / auto-load / auto-lama)"),
+        Span::raw("actions for this model (load / unload / auto default / auto-load / auto-lama / delete files)"),
     ]));
     out
 }
@@ -1306,9 +1379,7 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
 // ---- the event loop --------------------------------------------------------------------
 
 pub fn run() -> i32 {
-    if let Some(code) = herdr_handover() {
-        return code;
-    }
+    claim_resources_agent();
     let mut app = App::new();
     let mut terminal: DefaultTerminal = ratatui::init();
     let result = event_loop(&mut terminal, &mut app);
@@ -1358,6 +1429,21 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                     let action = app.menu.as_ref().map(|m| m.options[m.sel]);
                     if let Some(act) = action {
                         app.run_action(act);
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        // The delete confirmation is modal too: enter deletes, esc keeps the
+        // files. Every other key is swallowed, so typing never filters behind it.
+        if app.confirm.is_some() {
+            match key.code {
+                KeyCode::Esc => app.confirm = None,
+                KeyCode::Enter => {
+                    if let Some(c) = app.confirm.take() {
+                        app.run_delete(c);
                     }
                 }
                 _ => {}
@@ -1585,6 +1671,21 @@ mod tests {
         let rows = app.rows();
         let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, vec!["idle", "kokoro"], "{ids:?}");
+    }
+
+    fn unloaded_model(id: &str) -> router::Model {
+        router::Model { id: id.into(), state: "unloaded".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn an_unloaded_kokoro_sorts_with_the_models_not_after_them() {
+        // The id tiebreak was byte-wise, so the lowercase "kokoro" landed
+        // under every uppercase-leading id -- on a real list, between
+        // Qwen4-35B-A3B-Q8_0 and qwen2.5-coder -- and read as unsorted.
+        let app = app_with(vec![unloaded_model("Zebra"), unloaded_model("apple")], false);
+        let rows = app.rows();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["apple", "kokoro", "Zebra"], "{ids:?}");
     }
 
     #[test]

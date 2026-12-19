@@ -320,8 +320,10 @@ keep a model down for a heavy session, `los drain` it and leave it down. See the
 
 ### Herdr: the `los` tab, and the `resources` sidebar entry
 
-Inside Herdr, typing `los` in any pane **focuses the open `los` tab** or creates one
-(`LOS_TAB=1` marks the tab, so a re-typed `los` does not stack a second TUI). The daemon is
+Inside Herdr, typing `los` in any pane **draws the TUI in that pane** -- there is no tab
+handover. The pane claims the `resources` agent (the daemon's sidebar feed): unconditionally
+for the plugin tab's own copy (`LOS_TAB=1` marks it), and for an in-place run only when no
+agent holds that label yet, so a pane running another agent never loses its label. The daemon is
 the reporter now — one process, no reporter shell — and every 2 s it:
 
 - renames every tab labelled `los` to `los - <busy>/<total> slots` (loaded models' slots plus

@@ -2,8 +2,10 @@
 # Launcher for the plugin's "los" pane: herdr starts plugin commands with a minimal
 # environment, so restore the basics from the passwd entry, then run the TUI in the
 # user's interactive login shell (that is where the dotfiles profile puts los on
-# PATH, and the user's LOS_URL and friends come with it). LOS_TAB=1 tells the TUI
-# the tab already exists -- it does not hand over to another one.
+# PATH, and the user's LOS_URL and friends come with it). LOS_TAB=1 marks this as
+# the tab's own copy: the TUI draws in place like everywhere else, and claims the
+# `resources` agent for its pane unconditionally (an in-place los only claims it
+# when no agent holds that label yet).
 if [ -z "$HOME" ]; then
   HOME=$(getent passwd "$(id -u)" | cut -d: -f6); export HOME
 fi

@@ -8,6 +8,7 @@
 //   los status          the resources view (--line for the plain herdr one)
 //   los models          the id list scripts used to read via _los_model_ids
 //   los load|unload     one model in or out
+//   los delete          a model's files off the disk (the TUI menu's action)
 //   los drain [--idle]  unload everything / everything not generating
 //   los check           the preset ini's sections vs the router's live ids
 //   los restart         restart the router daemon, reachable or not
@@ -26,6 +27,7 @@ mod herdr;
 mod http;
 mod mem;
 mod metrics;
+mod overrides;
 mod proxy;
 mod restore;
 mod router;
@@ -61,6 +63,8 @@ usage: los [command]
   models           model ids (--resident | --loaded | --status)
   load <model>     load a model and wait until it reports loaded
   unload <model>   unload a model, keeping the router up
+  delete <model>   delete a model's files from disk (frees space; the TUI's
+                   enter menu offers the same, behind a confirmation)
   drain [--idle]   unload everything / everything not generating
   check            preset ini sections vs the router's live ids
   restart          restart the router daemon (reachable or not)
@@ -80,6 +84,7 @@ fn main() {
         Some("models") => cli::models(&args[1..]),
         Some("load") => cli::load(&args[1..]),
         Some("unload") => cli::unload(&args[1..]),
+        Some("delete") => cli::delete(&args[1..]),
         Some("drain") => cli::drain(&args[1..]),
         Some("check") => cli::check(&args[1..]),
         Some("restart") => cli::restart(&args[1..]),

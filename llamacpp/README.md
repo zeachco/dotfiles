@@ -179,6 +179,7 @@ fetch          llamacpp/<os>/fetch-models*.sh        resumable HF downloads into
 fetch missing  bin/llamacpp-fetch-missing            plans the full recipe, including heavy models, then offers all missing models in fzf. Only selected models are fetched, and choices are per-run. In Herdr, `--ask --select-out` runs the picker in the visible pane and passes the selected recipe rows to the download workspace.
 verify         llamacpp/shared/verify-models.sh      SHA-256 vs the HF sidecar recorded at fetch
 check          los check                             the preset ini's sections vs the router's live ids: a dead section (ini declares a model the router does not serve) fails, a served model with no section is informational
+delete         los delete <model> / the TUI's enter menu   frees a model's disk space: unload first when resident, delete the files the card's --model names, remove the model's preset ini section (the router serves every section even with no file), rescan the list. The fetch script's line stays: a re-run of the fetch brings the model back.
 serve          router serves --models-dir            loads on request only (Arch); LLAMA_CACHE pinned so the cache cannot add models. (`los serve` runs it in the foreground for dev.)
 sync clients   bin/llamacpp-sync  rebuilds pi/opencode model defs from /v1/models (incl. the `auto` alias from :7080)
 alias          los daemon (:7080)                resolves `auto` per request to a resident model ([The request path](#the-request-path-7080))

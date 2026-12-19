@@ -364,6 +364,45 @@ pub fn unload(args: &[String]) -> i32 {
     }
 }
 
+// ---- delete ------------------------------------------------------------------------
+
+/// Delete a model's files from disk -- the TUI's enter menu offers the same
+/// action behind a confirmation. A resident model unloads first; the router
+/// drops the id from its list on the rescan. The preset ini's section and the
+/// fetch script's line stay behind: `los check` flags the dead section, and a
+/// re-run of the fetch script is the way the model comes back.
+pub fn delete(args: &[String]) -> i32 {
+    let Some(id) = args.first() else {
+        eprintln!("usage: los delete <model>");
+        return 1;
+    };
+    let result = if let Some(url) = override_url() {
+        // Direct: the override names a router the daemon does not watch. Its
+        // preset ini is not this box's, so no section cleanup here.
+        router::delete_model(&url, id, false)
+    } else {
+        match call(json!({"op": "delete", "model": id}), Duration::from_secs(180)) {
+            Ok(v) if is_ok(&v) => Ok(v.get("freed").and_then(|n| n.as_u64()).unwrap_or(0)),
+            Ok(v) => Err(err_of(&v)),
+            Err(_) => router::delete_model(&config::router_url(), id, true),
+        }
+    };
+    match result {
+        Ok(freed) => {
+            if freed > 0 {
+                println!("delete {id} ... ok, freed {}", fmt::gib(freed));
+            } else {
+                println!("delete {id} ... ok (nothing left on disk)");
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("delete {id} ... FAILED ({e})");
+            1
+        }
+    }
+}
+
 // ---- drain -------------------------------------------------------------------------
 
 pub fn drain(args: &[String]) -> i32 {

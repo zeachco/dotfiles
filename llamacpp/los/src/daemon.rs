@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use crate::{api, config, gpu, herdr, http, mem, metrics, proxy, restore, router, state, tts};
+use crate::{api, config, fmt, gpu, herdr, http, mem, metrics, overrides, proxy, restore, router, state, tts};
 
 // ---- the snapshot every view renders -----------------------------------------
 
@@ -518,6 +518,95 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
                         json!({"ok": false, "error": e})
                     }
                 }
+            }
+            "delete" => {
+                let id = req.get("model").and_then(|v| v.as_str()).unwrap_or("");
+                if id.is_empty() {
+                    return json!({"ok": false, "error": "no model given"});
+                }
+                // A fresh observation: the busy check reads the probed slots,
+                // and the card carries the --model path the files resolve from.
+                let snap = gather(&url);
+                let Some(m) = snap.models.iter().find(|m| m.id == id).cloned() else {
+                    return json!({"ok": false, "error": format!("the router does not serve {id}")});
+                };
+                // Generating: the delete would kill the request in flight.
+                if m.state == "loaded" && m.slots.map(|s| s.busy > 0).unwrap_or(false) {
+                    return json!({"ok": false, "error": format!("{id} is generating -- wait for the request to finish")});
+                }
+                // Resident: the child goes first, or the router keeps a deleted
+                // inode. A busy model the gather missed refuses the unload here,
+                // and that refusal is the delete's refusal.
+                if router::is_resident(&m.state) {
+                    d.op_begin(id, "unloading");
+                    let r = router::unload(&url, id, Duration::from_secs(30));
+                    d.op_end(id);
+                    if let Err(e) = r {
+                        log(&format!("op: delete {id} FAILED (unload): {e}"));
+                        return json!({"ok": false, "error": format!("unload failed ({e}) -- nothing deleted")});
+                    }
+                }
+                d.op_begin(id, "deleting");
+                let files_res = router::delete_model_files(&m.args, id);
+                // The preset section goes with the files: the router lists every
+                // section even without a file, so leaving it would keep the id
+                // served (the 2026-12-18 gpt-oss case).
+                let section_res = config::remove_preset_section(id);
+                d.op_end(id);
+                let mut errors: Vec<String> = Vec::new();
+                let freed = match files_res {
+                    Ok(n) => n,
+                    Err(e) => {
+                        errors.push(e);
+                        0
+                    }
+                };
+                let section_removed = match section_res {
+                    Ok(b) => b,
+                    Err(e) => {
+                        errors.push(e);
+                        false
+                    }
+                };
+                if !errors.is_empty() {
+                    log(&format!("op: delete {id} FAILED: {}", errors.join("; ")));
+                    return json!({"ok": false, "error": errors.join("; ")});
+                }
+                // The id is gone from disk and from the ini: drop it from the
+                // resident snapshot NOW (the next tick would rewrite it anyway,
+                // but a router restart in this window must not replay a model
+                // whose files are gone -- a failed load stops the whole replay),
+                // and from the measured cache and the autorouter overrides, so
+                // nothing loads it back.
+                if let Some(ids) = state::read_snapshot()
+                    && ids.iter().any(|x| x == id)
+                {
+                    let kept: Vec<String> = ids.into_iter().filter(|x| x != id).collect();
+                    state::write_snapshot(&kept);
+                    *d.last_snapshot.lock().unwrap() = Some(kept);
+                }
+                {
+                    let mut measured = d.measured.lock().unwrap();
+                    if measured.remove(id).is_some() {
+                        state::write_measured(&measured);
+                    }
+                }
+                overrides::forget(id);
+                // Let the router drop the id from its list. Best effort: the
+                // next rescan or restart picks the model up as gone either way.
+                if let Err(e) = router::reload(&url, Duration::from_secs(15)) {
+                    log(&format!("op: delete {id} -- rescan skipped: {e}"));
+                }
+                log(&format!(
+                    "op: delete {id} -> {}{}",
+                    if freed > 0 {
+                        format!("freed {}", fmt::gib(freed))
+                    } else {
+                        "nothing left on disk".to_string()
+                    },
+                    if section_removed { " (preset section removed)" } else { "" }
+                ));
+                json!({"ok": true, "freed": freed})
             }
             "drain" => {
                 let snap = gather(&url);

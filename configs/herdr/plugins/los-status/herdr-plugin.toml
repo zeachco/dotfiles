@@ -17,8 +17,9 @@ platforms = ["linux", "macos"]  # macOS: slot counts only, no GPU sysfs
 command = ["./los-startup"]
 
 # The los TUI in its own tab. The daemon renames the tab "los - busy/total slots"
-# and feeds the sidebar tokens; typing `los` elsewhere focuses this tab instead of
-# opening a second one (the TUI does the handover, LOS_TAB=1 marks this one).
+# and feeds the sidebar tokens. Typing `los` elsewhere draws in place (no tab
+# handover); this tab's copy claims the `resources` agent unconditionally
+# (LOS_TAB=1 marks it), so the sidebar keeps a home.
 [[panes]]
 id = "los"
 title = "los"

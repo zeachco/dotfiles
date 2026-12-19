@@ -54,12 +54,13 @@ the whole tick is a handful of small requests.
 
 | Command | What it does |
 | --- | --- |
-| `los` | The TUI. Inside herdr, focuses or creates the `los` tab instead of drawing in place (unless `LOS_TAB=1`). The installed `los` is a wrapper: it runs the binary built from source, rebuilding first when the sources changed (see [Install and update](#install-and-update)). |
+| `los` | The TUI. Draws in place, in whatever pane it was typed — inside herdr the pane claims the `resources` agent (see [The TUI](#the-tui)). The installed `los` is a wrapper: it runs the binary built from source, rebuilding first when the sources changed (see [Install and update](#install-and-update)). |
 | `los daemon` | The background process. Installed as `los.service` (systemd --user) / `com.zeachco.los` (launchd). Watches the router AND serves the request path on :7080 (see [The request path](#the-request-path-7080)). |
 | `los status` | The resources view. `--line`: the plain one-liner for herdr's tab bar. `--once`: render once. `--wait`: block on a keypress (herdr popup). |
 | `los models` | Model ids, one per line. `--resident` (loaded/loading/sleeping), `--loaded` (safe to probe /slots with), `--status` (`id<TAB>state`). The replacement for `_los_model_ids`. |
 | `los load <model>` | Load and wait until the model reports loaded. No args: list what the router has. |
 | `los unload <model>` | Unload one model, keeping the router up. |
+| `los delete <model>` | Delete a model's files from disk (frees space): unload first when resident, delete the files the card's `--model` names (whole model directory, shard siblings, or the single file), remove the model's section from the preset ini (the router serves every section even without a file), then rescan the router's list. The fetch script's line stays: a re-run of the fetch brings the model back. The TUI's enter menu offers the same behind a confirmation. |
 | `los drain [--idle]` | Unload everything resident / everything not generating (+ Kokoro when idle). |
 | `los check` | The preset ini's sections vs the router's live ids. Dead section: fails. Sectionless model: informational. |
 | `los restart` | Restart the router unit, reachable or not; waits for it to answer. |
@@ -178,6 +179,7 @@ Unix socket: `$XDG_RUNTIME_DIR/los.sock`, else `/tmp/los-<uid>.sock`, else
 {"op":"status"}                                  -> {"ok":true,"snapshot":{...}}
 {"op":"load","model":"<id>"}                     -> {"ok":true,"state":"loaded"}   // waits, gated
 {"op":"unload","model":"<id>"}                   -> {"ok":true}
+{"op":"delete","model":"<id>"}                   -> {"ok":true,"freed":N}           // files + ini section + rescan
 {"op":"drain"}                                   -> {"ok":true,"drained":N}
 {"op":"drain-idle"}                              -> {"ok":true,"drained":N}
 {"op":"restart"}                                 -> {"ok":true}                    // waits for :7070
@@ -247,18 +249,30 @@ model loaded or unloaded, shows up within a second without the TUI asking.
   `ctrl-c` quits. Marks are keyed by model id and survive refreshes.
 - **Action menu (`enter` on a row):** load or unload, plus three autorouter
   actions for a model row — "set as the auto default", "auto-load on/off",
-  "in/out of auto-lama". The three write the autorouter's overrides file
+  "in/out of auto-lama" — plus "delete files", which frees the model's disk
+  space. The three autorouter actions write the autorouter's overrides file
   (`$XDG_CONFIG_HOME/autorouter/overrides.json`, `AUTOROUTER_OVERRIDES` wins);
   the autorouter re-reads it within ~2 s, no restart. The preview shows the
   model's current autorouter roles.
+- **Delete (the enter menu's "delete files"):** behind a confirmation popup
+  (what goes, the path, the bytes it frees; enter deletes, esc keeps). The
+  daemon op unloads the model first when resident (a generating model is
+  refused), deletes the files the card's `--model` names — the whole model
+  directory when the id names it, the shard siblings, or the single file —
+  removes the model's section from the preset ini (the router lists every
+  section even without a file, so the section must go or the id stays served),
+  drops the id from the resident snapshot, the measured cache and the
+  autorouter overrides, and rescans the router's list. The fetch script's line
+  stays: a re-run of the fetch brings the model back.
 - **Batch semantics:** unloads run BEFORE loads, always — marking "unload GLM"
   and "load qwen3.8" together is a swap, and it only fits if the memory is
   freed before the load is attempted (the OOM of 2026-09-09). Loads go in
   rounds of `LOS_LOAD_PARALLEL`; a failed load stops the batch.
-- **herdr:** registered as the `resources` agent for its pane when it opens;
-  typed in an arbitrary herdr pane it focuses the open `los` tab, or creates
-  one (`LOS_TAB=1` marks the tab, so a re-typed `los` does not stack a second
-  TUI).
+- **herdr:** the TUI draws in place, in whatever pane it was typed — no tab
+  handover. Inside herdr the pane claims the `resources` agent (the daemon
+  feeds the sidebar tokens there): unconditionally for the plugin tab's copy
+  (`LOS_TAB=1` marks it), and for an in-place run only when no agent holds
+  that label yet, so a pane running another agent never loses its label.
 
 ## Warnings
 

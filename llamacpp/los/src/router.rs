@@ -200,6 +200,22 @@ pub fn wait_loaded(url: &str, model_id: &str, timeout: Duration) -> Result<Strin
     Err(format!("timed out waiting for {model_id}"))
 }
 
+/// The stem of a sharded GGUF name: everything before the "-0000I-of-0000N"
+/// shard index. "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf" ->
+/// "Qwen4-35B-A3B-Q4_K_M". The index is five digits; a name whose part before
+/// "-of-" carries no such index falls back to that whole part.
+///
+/// Dropping only at "-of-" (what this used to do) leaves the index ON the stem
+/// ("...-Q4_K_M-00001"), and the sibling filter then matches nothing but the
+/// file itself: a 33 GiB shard family read as 10 MiB.
+fn shard_stem(name: &str) -> &str {
+    let before = name.split("-of-").next().unwrap_or("");
+    match before.rsplit_once('-') {
+        Some((stem, idx)) if idx.len() == 5 && idx.chars().all(|c| c.is_ascii_digit()) && !stem.is_empty() => stem,
+        _ => before,
+    }
+}
+
 /// The --model path out of a child's argv, and the weights it names on disk:
 /// sharded models name siblings -00001-of-0000N.gguf; those are summed, else the
 /// file itself. 0 when unknown.
@@ -216,9 +232,9 @@ pub fn weights_bytes(args: &[String]) -> u64 {
     if !name.contains("-of-") {
         return std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
     }
-    // Sharded: "<stem>-00001-of-0000N.gguf". Everything before "-of-" is the stem,
-    // which may itself contain dashes (Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf).
-    let stem = name.split("-of-").next().unwrap_or("");
+    // Sharded: "<stem>-00001-of-0000N.gguf". The stem is everything before the
+    // shard index (see shard_stem), which may itself contain dashes.
+    let stem = shard_stem(&name);
     let dir = p.parent().unwrap_or(std::path::Path::new("."));
     let mut total = 0u64;
     if let Ok(entries) = std::fs::read_dir(dir) {
@@ -230,6 +246,142 @@ pub fn weights_bytes(args: &[String]) -> u64 {
         }
     }
     total
+}
+
+/// The files a model owns on disk, resolved from the card's `--model` path.
+/// Three shapes, the rules in the order they fire:
+///
+///   * the file's stem equals the id: a single top-level file -- the router
+///     gives such a file its stem as the id, so the file IS the model. This
+///     rule runs first on purpose: it is what keeps a model whose id happens
+///     to match the models directory's own name from deleting that directory.
+///   * the parent directory is named after the id: a directory model -- every
+///     file inside belongs to it (shards, mmproj, .provenance), and the
+///     directory itself is the last entry.
+///   * a sharded file (-00001-of-0000N): every sibling with the same stem.
+///
+/// Empty when the args carry no --model or the path is gone. Entries sorted.
+pub fn model_files(args: &[String], id: &str) -> Vec<std::path::PathBuf> {
+    let Some(path) = arg(args, "--model") else { return Vec::new() };
+    let p = std::path::Path::new(path);
+    if !p.exists() {
+        return Vec::new();
+    }
+    let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name.as_str());
+    if stem == id {
+        return vec![p.to_path_buf()];
+    }
+    let parent_is_id = p
+        .parent()
+        .and_then(|d| d.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .is_some_and(|n| n == id);
+    if parent_is_id {
+        // The model directory is the PARENT of --model (the path names the main
+        // weights file inside it), so the listing and the removal target that.
+        let dir = p.parent().unwrap_or(p);
+        let mut out: Vec<_> = std::fs::read_dir(dir)
+            .map(|rd| rd.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        out.sort();
+        out.push(dir.to_path_buf());
+        return out;
+    }
+    if name.contains("-of-") {
+        let stem = shard_stem(&name);
+        let dir = p.parent().unwrap_or(std::path::Path::new("."));
+        let mut out: Vec<_> = std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|f| {
+                        let n = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        n.starts_with(stem) && n.contains("-of-") && n.ends_with(".gguf")
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.sort();
+        return out;
+    }
+    vec![p.to_path_buf()]
+}
+
+/// The bytes the files of `model_files` occupy right now (0 when none exist):
+/// what deleting the model frees, on disk.
+pub fn model_files_bytes(args: &[String], id: &str) -> u64 {
+    model_files(args, id)
+        .iter()
+        .filter(|f| !f.is_dir())
+        .map(|f| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0))
+        .sum()
+}
+
+/// Delete a model's files (see `model_files`) and return the bytes freed.
+/// Nothing to delete is Ok(0), not an error: the files may be gone already
+/// (a retried delete), and the caller's preset-section cleanup still has work.
+/// A real I/O failure is an Err saying what is already gone.
+pub fn delete_model_files(args: &[String], id: &str) -> Result<u64, String> {
+    let files = model_files(args, id);
+    if files.is_empty() {
+        return Ok(0);
+    }
+    let mut freed = 0u64;
+    for f in &files {
+        if f.is_dir() {
+            // The model directory, last: its files are gone by now.
+            std::fs::remove_dir(f)
+                .map_err(|e| format!("could not remove the directory {} ({e}); its files are gone, {freed} bytes freed", f.display()))?;
+            continue;
+        }
+        let len = std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
+        std::fs::remove_file(f).map_err(|e| format!("{}: {e} ({freed} bytes already freed)", f.display()))?;
+        freed += len;
+    }
+    Ok(freed)
+}
+
+/// The delete steps for a client without the daemon (the TUI's direct read,
+/// `los delete` with LOS_URL): unload a resident model first -- a busy model
+/// refuses the unload, and that refusal is the delete's refusal -- then delete
+/// its files, then ask the router to rescan so the id leaves its list.
+///
+/// `with_preset` removes the model's section from the LOCAL preset ini: the
+/// router lists every section even without a file, so the section must go or
+/// the id stays served. Only the local router's delete sets it -- an override
+/// URL names a remote box whose ini is not this box's.
+pub fn delete_model(url: &str, id: &str, with_preset: bool) -> Result<u64, String> {
+    let ms = models(url, Duration::from_secs(5)).ok_or_else(|| format!("{url} did not answer /v1/models"))?;
+    let m = ms.iter().find(|m| m.id == id).ok_or_else(|| format!("the router does not serve {id}"))?;
+    if is_resident(&m.state) {
+        // Deleting a file under a running child would leave the router holding
+        // a deleted inode, so the child goes first.
+        unload(url, id, Duration::from_secs(30)).map_err(|e| format!("unload failed ({e}) -- nothing deleted"))?;
+    }
+    let freed = delete_model_files(&m.args, id)?;
+    if with_preset
+        && let Err(e) = crate::config::remove_preset_section(id)
+    {
+        // The files are gone but the section would keep the id served: say so.
+        return Err(format!("{freed} bytes freed, but the preset ini edit failed: {e}"));
+    }
+    // Best effort: the router drops the id on the rescan; a failure here
+    // leaves a stale card until the next rescan or restart.
+    let _ = reload(url, Duration::from_secs(15));
+    Ok(freed)
+}
+
+/// GET /v1/models?reload=1: the router rescans its sources -- it adds what is
+/// new and drops what is gone (server-models.cpp). Best effort by contract.
+pub fn reload(url: &str, timeout: Duration) -> Result<(), String> {
+    let resp = http::request("GET", &format!("{url}/v1/models?reload=1"), None, timeout)
+        .map_err(|e| format!("{url} did not answer: {e}"))?;
+    if resp.ok() {
+        Ok(())
+    } else {
+        Err(format!("the reload was refused (HTTP {}): {}", resp.status, resp.body.trim()))
+    }
 }
 
 /// Value of `flag` in the child's resolved argv, or None.
@@ -298,4 +450,94 @@ mod tests {
         assert!(!is_resident("failed"));
         assert!(!is_resident(""));
     }
+
+    /// A throwaway tree the model_files tests build and take down.
+    fn tree(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("los-model-files-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn args_for(path: &std::path::Path) -> Vec<String> {
+        vec!["--model".into(), path.to_string_lossy().into_owned()]
+    }
+
+    #[test]
+    fn single_sharded_and_directory_models_resolve_to_their_files() {
+        let root = tree("resolve");
+        // A single top-level file: the id is the stem, the file is the model.
+        std::fs::write(root.join("single.gguf"), b"x").unwrap();
+        assert_eq!(model_files(&args_for(&root.join("single.gguf")), "single"), vec![root.join("single.gguf")]);
+        // A sharded file flat in the dir: every sibling with the stem.
+        std::fs::write(root.join("flat-00001-of-00002.gguf"), b"x").unwrap();
+        std::fs::write(root.join("flat-00002-of-00002.gguf"), b"x").unwrap();
+        std::fs::write(root.join("other-00003-of-00009.gguf"), b"x").unwrap(); // other family, stays
+        let mut shards = model_files(&args_for(&root.join("flat-00001-of-00002.gguf")), "flat");
+        shards.sort();
+        assert_eq!(shards, vec![root.join("flat-00001-of-00002.gguf"), root.join("flat-00002-of-00002.gguf")]);
+        // A directory model: everything inside, the directory itself last.
+        std::fs::create_dir_all(root.join("dirmodel")).unwrap();
+        std::fs::write(root.join("dirmodel/main.gguf"), b"xx").unwrap();
+        std::fs::write(root.join("dirmodel/mmproj.gguf"), b"yyy").unwrap();
+        let files = model_files(&args_for(&root.join("dirmodel/main.gguf")), "dirmodel");
+        assert_eq!(files, vec![root.join("dirmodel/main.gguf"), root.join("dirmodel/mmproj.gguf"), root.join("dirmodel")]);
+        // The stem rule runs first: an id equal to the file's stem deletes the
+        // file, never a parent directory that happens to carry the same name.
+        std::fs::write(root.join("llama.gguf"), b"x").unwrap();
+        assert_eq!(model_files(&args_for(&root.join("llama.gguf")), "llama"), vec![root.join("llama.gguf")]);
+        // No --model, or a gone path: nothing to delete.
+        assert!(model_files(&[], "single").is_empty());
+        assert!(model_files(&args_for(&root.join("gone.gguf")), "gone").is_empty());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn shard_stem_drops_the_five_digit_index() {
+        assert_eq!(shard_stem("Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf"), "Qwen4-35B-A3B-Q4_K_M");
+        assert_eq!(shard_stem("flat-00002-of-00002.gguf"), "flat");
+        // A stem that itself ends in digits keeps them: only the shard index goes.
+        assert_eq!(shard_stem("foo-12345-00001-of-00002.gguf"), "foo-12345");
+        // No shard index: the whole part before "-of-" stays.
+        assert_eq!(shard_stem("odd-of-1.gguf"), "odd");
+    }
+
+    #[test]
+    fn weights_bytes_sums_the_whole_shard_family() {
+        // The old stem kept the "-00001" index, so the sibling filter matched
+        // nothing: a shard family read as its first shard alone.
+        let root = tree("weights");
+        std::fs::write(root.join("fam-00001-of-00002.gguf"), vec![0u8; 100]).unwrap();
+        std::fs::write(root.join("fam-00002-of-00002.gguf"), vec![0u8; 250]).unwrap();
+        std::fs::write(root.join("other-00001-of-00002.gguf"), vec![0u8; 999]).unwrap();
+        let args = vec!["--model".into(), root.join("fam-00001-of-00002.gguf").to_string_lossy().into_owned()];
+        assert_eq!(weights_bytes(&args), 350);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn delete_removes_the_files_and_counts_the_bytes() {
+        let root = tree("delete");
+        std::fs::write(root.join("single.gguf"), vec![0u8; 10]).unwrap();
+        let freed = delete_model_files(&args_for(&root.join("single.gguf")), "single").unwrap();
+        assert_eq!(freed, 10);
+        assert!(!root.join("single.gguf").exists());
+
+        std::fs::create_dir_all(root.join("dirmodel")).unwrap();
+        std::fs::write(root.join("dirmodel/main.gguf"), vec![0u8; 4]).unwrap();
+        std::fs::write(root.join("dirmodel/mmproj.gguf"), vec![0u8; 6]).unwrap();
+        let freed = delete_model_files(&args_for(&root.join("dirmodel/main.gguf")), "dirmodel").unwrap();
+        assert_eq!(freed, 10);
+        assert!(!root.join("dirmodel").exists());
+
+        // Nothing to delete is Ok(0), not an error: the files may be gone
+        // already (a retried delete), and the caller's preset cleanup still
+        // has work.
+        assert_eq!(delete_model_files(&args_for(&root.join("gone.gguf")), "gone").unwrap(), 0);
+        std::fs::remove_dir_all(&root).ok();
+    }
 }
+
+
+
+

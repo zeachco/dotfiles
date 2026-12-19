@@ -265,81 +265,17 @@ pub fn startup() {
     ]);
 }
 
-/// The los tabs that are open, as herdr sees them: (tab_id, pane_count, first
-/// pane). A tab in THIS workspace first. Used by the TUI's handover: `los` typed
-/// in an arbitrary pane focuses the open los tab instead of opening a second one.
-pub fn los_tabs() -> Vec<(String, u32, String)> {
-    let Some(tabs) = api(&["tab", "list"]).and_then(|v| v.get("tabs").cloned()) else {
-        return Vec::new();
-    };
-    let panes = api(&["pane", "list"]);
-    let mut first: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    if let Some(arr) = panes.and_then(|v| v.get("panes").cloned()).and_then(|v| v.as_array().cloned()) {
-        for p in arr {
-            if let (Some(tab), Some(pane)) = (
-                p.get("tab_id").and_then(|v| v.as_str()),
-                p.get("pane_id").and_then(|v| v.as_str()),
-            ) {
-                first.entry(tab.to_string()).or_insert_with(|| pane.to_string());
-            }
-        }
-    }
-    let here = std::env::var("HERDR_WORKSPACE_ID").unwrap_or_default();
-    let mut out: Vec<(String, u32, String, bool)> = tabs
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter(|t| {
-                    t.get("label")
-                        .and_then(|v| v.as_str())
-                        .map(|l| l.split(" - ").next() == Some("los"))
-                        .unwrap_or(false)
-                })
-                .map(|t| {
-                    let tab_id = t.get("tab_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let count = t.get("pane_count").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-                    let pane = first.get(&tab_id).cloned().unwrap_or_default();
-                    // This workspace's tabs first; the monitoring workspace's come last.
-                    let far = t.get("workspace_id").and_then(|v| v.as_str()) != Some(here.as_str());
-                    (tab_id, count, pane, far)
-                })
-                .collect()
+/// Whether an agent already carries the "resources" label: the sidebar's home.
+/// The TUI claims the label only when it is free (an in-place run in a pane
+/// running another agent must not steal that agent's label), so this is the
+/// question the claim asks before registering.
+pub fn resources_taken() -> bool {
+    api(&["agent", "list"])
+        .and_then(|v| v.get("agents").cloned())
+        .and_then(|arr| {
+            arr.as_array().map(|arr| {
+                arr.iter().any(|a| a.get("agent").and_then(|v| v.as_str()) == Some("resources"))
+            })
         })
-        .unwrap_or_default();
-    out.sort_by_key(|(_, _, _, far)| *far);
-    out.into_iter().map(|(a, b, c, _)| (a, b, c)).collect()
-}
-
-pub fn focus_tab(tab_id: &str) -> bool {
-    run(&["tab", "focus", tab_id])
-}
-
-/// Create a tab labelled "los" and run the command in its first pane. Returns
-/// the pane id. LOS_TAB=1 marks it as "the tab the menu lives in", which is what
-/// keeps a re-typed `los` from stacking a second TUI in the same tab.
-pub fn create_tab(command: &[&str]) -> Option<String> {
-    let bin = bin()?;
-    let out = Command::new(bin)
-        .args(["tab", "create", "--label", "los", "--env", "LOS_TAB=1", "--focus"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
-    // herdr answers `tab create` with the new pane under result.root_pane; an
-    // older shape put it at result.pane_id. Read both: looking only at
-    // result.pane_id made every handover "fail" after the tab was already
-    // created and focused, leaving the user on an empty tab.
-    let result = v.get("result")?;
-    let pane = result
-        .get("root_pane")
-        .and_then(|p| p.get("pane_id"))
-        .or_else(|| result.get("pane_id"))
-        .and_then(|v| v.as_str())?
-        .to_string();
-    let mut all = vec!["pane", "run", pane.as_str()];
-    all.extend(command.iter().copied());
-    run(&all);
-    Some(pane)
+        .unwrap_or(false)
 }

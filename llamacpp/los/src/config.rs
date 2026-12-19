@@ -60,6 +60,55 @@ pub fn preset_ini() -> PathBuf {
     dot_dir().join("llamacpp").join(dir).join(name)
 }
 
+/// Remove a model's section from the preset ini: the `[id]` header and its
+/// key lines, up to the next section. The router lists EVERY section even with
+/// no file on disk, so a deleted model's section must go with it or the id
+/// stays served. The comment lines above the header stay: they may banner a
+/// block of sections, not just this one. Atomic (tmp + rename): the router may
+/// rescan at any moment and must never read a half-written ini. Returns true
+/// when a section was found and removed.
+pub fn remove_preset_section(id: &str) -> Result<bool, String> {
+    remove_preset_section_in(&preset_ini(), id)
+}
+
+fn remove_preset_section_in(path: &Path, id: &str) -> Result<bool, String> {
+    let content = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let header = format!("[{id}]");
+    let lines: Vec<&str> = content.lines().collect();
+    let Some(start) = lines.iter().position(|l| l.trim() == header.as_str()) else {
+        return Ok(false);
+    };
+    let next_header = lines[start + 1..]
+        .iter()
+        .position(|l| l.trim_start().starts_with('['))
+        .map(|p| start + 1 + p)
+        .unwrap_or(lines.len());
+    // The comment run directly above the next header introduces THAT section,
+    // so it stays: walk back over it and cut from the header to the run. A
+    // blank line ends the run (the 2026-12-18 gpt-oss removal cut to the next
+    // header instead and ate the following section's comment block).
+    let mut cut = next_header;
+    while cut > start + 1 {
+        let l = lines[cut - 1].trim();
+        if l.starts_with(';') {
+            cut -= 1;
+        } else {
+            break;
+        }
+    }
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len().saturating_sub(cut - start));
+    out.extend_from_slice(&lines[..start]);
+    out.extend_from_slice(&lines[cut..]);
+    let mut body = out.join("\n");
+    if !body.is_empty() && !body.ends_with('\n') {
+        body.push('\n');
+    }
+    let tmp = path.with_extension("ini.tmp");
+    std::fs::write(&tmp, &body).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 /// The startup profile: the baseline roles (thinking / classifier / summary) the
 /// daemon replays when the router comes up empty. Arch only in practice; the file
 /// simply does not exist on the Mac, and a missing profile is a no-op, not an error.
@@ -285,4 +334,59 @@ pub fn router_unit() -> &'static str {
 
 pub fn launchd_target(unit: &str) -> String {
     format!("gui/{}/com.zeachco.{}", uid(), unit.trim_end_matches(".service"))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remove_preset_section_takes_the_header_and_its_keys_only() {
+        let dir = std::env::temp_dir().join(format!("los-ini-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("models.ini");
+        std::fs::write(
+            &path,
+            "; a banner comment\n\
+             [*]\n\
+             ngl = 999\n\
+             \n\
+             [gone-model]\n\
+             c = 32768\n\
+             np = 2\n\
+             ; note inside the gone section\n\
+             \n\
+             [kept-model]\n\
+             ; comment introducing the kept section\n\
+             c = 8192\n",
+        )
+        .unwrap();
+        assert!(remove_preset_section_in(&path, "gone-model").unwrap());
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(!after.contains("[gone-model]"), "{after}");
+        assert!(!after.contains("c = 32768"), "{after}");
+        // The gone section's inner note goes with it.
+        assert!(!after.contains("note inside the gone section"), "{after}");
+        // The banner, the [*] section, and the kept section's introducing
+        // comment survive: the run above the next header introduces THAT
+        // section, so the surgery never touches it.
+        assert!(after.contains("[*]"), "{after}");
+        assert!(after.contains("[kept-model]"), "{after}");
+        assert!(after.contains("; comment introducing the kept section"), "{after}");
+        assert!(after.contains("c = 8192"), "{after}");
+        // An id with no section: unchanged, and not an error.
+        assert!(!remove_preset_section_in(&path, "absent").unwrap());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn remove_preset_section_handles_a_trailing_section() {
+        let dir = std::env::temp_dir().join(format!("los-ini-end-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("models.ini");
+        std::fs::write(&path, "[first]\nc = 1\n[last]\nc = 2").unwrap();
+        assert!(remove_preset_section_in(&path, "last").unwrap());
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(after, "[first]\nc = 1\n");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
