@@ -497,7 +497,7 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
     move |req: Value| -> Value {
         let op = req.get("op").and_then(|v| v.as_str()).unwrap_or("");
         match op {
-            "ping" => json!({"ok": true}),
+            "ping" => api::ok_reply(),
             "status" => op_status(&d),
             "load" => op_load(&d, &req),
             "unload" => op_unload(&d, &req),
@@ -508,7 +508,7 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
             "snapshot" => op_snapshot(&d),
             "tts" => op_tts(&req),
             "check" => op_check(&d),
-            _ => json!({"ok": false, "error": format!("unknown op: {op}")}),
+            _ => api::error_reply(format!("unknown op: {op}")),
         }
     }
 }
@@ -532,9 +532,7 @@ fn op_status(d: &Daemon) -> Value {
             drop(speed);
             json!({"ok": true, "snapshot": s, "version": crate::VERSION, "build_secs": crate::build_secs()})
         }
-        None => {
-            json!({"ok": false, "error": "the daemon has not observed the router yet"})
-        }
+        None => api::error_reply("the daemon has not observed the router yet"),
     }
 }
 
@@ -542,7 +540,7 @@ fn op_status(d: &Daemon) -> Value {
 fn op_load(d: &Daemon, req: &Value) -> Value {
     let id = req.get("model").and_then(|v| v.as_str()).unwrap_or("");
     if id.is_empty() {
-        return json!({"ok": false, "error": "no model given"});
+        return api::error_reply("no model given");
     }
     d.op_begin(id, "loading");
     d.gate.acquire();
@@ -560,7 +558,7 @@ fn op_load(d: &Daemon, req: &Value) -> Value {
         }
         Err(e) => {
             log(&format!("op: load {id} FAILED: {e}"));
-            json!({"ok": false, "error": e})
+            api::error_reply(e)
         }
     }
 }
@@ -574,11 +572,11 @@ fn op_unload(d: &Daemon, req: &Value) -> Value {
     match result {
         Ok(()) => {
             log(&format!("op: unload {id} -> ok"));
-            json!({"ok": true})
+            api::ok_reply()
         }
         Err(e) => {
             log(&format!("op: unload {id} FAILED: {e}"));
-            json!({"ok": false, "error": e})
+            api::error_reply(e)
         }
     }
 }
@@ -590,17 +588,19 @@ fn op_unload(d: &Daemon, req: &Value) -> Value {
 fn op_delete(d: &Daemon, req: &Value) -> Value {
     let id = req.get("model").and_then(|v| v.as_str()).unwrap_or("");
     if id.is_empty() {
-        return json!({"ok": false, "error": "no model given"});
+        return api::error_reply("no model given");
     }
     // A fresh observation: the busy check reads the probed slots,
     // and the card carries the --model path the files resolve from.
     let snap = gather(&d.url);
     let Some(m) = snap.models.iter().find(|m| m.id == id).cloned() else {
-        return json!({"ok": false, "error": format!("the router does not serve {id}")});
+        return api::error_reply(format!("the router does not serve {id}"));
     };
     // Generating: the delete would kill the request in flight.
     if m.state == "loaded" && m.slots.map(|s| s.busy > 0).unwrap_or(false) {
-        return json!({"ok": false, "error": format!("{id} is generating -- wait for the request to finish")});
+        return api::error_reply(format!(
+            "{id} is generating -- wait for the request to finish"
+        ));
     }
     // Resident: the child goes first, or the router keeps a deleted
     // inode. A busy model the gather missed refuses the unload here,
@@ -611,7 +611,7 @@ fn op_delete(d: &Daemon, req: &Value) -> Value {
         d.op_end(id);
         if let Err(e) = r {
             log(&format!("op: delete {id} FAILED (unload): {e}"));
-            return json!({"ok": false, "error": format!("unload failed ({e}) -- nothing deleted")});
+            return api::error_reply(format!("unload failed ({e}) -- nothing deleted"));
         }
     }
     d.op_begin(id, "deleting");
@@ -638,7 +638,7 @@ fn op_delete(d: &Daemon, req: &Value) -> Value {
     };
     if !errors.is_empty() {
         log(&format!("op: delete {id} FAILED: {}", errors.join("; ")));
-        return json!({"ok": false, "error": errors.join("; ")});
+        return api::error_reply(errors.join("; "));
     }
     // The id is gone from disk and from the ini: drop it from the
     // resident snapshot NOW (the next tick would rewrite it anyway,
@@ -689,11 +689,11 @@ fn op_restart(d: &Daemon) -> Value {
     match result {
         Ok(()) => {
             log(&format!("op: restart {} -> ok", config::router_unit()));
-            json!({"ok": true})
+            api::ok_reply()
         }
         Err(e) => {
             log(&format!("op: restart FAILED: {e}"));
-            json!({"ok": false, "error": e})
+            api::error_reply(e)
         }
     }
 }
@@ -708,7 +708,7 @@ fn op_snapshot(d: &Daemon) -> Value {
         *d.last_snapshot.lock().unwrap() = Some(ids.clone());
         json!({"ok": true, "resident": ids})
     } else {
-        json!({"ok": false, "error": format!("{} did not answer /v1/models", d.url)})
+        api::error_reply(format!("{} did not answer /v1/models", d.url))
     }
 }
 
@@ -721,13 +721,13 @@ fn op_tts(req: &Value) -> Value {
     match action {
         "status" => match tts::status() {
             Some(t) => json!({"ok": true, "tts": t}),
-            None => json!({"ok": false, "error": "no kokoro daemon on this box"}),
+            None => api::error_reply("no kokoro daemon on this box"),
         },
         "load" | "unload" => match tts::control(action) {
-            Ok(()) => json!({"ok": true}),
-            Err(e) => json!({"ok": false, "error": e}),
+            Ok(()) => api::ok_reply(),
+            Err(e) => api::error_reply(e),
         },
-        _ => json!({"ok": false, "error": format!("unknown tts action: {action}")}),
+        _ => api::error_reply(format!("unknown tts action: {action}")),
     }
 }
 
@@ -737,7 +737,7 @@ fn op_check(d: &Daemon) -> Value {
     let ini = config::preset_ini();
     let sections = gpu::ini_sections(&ini);
     let Some(entries) = router::list(&d.url, Duration::from_secs(5)) else {
-        return json!({"ok": false, "error": format!("{} did not answer /v1/models", d.url)});
+        return api::error_reply(format!("{} did not answer /v1/models", d.url));
     };
     let mut ids: Vec<String> = entries
         .iter()
@@ -821,7 +821,7 @@ fn drain(url: &str, idle: bool) -> Value {
     if errors.is_empty() {
         json!({"ok": true, "drained": drained})
     } else {
-        json!({"ok": false, "error": errors.join("; ")})
+        api::error_reply(errors.join("; "))
     }
 }
 

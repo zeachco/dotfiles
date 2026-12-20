@@ -304,7 +304,7 @@ impl App {
             json!({"op": "status"}),
             Duration::from_secs(2),
         ) {
-            Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+            Ok(v) if api::is_ok(&v) => {
                 if let Ok(s) =
                     serde_json::from_value(v.get("snapshot").cloned().unwrap_or_default())
                 {
@@ -727,7 +727,7 @@ impl App {
                     json!({"op": "delete", "model": id}),
                     Duration::from_secs(180),
                 ) {
-                    Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                    Ok(v) if api::is_ok(&v) => {
                         let freed = v.get("freed").and_then(|n| n.as_u64()).unwrap_or(0);
                         if freed > 0 {
                             format!("deleted {id} -- freed {} of disk", gib(freed))
@@ -735,10 +735,7 @@ impl App {
                             format!("deleted {id} (nothing left on disk)")
                         }
                     }
-                    Ok(v) => format!(
-                        "delete {id}: {}",
-                        v.get("error").and_then(|e| e.as_str()).unwrap_or("failed")
-                    ),
+                    Ok(v) => format!("delete {id}: {}", api::err_of(&v)),
                     Err(e) => format!("delete {id}: {e}"),
                 }
             } else {
@@ -792,7 +789,7 @@ fn run_op(
                     json!({"op": "unload", "model": id}),
                     Duration::from_secs(60),
                 )
-                .map(|v| v.get("ok").and_then(|b| b.as_bool()) == Some(true))
+                .map(|v| api::is_ok(&v))
                 .unwrap_or(false)
             } else {
                 router::unload(url, id, Duration::from_secs(30)).is_ok()
@@ -818,7 +815,7 @@ fn run_op(
                     json!({"op": "load", "model": id}),
                     Duration::from_secs(660),
                 ) {
-                    Ok(v) => v.get("ok").and_then(|b| b.as_bool()) == Some(true),
+                    Ok(v) => api::is_ok(&v),
                     Err(_) => false,
                 }
             } else {
@@ -2074,13 +2071,8 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                             json!({"op": "drain-idle"}),
                             Duration::from_secs(120),
                         ) {
-                            Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
-                                "drain idle: done".to_string()
-                            }
-                            Ok(v) => format!(
-                                "drain idle: {}",
-                                v.get("error").and_then(|e| e.as_str()).unwrap_or("failed")
-                            ),
+                            Ok(v) if api::is_ok(&v) => "drain idle: done".to_string(),
+                            Ok(v) => format!("drain idle: {}", api::err_of(&v)),
                             Err(_) => {
                                 "drain idle needs the daemon: systemctl --user start los.service"
                                     .to_string()
@@ -2100,13 +2092,8 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                             json!({"op": "restart"}),
                             Duration::from_secs(90),
                         ) {
-                            Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
-                                "router restarted".to_string()
-                            }
-                            Ok(v) => format!(
-                                "restart: {}",
-                                v.get("error").and_then(|e| e.as_str()).unwrap_or("failed")
-                            ),
+                            Ok(v) if api::is_ok(&v) => "router restarted".to_string(),
+                            Ok(v) => format!("restart: {}", api::err_of(&v)),
                             Err(e) => format!("restart: {e}"),
                         };
                         let _ = tx.send(Msg::Done(done));

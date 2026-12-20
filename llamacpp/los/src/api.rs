@@ -24,6 +24,38 @@ const MAX_LINE: usize = 64 * 1024;
 /// connection (proxy.rs, handle_conn).
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
+// ---- the reply contract ---------------------------------------------------------
+//
+// Every reply carries "ok"; a refused reply adds "error" with the reason.
+// Producers build replies through the first two, readers read them through
+// the last two, so the shape is defined here once -- this module owns the
+// protocol, and the daemon and its clients cannot drift apart. A reply that
+// carries a payload (snapshot, state, freed, ...) keeps its json! literal.
+
+/// An accepted reply, the bare shape.
+pub fn ok_reply() -> Value {
+    json!({"ok": true})
+}
+
+/// A refused reply: the reason the op did not run.
+pub fn error_reply(error: impl Into<String>) -> Value {
+    json!({"ok": false, "error": error.into()})
+}
+
+/// Whether a reply is an acceptance: built by `ok_reply`, or a payload
+/// reply whose "ok" is true.
+pub fn is_ok(v: &Value) -> bool {
+    v.get("ok").and_then(|b| b.as_bool()) == Some(true)
+}
+
+/// The reason a refused reply carries; "failed" when it names none.
+pub fn err_of(v: &Value) -> String {
+    v.get("error")
+        .and_then(|e| e.as_str())
+        .unwrap_or("failed")
+        .to_string()
+}
+
 /// One request in, one reply out. The handler is the daemon's dispatch table.
 pub fn serve(socket: &Path, handler: Arc<dyn Fn(Value) -> Value + Send + Sync>) {
     // A stale socket from a killed daemon would make every connect fail; the
@@ -69,10 +101,7 @@ fn handle(
         return Ok(());
     }
     if line.len() > MAX_LINE {
-        let _ = write_reply(
-            &mut stream,
-            &json!({"ok": false, "error": "request line too large"}),
-        );
+        let _ = write_reply(&mut stream, &error_reply("request line too large"));
         reader
             .get_mut()
             .set_read_timeout(Some(util::DRAIN_TIMEOUT))
@@ -89,8 +118,8 @@ fn handle(
 /// One JSON reply line -- the API's only answer shape.
 fn write_reply(stream: &mut UnixStream, reply: &Value) -> std::io::Result<()> {
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-    let mut out = serde_json::to_string(reply)
-        .unwrap_or_else(|_| json!({"ok": false, "error": "serialization"}).to_string());
+    let mut out =
+        serde_json::to_string(reply).unwrap_or_else(|_| error_reply("serialization").to_string());
     out.push('\n');
     stream.write_all(out.as_bytes())?;
     stream.flush()
@@ -179,5 +208,20 @@ mod tests {
         // JSON is an empty op, which the handler refuses.
         let out = round_trip(b"not json\n");
         assert!(out.contains("unknown op"), "{out}");
+    }
+
+    #[test]
+    fn the_reply_contract_round_trips() {
+        // The shape the producers build through and the readers parse through,
+        // pinned here so a change to either side has to pass through it.
+        let ok = ok_reply();
+        assert!(is_ok(&ok));
+        let refused = error_reply("no room");
+        assert!(!is_ok(&refused));
+        assert_eq!(err_of(&refused), "no room");
+        // A payload reply is accepted through the same reader.
+        assert!(is_ok(&json!({"ok": true, "state": "loaded"})));
+        // A reply that names no reason still reads.
+        assert_eq!(err_of(&json!({"ok": false})), "failed");
     }
 }

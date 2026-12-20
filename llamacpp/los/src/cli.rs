@@ -20,20 +20,9 @@ const OFF: &str = "\x1b[0m";
 
 /// Call the daemon. Err means "the daemon is not there" (the caller falls back);
 /// an Ok reply still carries {"ok": false, "error": ...} for an op the daemon
-/// refused.
+/// refused (read with api::is_ok / api::err_of).
 fn call(req: Value, timeout: Duration) -> Result<Value, String> {
     api::call(&config::socket_path(), req, timeout)
-}
-
-fn is_ok(v: &Value) -> bool {
-    v.get("ok").and_then(|b| b.as_bool()) == Some(true)
-}
-
-fn err_of(v: &Value) -> String {
-    v.get("error")
-        .and_then(|e| e.as_str())
-        .unwrap_or("failed")
-        .to_string()
 }
 
 /// LOS_URL (or AI_LLAMA_URL) set means "that router, not this box's daemon": the
@@ -49,7 +38,7 @@ fn override_url() -> Option<String> {
 
 fn snapshot_from_daemon() -> Option<daemon::Snapshot> {
     let v = call(json!({"op": "status"}), Duration::from_secs(5)).ok()?;
-    if !is_ok(&v) {
+    if !api::is_ok(&v) {
         return None;
     }
     serde_json::from_value(v.get("snapshot")?.clone()).ok()
@@ -233,7 +222,7 @@ pub fn models(args: &[String]) -> i32 {
             }
         }
     } else if let Ok(v) = call(json!({"op": "status"}), Duration::from_secs(5)) {
-        if is_ok(&v) {
+        if api::is_ok(&v) {
             let snap: daemon::Snapshot =
                 serde_json::from_value(v.get("snapshot").cloned().unwrap_or_default())
                     .unwrap_or_default();
@@ -346,8 +335,8 @@ fn propose_drain(id: &str, plan: &router::LoadPlan, yes: bool) -> bool {
             json!({"op": "unload", "model": u.id}),
             Duration::from_secs(60),
         ) {
-            Ok(v) if is_ok(&v) => Ok(()),
-            Ok(v) => Err(err_of(&v)),
+            Ok(v) if api::is_ok(&v) => Ok(()),
+            Ok(v) => Err(api::err_of(&v)),
             Err(_) => router::unload(&config::router_url(), &u.id, Duration::from_secs(30)),
         };
         match r {
@@ -407,12 +396,12 @@ pub fn load(args: &[String]) -> i32 {
         }
     } else {
         match call(json!({"op": "load", "model": id}), Duration::from_secs(660)) {
-            Ok(v) if is_ok(&v) => Ok(v
+            Ok(v) if api::is_ok(&v) => Ok(v
                 .get("state")
                 .and_then(|s| s.as_str())
                 .unwrap_or("loaded")
                 .to_string()),
-            Ok(v) => Err(err_of(&v)),
+            Ok(v) => Err(api::err_of(&v)),
             Err(_) => {
                 // Daemon not there: do it directly, the way los-load always did.
                 if let Err(e) = router::load(&config::router_url(), id, Duration::from_secs(30)) {
@@ -452,8 +441,8 @@ pub fn unload(args: &[String]) -> i32 {
             json!({"op": "unload", "model": id}),
             Duration::from_secs(60),
         ) {
-            Ok(v) if is_ok(&v) => Ok(()),
-            Ok(v) => Err(err_of(&v)),
+            Ok(v) if api::is_ok(&v) => Ok(()),
+            Ok(v) => Err(api::err_of(&v)),
             Err(_) => router::unload(&config::router_url(), id, Duration::from_secs(30)),
         }
     };
@@ -490,8 +479,8 @@ pub fn delete(args: &[String]) -> i32 {
             json!({"op": "delete", "model": id}),
             Duration::from_secs(180),
         ) {
-            Ok(v) if is_ok(&v) => Ok(v.get("freed").and_then(|n| n.as_u64()).unwrap_or(0)),
-            Ok(v) => Err(err_of(&v)),
+            Ok(v) if api::is_ok(&v) => Ok(v.get("freed").and_then(|n| n.as_u64()).unwrap_or(0)),
+            Ok(v) => Err(api::err_of(&v)),
             Err(_) => router::delete_model(&config::router_url(), id, true),
         }
     };
@@ -521,8 +510,8 @@ pub fn drain(args: &[String]) -> i32 {
     } else {
         let op = if idle { "drain-idle" } else { "drain" };
         match call(json!({"op": op}), Duration::from_secs(120)) {
-            Ok(v) if is_ok(&v) => Ok(v),
-            Ok(v) => Err(err_of(&v)),
+            Ok(v) if api::is_ok(&v) => Ok(v),
+            Ok(v) => Err(api::err_of(&v)),
             Err(_) => direct_drain(idle, &config::router_url(), true),
         }
     };
@@ -617,12 +606,12 @@ fn direct_drain(idle: bool, url: &str, with_tts: bool) -> Result<Value, String> 
 
 pub fn restart(_args: &[String]) -> i32 {
     match call(json!({"op": "restart"}), Duration::from_secs(90)) {
-        Ok(v) if is_ok(&v) => {
+        Ok(v) if api::is_ok(&v) => {
             println!("restarted {}", config::router_unit());
             0
         }
         Ok(v) => {
-            eprintln!("los restart: {}", err_of(&v));
+            eprintln!("los restart: {}", api::err_of(&v));
             1
         }
         Err(_) => {
@@ -643,7 +632,7 @@ pub fn restart(_args: &[String]) -> i32 {
 
 pub fn snapshot(_args: &[String]) -> i32 {
     match call(json!({"op": "snapshot"}), Duration::from_secs(15)) {
-        Ok(v) if is_ok(&v) => {
+        Ok(v) if api::is_ok(&v) => {
             let ids = v
                 .get("resident")
                 .and_then(|r| r.as_array())
@@ -665,7 +654,7 @@ pub fn snapshot(_args: &[String]) -> i32 {
             0
         }
         Ok(v) => {
-            eprintln!("los snapshot: {}", err_of(&v));
+            eprintln!("los snapshot: {}", api::err_of(&v));
             1
         }
         Err(_) => {
@@ -740,7 +729,7 @@ pub fn check(_args: &[String]) -> i32 {
             .unwrap_or_default();
         report_check(&dead, &sectionless, &ini)
     } else {
-        eprintln!("los check: {}", err_of(&v));
+        eprintln!("los check: {}", api::err_of(&v));
         1
     }
 }
@@ -795,8 +784,8 @@ pub fn tts_cmd(args: &[String]) -> i32 {
                     },
                 },
             };
-            if !is_ok(&v) {
-                eprintln!("los tts: {}", err_of(&v));
+            if !api::is_ok(&v) {
+                eprintln!("los tts: {}", api::err_of(&v));
                 return 1;
             }
             if op != "status" {
