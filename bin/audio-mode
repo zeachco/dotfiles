@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+# Audio mode: always-on speech-to-text with a receipt chime.
+#
+#   audio-mode             run listen + chime watcher in this terminal (Ctrl+C stops)
+#   audio-mode --detach    the same, in the background (log: AUDIO_MODE_LOG)
+#   audio-mode --stop      stop a detached instance
+#   audio-mode --status    show what is running (pids, transcript, last line)
+#
+# Every utterance bin/listen transcribes lands in the transcript file, and the
+# watcher plays a soft two-tone chime when a new line carries enough words to be
+# real speech: the chime means "the utterance reached the agent". It plays even
+# while the agent is busy or asleep, so the speaker never has to guess whether
+# the mic was live. Lines that land in the same poll window share one chime.
+# Noise fragments (". . . .") and single words do not chime, so a mic picking up
+# background noise stays quiet. This cannot tell your voice from a video playing
+# through the speakers, so a phrase like "thanks for watching" still chimes;
+# raise AUDIO_MODE_MIN_WORDS to filter more.
+#
+# The agent reads the new transcript lines when it wakes (a user message wakes
+# it) and answers out loud: in pi with the say tool, outside pi with bin/ai-say
+# (see docs/voice-session.md). Replies stay short spoken sentences.
+#
+# The listener uses the OS default microphone (pactl get-default-source) and
+# follows it when the user switches microphones. Do not hardcode
+# LISTEN_SOURCE_DEVICE: the default moves with the user's choice.
+#
+# Knobs:
+#   AUDIO_MODE_TRANSCRIPT  transcript file (default /tmp/audio-mode.txt)
+#   AUDIO_MODE_CHIME       1 (default) | 0 mutes the chime
+#   AUDIO_MODE_VOLUME      chime volume 1-100 (default 30)
+#   AUDIO_MODE_MIN_WORDS   letter-words a line needs to chime (default 2)
+#   AUDIO_MODE_POLL        seconds between transcript polls (default 0.25)
+#   AUDIO_MODE_LOG         detached-mode log (default /tmp/audio-mode.log)
+#   plus every LISTEN_* knob from bin/listen (LISTEN_MODEL, LISTEN_LANGUAGE, ...)
+#
+# Needs: the bin/listen runtime (faster-whisper venv), ffmpeg, and a player
+# (paplay / pw-play on Linux, afplay on macOS).
+
+set -uo pipefail
+
+SELF_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+LISTEN_BIN="$SELF_DIR/listen"
+
+TRANSCRIPT="${AUDIO_MODE_TRANSCRIPT:-/tmp/audio-mode.txt}"
+LOG="${AUDIO_MODE_LOG:-/tmp/audio-mode.log}"
+POLL="${AUDIO_MODE_POLL:-0.25}"
+CHIME="${AUDIO_MODE_CHIME:-1}"
+VOLUME="${AUDIO_MODE_VOLUME:-30}"
+RUN_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+STATE="$RUN_DIR/audio-mode.state"
+CHIME_WAV="${XDG_CACHE_HOME:-$HOME/.cache}/audio-mode/chime-${VOLUME}.wav"
+
+die() { printf 'audio-mode: %s\n' "$*" >&2; exit 1; }
+
+[[ -x "$LISTEN_BIN" ]] || die "cannot find $LISTEN_BIN"
+
+alive() { [[ -n "${1:-}" ]] && kill -0 "$1" 2>/dev/null; }
+
+CURRENT_DEFAULT=""
+
+write_state() { printf '%s\n%s\n' "$$" "${LISTEN_PID:-}" > "$STATE"; }
+
+# Start a listen child. It re-resolves the OS default mic on its own, so this
+# is also how we follow a mic switch: kill the old child, spawn a new one.
+spawn_listen() {
+  "$LISTEN_BIN" >>"$TRANSCRIPT" 2>>"$TRANSCRIPT.err" &
+  LISTEN_PID=$!
+  write_state
+}
+
+# Stop the current listen child and its whole tree (bash -> python -> ffmpeg),
+# killing the capture first so the mic is released at once.
+kill_listen() {
+  local pyp
+  pyp=$(pgrep -P "$LISTEN_PID" 2>/dev/null | head -n1)
+  if [[ -n "$pyp" ]]; then
+    pkill -TERM -P "$pyp" 2>/dev/null
+    kill -TERM "$pyp" 2>/dev/null
+  fi
+  kill -TERM "$LISTEN_PID" 2>/dev/null
+}
+
+# Play the chime with whatever player exists. Never fatal: a missing or broken
+# player must not stop the transcript.
+player() {
+  if command -v paplay >/dev/null 2>&1; then paplay "$1" >/dev/null 2>&1
+  elif command -v pw-play >/dev/null 2>&1; then pw-play "$1" >/dev/null 2>&1
+  elif command -v afplay >/dev/null 2>&1; then afplay "$1" >/dev/null 2>&1
+  fi
+}
+
+# The chime: a soft ascending two-tone "ding-dong" (B5 then E6), quiet and
+# short. Generated once per volume setting with ffmpeg and cached.
+ensure_chime() {
+  [[ "$CHIME" == "1" ]] || return 0
+  command -v ffmpeg >/dev/null 2>&1 || return 0
+  [[ -f "$CHIME_WAV" ]] && return 0
+  mkdir -p "$(dirname "$CHIME_WAV")"
+  ffmpeg -y -hide_banner -loglevel error \
+    -f lavfi -i "sine=frequency=987:duration=0.10" \
+    -f lavfi -i "sine=frequency=1319:duration=0.18" \
+    -filter_complex "[0:a]afade=t=out:st=0.02:d=0.08[a];[1:a]adelay=110,afade=t=in:st=0:d=0.005,afade=t=out:st=0.02:d=0.16[b];[a][b]amix=inputs=2:normalize=0,volume=${VOLUME}/100,aformat=sample_rates=48000:channel_layouts=mono" \
+    "$CHIME_WAV" 2>/dev/null || rm -f "$CHIME_WAV"
+}
+
+# A transcript line "has content" when it carries at least AUDIO_MODE_MIN_WORDS
+# words that contain letters. This skips noise fragments (". . . .") and
+# single-word mishearings ("you") so the chime means "a real utterance reached
+# me". It cannot tell your voice from a video playing through the speakers.
+has_content() {
+  local min="${AUDIO_MODE_MIN_WORDS:-2}" line n
+  while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    n=$(printf '%s\n' "$line" | tr ' \t' '\n\n' | grep -cE '[A-Za-z]' || true)
+    (( n >= min )) && return 0
+  done <<< "$1"
+  return 1
+}
+
+case "${1:-}" in
+  --stop)
+    w=$(sed -n 1p "$STATE" 2>/dev/null)
+    l=$(sed -n 2p "$STATE" 2>/dev/null)
+    if alive "$w" || alive "$l"; then
+      # The detached watcher is a session leader (setsid), so killing its
+      # group takes the whole tree: watcher, listen, python, ffmpeg capture.
+      kill -- "-$w" 2>/dev/null || kill "$w" 2>/dev/null
+      alive "$l" && kill "$l" 2>/dev/null
+      sleep 0.5
+      rm -f "$STATE"
+      echo "audio-mode: stopped"
+    else
+      echo "audio-mode: not running"
+      rm -f "$STATE"
+    fi
+    ;;
+  --status)
+    w=$(sed -n 1p "$STATE" 2>/dev/null)
+    if alive "$w"; then
+      l=$(sed -n 2p "$STATE" 2>/dev/null)
+      echo "audio-mode: running (watcher $w, listen $l)"
+      echo "transcript: $TRANSCRIPT ($(wc -l < "$TRANSCRIPT" 2>/dev/null || echo 0) lines)"
+      [[ -s "$TRANSCRIPT" ]] && tail -1 "$TRANSCRIPT" | sed 's/^/last: /'
+      exit 0
+    fi
+    echo "audio-mode: not running"
+    exit 1
+    ;;
+  --detach)
+    w=$(sed -n 1p "$STATE" 2>/dev/null)
+    if alive "$w"; then
+      echo "audio-mode: already running (pid $w)"
+      exit 0
+    fi
+    rm -f "$STATE"
+    setsid nohup bash "$0" --foreground >>"$LOG" 2>&1 </dev/null &
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      [[ -f "$STATE" ]] && break
+      sleep 0.2
+    done
+    if [[ -f "$STATE" ]]; then
+      echo "audio-mode: started (log: $LOG)"
+      echo "transcript: $TRANSCRIPT"
+    else
+      die "could not start (see $LOG)"
+    fi
+    ;;
+  --foreground)
+    : > "$TRANSCRIPT" || die "cannot write $TRANSCRIPT"
+    spawn_listen
+    sleep 1
+    if ! alive "$LISTEN_PID"; then
+      rm -f "$STATE"
+      die "listen died at startup (see $TRANSCRIPT.err)"
+    fi
+    CURRENT_DEFAULT=$(pactl get-default-source 2>/dev/null || true)
+    ensure_chime
+    echo "audio-mode: listening -> $TRANSCRIPT (chime=$CHIME volume=$VOLUME; Ctrl+C stops)"
+    cleanup() { kill_listen; rm -f "$STATE"; exit 0; }
+    trap cleanup INT TERM
+    lines=0
+    dc=0
+    while :; do
+      if ! alive "$LISTEN_PID"; then
+        echo "audio-mode: listen exited, stopping (see $TRANSCRIPT.err)" >&2
+        rm -f "$STATE"
+        exit 1
+      fi
+      # Follow the OS default mic: if the user switches it mid-session, restart
+      # listen so it re-resolves the new default. Checked ~every 1.5 s.
+      if command -v pactl >/dev/null 2>&1; then
+        dc=$((dc + 1))
+        if (( dc >= 6 )); then
+          dc=0
+          newdef=$(pactl get-default-source 2>/dev/null || true)
+          if [[ -n "$newdef" && "$newdef" != "$CURRENT_DEFAULT" ]]; then
+            CURRENT_DEFAULT="$newdef"
+            echo "audio-mode: default mic changed -> $newdef; restarting listen" >&2
+            kill_listen
+            sleep 0.5
+            spawn_listen
+          fi
+        fi
+      fi
+      cur=$(wc -l < "$TRANSCRIPT" 2>/dev/null || echo 0)
+      if (( cur > lines )); then
+        fresh=$(tail -n +"$((lines + 1))" "$TRANSCRIPT" 2>/dev/null)
+        lines=$cur
+        if [[ "$CHIME" == "1" ]] && has_content "$fresh"; then
+          player "$CHIME_WAV"
+        fi
+      elif (( cur < lines )); then
+        lines=$cur
+      fi
+      sleep "$POLL"
+    done
+    ;;
+  *)
+    echo "usage: audio-mode [--detach|--stop|--status|--foreground]" >&2
+    exit 2
+    ;;
+esac
