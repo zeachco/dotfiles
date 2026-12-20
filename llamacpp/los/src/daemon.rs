@@ -11,7 +11,7 @@
 // cadences, and one place where "the router restarted" is actually detected
 // (the router process's start time), instead of a systemd Wants= hook.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{BufRead, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -245,6 +245,12 @@ pub struct Daemon {
     /// without them). Started once in run(); every gather hands them the
     /// snapshot.
     pub addons: Vec<Box<dyn addons::HardwareAddon>>,
+    /// The addons that are OFF right now: disabled at runtime (the TUI's
+    /// plugins popup, `los addon <name> off`) or the ones whose start()
+    /// failed. Loaded from the prefs file at startup; every explicit toggle
+    /// rewrites it, so the state survives a daemon restart. The tick skips
+    /// these in on_tick (see tick()).
+    pub disabled: Mutex<HashSet<String>>,
     /// The SSE subscription's wake-up: set on every model event (and on every
     /// reconnect, because the router may have restarted while the feed was
     /// down). The main loop drains it; a set flag means "gather now".
@@ -285,6 +291,12 @@ impl Daemon {
     }
     fn op_end(&self, model: &str) {
         self.ops.lock().unwrap().retain(|o| o.model != model);
+    }
+    /// Whether an addon is ON: the disabled set (runtime toggles + prefs file)
+    /// is the single source of truth, consulted by the tick and by the addon
+    /// ops.
+    fn addon_enabled(&self, name: &str) -> bool {
+        !self.disabled.lock().unwrap().contains(name)
     }
 }
 
@@ -429,9 +441,13 @@ fn tick(d: &Arc<Daemon>) {
     // The addons: hardware feedback (keyboard LEDs, LCDs, ...) renders the
     // same snapshot. Best-effort by contract (src/addons.rs): an addon keeps
     // its on_tick cheap and gives heavy work to a thread it owns; a panicking
-    // addon is a bug in the addon, not something the daemon can catch.
+    // addon is a bug in the addon, not something the daemon can catch. The
+    // disabled ones (runtime toggles, prefs file, failed starts) are skipped:
+    // "off" means no ticks, not ticks the addon must filter itself.
     for a in &d.addons {
-        a.on_tick(&snap);
+        if d.addon_enabled(a.name()) {
+            a.on_tick(&snap);
+        }
     }
 }
 
@@ -547,6 +563,8 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
             "snapshot" => op_snapshot(&d),
             "tts" => op_tts(&req),
             "check" => op_check(&d),
+            "addons" => op_addons(&d),
+            "addon" => op_addon(&d, &req),
             _ => api::error_reply(format!("unknown op: {op}")),
         }
     }
@@ -573,6 +591,56 @@ fn op_status(d: &Daemon) -> Value {
         }
         None => api::error_reply("the daemon has not observed the router yet"),
     }
+}
+
+/// The compiled-in addons and their runtime state, in registration order:
+/// what the TUI's plugins popup (^P) and `los addons` list.
+fn op_addons(d: &Daemon) -> Value {
+    let disabled = d.disabled.lock().unwrap();
+    let addons: Vec<Value> = d
+        .addons
+        .iter()
+        .map(|a| json!({"name": a.name(), "enabled": !disabled.contains(a.name())}))
+        .collect();
+    json!({"ok": true, "addons": addons})
+}
+
+/// Enable or disable one addon by name. Enabling starts it (a start failure
+/// refuses the toggle and leaves it disabled); disabling stops it -- a stop
+/// failure is logged but still counts as disabled, the user's intent wins.
+/// Every explicit toggle rewrites the prefs file, so the state survives a
+/// daemon restart.
+fn op_addon(d: &Daemon, req: &Value) -> Value {
+    let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let Some(enable) = req.get("enable").and_then(|v| v.as_bool()) else {
+        return api::error_reply("no enable flag given");
+    };
+    let Some(a) = d.addons.iter().find(|a| a.name() == name) else {
+        return api::error_reply(format!("no addon '{name}' in this build"));
+    };
+    if enable {
+        if !d.addon_enabled(name) {
+            match a.start() {
+                Ok(()) => {}
+                Err(e) => {
+                    log(&format!("addon {name} still disabled: {e}"));
+                    return api::error_reply(e);
+                }
+            }
+        }
+        d.disabled.lock().unwrap().remove(name);
+    } else {
+        if let Err(e) = a.stop() {
+            log(&format!("addon {name} stop failed: {e}"));
+        }
+        d.disabled.lock().unwrap().insert(name.to_string());
+    }
+    state::write_disabled_addons(&d.disabled.lock().unwrap().clone());
+    log(&format!(
+        "addon {name} {}",
+        if enable { "enabled" } else { "disabled" }
+    ));
+    json!({"ok": true})
 }
 
 /// Load one model through the load gate and wait for the router's verdict.
@@ -888,6 +956,33 @@ pub fn run() -> i32 {
         crate::VERSION,
         socket.display()
     ));
+    // The disabled set first: the addon startup below consults it, and the
+    // prefs file is the user's intent (the TUI's ^P popup, `los addon ...
+    // on|off`), so a disable survives this restart.
+    let disabled = Mutex::new(state::read_disabled_addons());
+    let addons = {
+        // The compiled-in hardware-feedback addons (features; empty on a box
+        // built without them). A start() failure disables that addon and is
+        // logged: the daemon runs on without it. Addons the prefs file
+        // disables are not started at all.
+        let addons = addons::registry();
+        for a in &addons {
+            if disabled.lock().unwrap().contains(a.name()) {
+                log(&format!("addon {} disabled (preference)", a.name()));
+                continue;
+            }
+            match a.start() {
+                Ok(()) => log(&format!("addon {} started", a.name())),
+                Err(e) => {
+                    log(&format!("addon {} disabled: {e}", a.name()));
+                    // In the runtime set (the TUI shows it off and can retry
+                    // the toggle); the prefs file keeps the user's intent.
+                    disabled.lock().unwrap().insert(a.name().to_string());
+                }
+            }
+        }
+        addons
+    };
     let d = Arc::new(Daemon {
         url: url.clone(),
         latest: Mutex::new(None),
@@ -901,19 +996,8 @@ pub fn run() -> i32 {
         speed: Mutex::new(Speed::default()),
         swap_samples: Mutex::new(VecDeque::new()),
         host_sampler: Mutex::new(hoststats::Sampler::default()),
-        addons: {
-            // The compiled-in hardware-feedback addons (features; empty on a
-            // box built without them). A start() failure disables that addon
-            // and is logged: the daemon runs on without it.
-            let addons = addons::registry();
-            for a in &addons {
-                match a.start() {
-                    Ok(()) => log(&format!("addon {} started", a.name())),
-                    Err(e) => log(&format!("addon {} disabled: {e}", a.name())),
-                }
-            }
-            addons
-        },
+        addons,
+        disabled,
         sse_wake: Arc::new(AtomicBool::new(false)),
     });
 

@@ -870,3 +870,81 @@ pub fn herdr_cmd(args: &[String]) -> i32 {
         }
     }
 }
+
+// ---- addons ------------------------------------------------------------------------
+
+/// `los addons`: the compiled-in addons and their runtime state. The list is
+/// daemon-side (the addons live in the daemon process), so there is no
+/// direct-read fallback: no daemon, nothing to list.
+pub fn addons(_args: &[String]) -> i32 {
+    match call(json!({"op": "addons"}), Duration::from_secs(5)) {
+        Ok(v) if api::is_ok(&v) => {
+            let list = v
+                .get("addons")
+                .and_then(|a| a.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if list.is_empty() {
+                println!("no addons compiled into this build");
+                return 0;
+            }
+            let width = list
+                .iter()
+                .filter_map(|a| a.get("name")?.as_str())
+                .map(|n| n.chars().count())
+                .max()
+                .unwrap_or(0);
+            for a in &list {
+                let Some(name) = a.get("name").and_then(|n| n.as_str()) else {
+                    continue;
+                };
+                let enabled = a.get("enabled").and_then(|e| e.as_bool()).unwrap_or(false);
+                let (state, style) = if enabled { ("on", GRN) } else { ("off", DIM) };
+                println!("{name:<width$}  {style}{state}{OFF}", width = width);
+            }
+            0
+        }
+        Ok(v) => {
+            eprintln!("los addons: {}", api::err_of(&v));
+            1
+        }
+        Err(e) => {
+            eprintln!("los addons: the daemon is not running ({e})");
+            1
+        }
+    }
+}
+
+/// `los addon <name> on|off`: toggle one addon -- the same op the TUI's ^P
+/// popup sends. The daemon starts/stops it and rewrites the prefs file, so
+/// the state survives a restart.
+pub fn addon_cmd(args: &[String]) -> i32 {
+    if args.len() != 2 || !matches!(args[1].as_str(), "on" | "off") {
+        eprintln!("usage: los addon <name> on|off");
+        return 1;
+    }
+    let enable = args[1] == "on";
+    // The toggle can start a thread and write a frame through the helper
+    // (sudo); generous, but bounded.
+    match call(
+        json!({"op": "addon", "name": args[0], "enable": enable}),
+        Duration::from_secs(15),
+    ) {
+        Ok(v) if api::is_ok(&v) => {
+            println!(
+                "addon {} {}",
+                args[0],
+                if enable { "enabled" } else { "disabled" }
+            );
+            0
+        }
+        Ok(v) => {
+            eprintln!("los addon: {}", api::err_of(&v));
+            1
+        }
+        Err(e) => {
+            eprintln!("los addon: the daemon is not running ({e})");
+            1
+        }
+    }
+}

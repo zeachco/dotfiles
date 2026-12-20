@@ -27,11 +27,12 @@ addon's hardware never even compiles the code (see "Building").
 ## How an addon runs
 
 1. The daemon starts. It builds the registry (`src/addons.rs::registry()` —
-   one entry per enabled feature) and calls `start()` on each addon. A
-   `start()` failure disables that addon: the reason is logged and the daemon
-   runs on. A missing device never takes the daemon down.
+   one entry per enabled feature) and calls `start()` on each addon the prefs
+   file does not disable (see "Runtime enable/disable"). A `start()` failure
+   disables that addon: the reason is logged and the daemon runs on. A missing
+   device never takes the daemon down.
 2. Every full gather (the daemon's heartbeat, an SSE wake, a slot flip) ends
-   with `on_tick(&snapshot)` on every addon, in registration order.
+   with `on_tick(&snapshot)` on every addon that is ON, in registration order.
 3. The addon never polls the router. The snapshot IS the daemon's own
    observation, so the rules it carries are inherited, not reimplemented:
    `/slots` is probed only for models reporting `loaded`, and **a sleeping
@@ -92,6 +93,7 @@ pub trait HardwareAddon: Send + Sync {
     fn name(&self) -> &str;                              // for the log lines
     fn start(&self) -> Result<(), String> { Ok(()) }     // once, before the loop
     fn on_tick(&self, snap: &Snapshot) {}                // after every gather
+    fn stop(&self) -> Result<(), String> { Ok(()) }      // when disabled at runtime
 }
 ```
 
@@ -132,6 +134,40 @@ to keep stable.
 - **Tests without the hardware:** the pattern logic is pure and unit-tested
   (`cargo test --features framework-rgb`); the frame the ring would show is
   printable — see "Testing without the hardware" below.
+
+## Runtime enable/disable
+
+Build-time features decide what is COMPILED IN; the daemon decides what is
+RUNNING. The TUI's plugins popup (**^P**) and the CLI toggle individual
+addons without a rebuild:
+
+```
+los addons                     # the compiled-in addons and their state
+los addon framework-rgb off    # stop it (the ring goes to its off state)
+los addon framework-rgb on     # start it again
+```
+
+In the TUI, **^P** opens the plugins popup: up/down to move, enter to toggle,
+esc to close. The popup's list is live — a toggle from the CLI (or another
+client) shows there too.
+
+How it works, and what an addon must do to take part:
+
+- The daemon keeps a **disabled set** (names). Disabled addons are skipped in
+  `on_tick` — "off" means no ticks, not ticks the addon must filter itself.
+- Disabling calls the addon's `stop()`: stop everything `start()` began
+  (threads, device handles) and leave the device in its off state. The default
+  is a no-op; `framework-rgb` signals its animation thread, joins it (at most
+  one 100 ms tick) and writes its off frame — white at the lowest intensity
+  (`DIM_WHITE`), not black: black would read as "no power".
+- Enabling calls `start()` again. Make `start()` safe to call twice: the first
+  call after boot, and every re-enable.
+- The disabled set is **persisted** (`~/.local/state/los/addons.json`,
+  `LOS_ADDON_PREFS` to override), so a disable survives a daemon restart; the
+  daemon logs `addon <name> disabled (preference)` for those at startup. A
+  `start()` failure joins the runtime set (the popup shows it off and the
+  toggle retries it) but does not rewrite the prefs file on its own — the
+  file holds the user's intent.
 
 ## Testing without the hardware
 

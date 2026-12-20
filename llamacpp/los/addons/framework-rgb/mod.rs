@@ -30,7 +30,9 @@
 use std::fmt::Write as _;
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::addons::HardwareAddon;
@@ -40,6 +42,11 @@ use crate::util;
 
 const RED: u32 = 0xFF_00_00;
 const OFF: u32 = 0x00_00_00;
+/// The disabled state: white at the lowest intensity the hardware carries
+/// (1/255 per channel), so "the addon is off" reads as a faint white ring
+/// rather than as black -- black would be indistinguishable from a ring with
+/// no power. Written by stop() when the addon is disabled at runtime.
+const DIM_WHITE: u32 = 0x01_01_01;
 /// The ring: 4 rods alternating with 4 gap LEDs.
 const RING: usize = 8;
 const RODS: usize = 4;
@@ -89,7 +96,10 @@ impl Config {
 }
 
 /// The addon. The daemon holds it as a Box<dyn HardwareAddon>; the animation
-/// thread needs a handle of its own, so the state lives behind an Arc.
+/// thread needs a handle of its own, so the state lives behind an Arc. The
+/// thread can be stopped and started again (the runtime enable/disable: the
+/// TUI's plugins popup, `los addon ... on|off`), so its handle and stop flag
+/// live in `running` instead of being spawned-and-forgotten.
 pub struct RgbAddon {
     inner: Arc<Inner>,
 }
@@ -100,6 +110,15 @@ struct Inner {
     /// tick: the ring shows router-down (solid red) until then, the same
     /// state the old daemon showed until its first poll answered.
     latest: Mutex<Option<Snapshot>>,
+    /// The animation thread while it runs: None when the addon is disabled.
+    /// start() spawns and stores, stop() signals, joins and clears.
+    running: Mutex<Option<Running>>,
+}
+
+struct Running {
+    /// Set by stop(); the loop checks it at most one TICK (100 ms) later.
+    stop: Arc<AtomicBool>,
+    handle: JoinHandle<()>,
 }
 
 impl RgbAddon {
@@ -108,6 +127,7 @@ impl RgbAddon {
             inner: Arc::new(Inner {
                 cfg: Config::from_env(),
                 latest: Mutex::new(None),
+                running: Mutex::new(None),
             }),
         }
     }
@@ -122,8 +142,20 @@ impl HardwareAddon for RgbAddon {
         if self.inner.cfg.led_count < RING {
             return Err(format!("LED_COUNT must be at least {RING} for ring mode"));
         }
-        let inner = self.inner.clone();
-        std::thread::spawn(move || run(inner));
+        // Already running (a start while enabled): a second thread would be a
+        // second ring writer. Enabling an enabled addon is a no-op, not an
+        // error -- the daemon's toggle is idempotent.
+        let mut running = self.inner.running.lock().unwrap_or_else(|e| e.into_inner());
+        if running.is_some() {
+            return Ok(());
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let handle = {
+            let inner = self.inner.clone();
+            let stop = stop.clone();
+            std::thread::spawn(move || run(inner, stop))
+        };
+        *running = Some(Running { stop, handle });
         Ok(())
     }
 
@@ -135,12 +167,41 @@ impl HardwareAddon for RgbAddon {
             *latest = Some(snap.clone());
         }
     }
+
+    fn stop(&self) -> Result<(), String> {
+        let running = self
+            .inner
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(r) = running {
+            r.stop.store(true, Ordering::Relaxed);
+            // The loop sleeps at most TICK (100 ms) between checks, so the
+            // join is short -- and this runs on a socket thread, where a long
+            // block would stall the daemon's API.
+            let _ = r.handle.join();
+        }
+        // Leave the ring in its off state: white at the lowest intensity. A
+        // failure here is logged by the daemon's toggle and still counts as
+        // disabled (the user's intent wins).
+        let frame = blank_frame(self.inner.cfg.led_count);
+        write_frame(&self.inner.cfg, &frame)?;
+        Ok(())
+    }
+}
+
+/// The disabled frame: every LED at DIM_WHITE. Pure so the tests can pin it
+/// (stop() writes it through the helper; a test must not touch the ring).
+fn blank_frame(led_count: usize) -> Vec<u32> {
+    vec![DIM_WHITE; led_count]
 }
 
 /// The animation thread: advance the rotation and the blink from its own
 /// clock, read the latest snapshot for the router state and the box stats,
-/// and write the ring only when the frame changed.
-fn run(inner: Arc<Inner>) {
+/// and write the ring only when the frame changed. Exits when `stop` is set
+/// (the runtime disable): at most one TICK later.
+fn run(inner: Arc<Inner>, stop: Arc<AtomicBool>) {
     let cfg = &inner.cfg;
     let mut rotation = 0_u32;
     let mut step_phase = 0.0_f64;
@@ -155,6 +216,9 @@ fn run(inner: Arc<Inner>) {
     let mut last_fail_log: Option<Instant> = None;
 
     loop {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
         std::thread::sleep(TICK);
         let now = Instant::now();
         let elapsed = now.duration_since(last_tick).as_secs_f64();
@@ -472,6 +536,18 @@ mod tests {
     // resource_palette_has_expected_stops). The polling tests it carried
     // (percent_encode, chunked decoding, the model/slot filters) went with
     // the poll loop: los's router.rs owns those paths now.
+
+    #[test]
+    fn the_disabled_frame_is_dim_white_on_every_led() {
+        // stop() writes this frame (white at the lowest intensity, not black:
+        // black would read as "no power"). Pinned on the pure frame; the
+        // write itself goes through the helper and a test must not touch the
+        // real ring.
+        let frame = blank_frame(RING + 2);
+        assert_eq!(frame.len(), RING + 2);
+        assert!(frame.iter().all(|c| *c == DIM_WHITE), "{frame:#010x?}");
+        assert_eq!(DIM_WHITE, 0x01_01_01);
+    }
 
     #[test]
     fn rods_dim_by_busy_slots() {

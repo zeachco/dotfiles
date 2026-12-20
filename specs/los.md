@@ -75,6 +75,8 @@ the whole tick is a handful of small requests.
 | `los tts [status\|load\|unload\|speak TEXT]` | The resident Kokoro TTS. |
 | `los serve [args]` | Run the router in the FOREGROUND (the old `los-server`), for dev runs on another port/build. |
 | `los herdr startup` | The herdr plugin's once-per-session hook: open the monitoring tab unless a `resources` agent exists. |
+| `los addons` | The compiled-in addons and their state (on/off). |
+| `los addon <name> on\|off` | Enable or disable one addon (the TUI's ^P popup toggles the same thing; the state persists across daemon restarts). |
 
 Client behavior: every verb asks the daemon first (one process drives the box,
 one load gate). When the daemon is not there, the read-only verbs and
@@ -216,6 +218,14 @@ already collected in-process (issue #5, which absorbed the old
 - **Degradation is silent:** router down renders the down state (the ring
   shows solid red), a missing helper or a failed write is logged at most once
   a minute, and no addon failure ever takes the daemon down.
+- **Runtime enable/disable:** build-time features decide what is compiled in;
+  the daemon decides what is running. The TUI's plugins popup (**^P**) and
+  `los addons` / `los addon <name> on|off` toggle individual addons: the
+  daemon keeps a disabled set (persisted, see "State files"), skips disabled
+  addons in `on_tick`, calls `stop()` on disable (the addon halts its threads
+  and leaves the device in its off state -- the ring shows white at the lowest
+  intensity) and `start()` again on enable. A disable survives a daemon
+  restart. See `addons/README.md` "Runtime enable/disable".
 - **Testing without the hardware:** `LOS_RGB_DRY_RUN=1` prints the frames to
   the journal instead of writing them; the `echo` addon (feature `echo`) logs
   one snapshot line per change with no device at all. The pattern logic is
@@ -242,6 +252,8 @@ Unix socket: `$XDG_RUNTIME_DIR/los.sock`, else `/tmp/los-<uid>.sock`, else
 {"op":"snapshot"}                                -> {"ok":true,"resident":[...]}
 {"op":"tts","action":"status|load|unload"}       -> {"ok":true,"tts":{...}}
 {"op":"check"}                                   -> {"ok":true,"dead":[],"sectionless":[]}
+{"op":"addons"}                                  -> {"ok":true,"addons":[{"name","enabled"}]}
+{"op":"addon","name":"<id>","enable":true|false} -> {"ok":true}   // starts/stops one addon, persists
 ```
 
 Errors are `{"ok":false,"error":"..."}`; a refused op (unload of a busy model,
@@ -260,8 +272,9 @@ flight, from any client), `tok_s` (generation speed, null without `--metrics`),
 | --- | --- | --- | --- |
 | `${XDG_STATE_HOME:-~/.local/state}/los/resident` | daemon (snapshot), `los snapshot` | the replay | the resident ids |
 | `${XDG_CACHE_HOME:-~/.cache}/los/resident.tsv` | daemon (measured) | the replay, the TUI's fit verdict, **pi's llamacpp-discover.ts** | id → bytes pinned as GTT |
+| `${XDG_STATE_HOME:-~/.local/state}/los/addons.json` | the daemon (addon toggles) | the daemon at startup | the disabled addon names (`LOS_ADDON_PREFS` overrides) |
 
-Both writes are atomic (tmp + rename). The cache path is part of the interface:
+All writes are atomic (tmp + rename). The cache path is part of the interface:
 the pi extension reads it for its memory gate.
 
 ## The TUI
@@ -302,8 +315,10 @@ model loaded or unloaded, shows up within a second without the TUI asking.
   the list title shows the active filter), `↑/↓` move, Home/End top/bottom,
   `tab` mark, `enter` opens the selected model's action menu or toggles the
   marked batch (every mark, even the ones a filter hides), `^D` drain idle,
-  `^R` restart, `F1` help, `esc` clears the filter/marks and then quits,
-  `ctrl-c` quits. Marks are keyed by model id and survive refreshes.
+  `^R` restart, `^U` restart the los daemon, `^P` the plugins popup (enable/
+  disable the compiled-in addons; enter toggles, the state persists), `F1`
+  help, `esc` clears the filter/marks and then quits, `ctrl-c` quits. Marks
+  are keyed by model id and survive refreshes.
 - **Action menu (`enter` on a row):** load or unload, plus three autorouter
   actions for a model row — "set as the auto default", "auto-load on/off",
   "in/out of auto-lama" — plus "delete files", which frees the model's disk
@@ -468,6 +483,7 @@ router itself is unaffected).
 | `LOS_RESTORE_HEADROOM_GIB` | `16` | GPU memory kept free during a replay |
 | `LOS_STATE_FILE` | `~/.local/state/los/resident` | the snapshot |
 | `LOS_CACHE_FILE` | `~/.cache/los/resident.tsv` | the measured footprints |
+| `LOS_ADDON_PREFS` | `~/.local/state/los/addons.json` | the disabled addon names (the ^P popup / `los addon` toggles) |
 | `LOS_PORT`, `LOS_THREADS` | `7070`, nproc/2 | `los serve` only |
 | `DOT_DIR` | `~/dotfiles` | where the preset ini and the profile live |
 | `KOKORO_SOCKET` | `$XDG_RUNTIME_DIR/kokoro-tts.sock` | the TTS daemon |

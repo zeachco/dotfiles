@@ -132,6 +132,12 @@ struct App {
     marked: HashSet<String>,
     filter: String,
     show_help: bool,
+    /// The plugins popup (^P): the compiled-in addons and their runtime
+    /// state, refetched while it is open, toggled with enter. Empty while
+    /// the popup is closed.
+    show_plugins: bool,
+    plugins: Vec<(String, bool)>,
+    plugin_sel: usize,
     status: String,
     busy: Option<String>,
     menu: Option<Menu>,
@@ -163,6 +169,9 @@ impl App {
             marked: HashSet::new(),
             filter: String::new(),
             show_help: false,
+            show_plugins: false,
+            plugins: Vec::new(),
+            plugin_sel: 0,
             status: String::new(),
             busy: None,
             menu: None,
@@ -325,6 +334,84 @@ impl App {
                 self.daemon_up = false;
             }
         }
+        // While the plugins popup is open, keep its list live: the daemon is
+        // the source of truth (a toggle from the CLI or another client lands
+        // there too), and the list is one local socket call.
+        if self.show_plugins && self.daemon_up {
+            self.fetch_plugins();
+        }
+    }
+
+    /// The addon list for the plugins popup: name + enabled, in the daemon's
+    /// registration order. Silent on failure -- the popup keeps the last
+    /// list, and a daemon that just went down says so in its own line.
+    fn fetch_plugins(&mut self) {
+        let Ok(v) = api::call(
+            &config::socket_path(),
+            json!({"op": "addons"}),
+            Duration::from_secs(2),
+        ) else {
+            return;
+        };
+        if !api::is_ok(&v) {
+            return;
+        }
+        if let Some(list) = v.get("addons").and_then(|a| a.as_array()) {
+            self.plugins = list
+                .iter()
+                .filter_map(|a| {
+                    Some((
+                        a.get("name")?.as_str()?.to_string(),
+                        a.get("enabled")?.as_bool()?,
+                    ))
+                })
+                .collect();
+            self.plugin_sel = self.plugin_sel.min(self.plugins.len().saturating_sub(1));
+        }
+    }
+
+    /// Open the plugins popup: fetch the list now (so it is never empty on
+    /// open), then let fetch() keep it live while the popup is up.
+    fn open_plugins(&mut self) {
+        self.plugin_sel = 0;
+        self.plugins.clear();
+        self.fetch_plugins();
+        self.show_plugins = true;
+    }
+
+    /// Toggle the selected addon: the daemon starts/stops it and rewrites the
+    /// prefs file; the popup's list follows on the next fetch. A stop writes
+    /// a frame through the helper (sudo), so this runs on a thread with the
+    /// busy badge, like every other op.
+    fn toggle_plugin(&mut self, idx: usize) {
+        let Some((name, enabled)) = self.plugins.get(idx).map(|(n, e)| (n.clone(), *e)) else {
+            return;
+        };
+        if self.busy.is_some() {
+            return;
+        }
+        self.status.clear();
+        let tx = self.tx.clone();
+        self.busy = Some(if enabled {
+            format!("disabling the {name} addon...")
+        } else {
+            format!("enabling the {name} addon...")
+        });
+        std::thread::spawn(move || {
+            let done = match api::call(
+                &config::socket_path(),
+                json!({"op": "addon", "name": name, "enable": !enabled}),
+                Duration::from_secs(15),
+            ) {
+                Ok(v) if api::is_ok(&v) => format!(
+                    "{name} addon {}",
+                    if enabled { "disabled" } else { "enabled" }
+                ),
+                Ok(v) => api::err_of(&v),
+                Err(e) => format!("could not reach the daemon: {e}"),
+            };
+            let _ = tx.send(Msg::Done(done));
+        });
     }
 
     fn drain_msgs(&mut self) {
@@ -881,6 +968,9 @@ fn draw(frame: &mut Frame, app: &mut App) {
     }
     if app.show_help {
         draw_help(frame, area, app);
+    }
+    if app.show_plugins {
+        draw_plugins(frame, area, app);
     }
 }
 
@@ -1803,15 +1893,15 @@ fn skew(app: &App) -> Option<(String, Style)> {
 
 fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     // The footer is two zones: the message column (busy, ops, the skew notice,
-    // the last action's status, the filter chip) and the F1 help chip, pinned
-    // to the bottom right and always there -- the hint it advertises used to
+    // the last action's status, the filter chip) and the hint chips, pinned
+    // to the bottom right and always there -- the hints they advertise used to
     // vanish whenever a filter or a status message took the line.
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Min(0), Constraint::Length(9)])
+        .constraints([Constraint::Min(0), Constraint::Length(22)])
         .split(area);
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(" F1 help ", *DIM)))
+        Paragraph::new(Line::from(Span::styled(" F1 help · ^P plugins ", *DIM)))
             .alignment(ratatui::layout::Alignment::Right),
         cols[1],
     );
@@ -1915,6 +2005,7 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
         Line::from("  ^R                 restart the router daemon"),
         Line::from("  ^U                 restart the los daemon (after a rebuild)"),
         Line::from("  F1                 this help"),
+        Line::from("  ^P                 plugins: enable/disable the addons"),
         Line::from("  esc                clear filter/marks, then quit"),
         Line::from("  ctrl-c             quit"),
         Line::from(""),
@@ -1951,6 +2042,65 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(text)
             .wrap(Wrap { trim: false })
             .block(Block::default().borders(Borders::ALL).title(" help ")),
+        popup,
+    );
+}
+
+/// The plugins popup (^P): the compiled-in addons and their runtime state,
+/// toggled with enter. The daemon is the source of truth -- the list is
+/// refetched while the popup is open, so a toggle from the CLI shows here
+/// too. No daemon: the popup says so (the addons live in it). No features:
+/// it says that too, which is the honest answer for a box without the
+/// hardware.
+fn draw_plugins(frame: &mut Frame, area: Rect, app: &App) {
+    let mut text: Vec<Line> = Vec::new();
+    if !app.daemon_up {
+        text.push(Line::from("  the daemon is not running:"));
+        text.push(Line::from("  the addons live in it, so there is"));
+        text.push(Line::from("  nothing to toggle here."));
+    } else if app.plugins.is_empty() {
+        text.push(Line::from("  no addons compiled into this build"));
+        text.push(Line::from(Span::styled(
+            "  (a box without the addon's hardware never compiles it)",
+            *DIM,
+        )));
+    } else {
+        for (i, (name, enabled)) in app.plugins.iter().enumerate() {
+            let cursor = if i == app.plugin_sel { "> " } else { "  " };
+            let (mark, state, style) = if *enabled {
+                ("●", "on", *GRN)
+            } else {
+                ("○", "off", *DIM)
+            };
+            text.push(Line::from(vec![
+                Span::styled(cursor, *BOLD),
+                Span::styled(format!("{name:<16}"), *BOLD),
+                Span::styled(format!("{mark} {state}"), style),
+            ]));
+        }
+        text.push(Line::from(""));
+        text.push(Line::from(Span::styled(
+            "  enter toggles the selected addon · up/down move",
+            *DIM,
+        )));
+        text.push(Line::from(Span::styled(
+            "  the state survives a daemon restart",
+            *DIM,
+        )));
+    }
+    text.push(Line::from(""));
+    text.push(Line::from(Span::styled(
+        "  Press ^P or esc to close.",
+        *DIM,
+    )));
+    let width = text.iter().map(Line::width).max().unwrap_or(40) as u16 + 2;
+    let height = text.len() as u16 + 2;
+    let popup = centered(area, width, height);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(text)
+            .wrap(Wrap { trim: false })
+            .block(Block::default().borders(Borders::ALL).title(" plugins ")),
         popup,
     );
 }
@@ -2053,6 +2203,27 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
             continue;
         }
 
+        // The plugins popup is modal too: up/down move, enter toggles, esc
+        // or ^P closes. The list itself is live (fetch() refreshes it while
+        // the popup is open), so a toggle from the CLI shows here as well.
+        if app.show_plugins {
+            match key.code {
+                KeyCode::Esc => app.show_plugins = false,
+                KeyCode::Char('p') if ctrl => app.show_plugins = false,
+                KeyCode::Up | KeyCode::Char('k') => {
+                    app.plugin_sel = app.plugin_sel.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if app.plugin_sel + 1 < app.plugins.len() {
+                        app.plugin_sel += 1;
+                    }
+                }
+                KeyCode::Enter | KeyCode::Char(' ') => app.toggle_plugin(app.plugin_sel),
+                _ => {}
+            }
+            continue;
+        }
+
         // The global ops moved off plain letters: every printable character is
         // a filter character now.
         if ctrl {
@@ -2112,6 +2283,7 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                         let _ = tx.send(Msg::Done(done));
                     });
                 }
+                KeyCode::Char('p') => app.open_plugins(),
                 _ => {}
             }
             continue;

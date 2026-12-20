@@ -147,6 +147,20 @@ pub fn state_file() -> PathBuf {
     base.join("los").join("resident")
 }
 
+/// The addon preferences: the disabled set the TUI's plugins popup (^P) and
+/// `los addon <name> on|off` toggle, so a disable survives a daemon restart.
+/// JSON in the same XDG state directory as the resident snapshot;
+/// LOS_ADDON_PREFS wins for tests and isolated daemons. See state.rs.
+pub fn addon_prefs() -> PathBuf {
+    if let Ok(p) = std::env::var("LOS_ADDON_PREFS") {
+        return PathBuf::from(p);
+    }
+    let base = std::env::var("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home().join(".local").join("state"));
+    base.join("los").join("addons.json")
+}
+
 /// Measured footprints: id -> bytes pinned as GTT, recorded whenever a model is
 /// seen resident. Closer than weights-on-disk (KV + compute buffers included) and
 /// what the fits/does-NOT-fit verdict in the TUI is computed from. pi's

@@ -16,6 +16,9 @@
 //   los tts ...         the resident Kokoro TTS
 //   los serve [...]     run the router in the FOREGROUND (the old los-server)
 //   los herdr startup   the herdr plugin's once-per-session hook
+//   los addons          the compiled-in addons and their state
+//   los addon <name> on|off
+//                       enable or disable one addon (the TUI's ^P popup)
 
 mod addons;
 mod api;
@@ -78,6 +81,10 @@ usage: los [command]
                    the resident Kokoro TTS (kokoro-tts.service)
   serve [args]     run the router in the FOREGROUND (dev tool)
   herdr startup    the herdr plugin's once-per-session hook
+  addons           list the compiled-in addons and their state (on/off)
+  addon <name> on|off
+                   enable or disable one addon (the daemon's plugins; the
+                   TUI's ^P popup toggles the same thing)
 ";
 
 fn main() {
@@ -97,6 +104,8 @@ fn main() {
         Some("tts") => cli::tts_cmd(&args[1..]),
         Some("serve") => serve::run(&args[1..]),
         Some("herdr") => cli::herdr_cmd(&args[1..]),
+        Some("addons") => cli::addons(&args[1..]),
+        Some("addon") => cli::addon_cmd(&args[1..]),
         Some("-h") | Some("--help") | Some("help") => {
             print!("{USAGE}");
             0

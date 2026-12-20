@@ -47,6 +47,16 @@ pub trait HardwareAddon: Send + Sync {
     fn on_tick(&self, snap: &Snapshot) {
         let _ = snap;
     }
+
+    /// Called when the addon is disabled at runtime -- the TUI's plugins popup
+    /// (^P) or `los addon <name> off`: stop everything `start` began (threads,
+    /// device handles) and leave the device in its off state. The default is a
+    /// no-op for stateless addons. A failure is logged and the addon still
+    /// leaves the tick: the user's intent wins over a device that will not shut
+    /// down. Enabling again calls `start` once more.
+    fn stop(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// The addons compiled into this binary: one entry per enabled feature, in

@@ -200,9 +200,13 @@ if [[ "$(uname -s)" == "Linux" ]]; then
   rgb_need_helper=0
   rgb_need_retire=0
   if [[ -n "$RGB_FEATURES" ]]; then
-    if [[ ! -f "$rgb_helper_dst" ]] ||
-      ! cmp -s "$rgb_helper_src" "$rgb_helper_dst" ||
-      [[ ! -f "$rgb_sudoers" ]]; then
+    # The helper binary is the signal: it is world-readable and byte-comparable,
+    # and the sudoers rule is written in the SAME sudo block below, so an
+    # identical helper means the rule is installed too. The sudoers file itself
+    # cannot be checked from here -- /etc/sudoers.d is drwxr-x--- root:root, so
+    # a plain user cannot stat anything inside it and `-f` would be permanently
+    # false (a no-op update would ask for sudo every time).
+    if [[ ! -f "$rgb_helper_dst" ]] || ! cmp -s "$rgb_helper_src" "$rgb_helper_dst"; then
       rgb_need_helper=1
     fi
   fi
