@@ -26,8 +26,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::{config, gpu, http, overrides, router, util};
 use crate::util::log;
+use crate::{config, gpu, http, overrides, router, util};
 
 /// How long the router's model list is reused (the node autorouter's
 /// MODELS_CACHE_MS): routing decisions and slot views read it per request.
@@ -610,7 +610,10 @@ fn handle_conn(stream: TcpStream, proxy: &Proxy) -> io::Result<()> {
                 status,
                 &json!({"error": {"message": message, "type": "invalid_request_error"}}),
             );
-            reader.get_mut().set_read_timeout(Some(util::DRAIN_TIMEOUT)).ok();
+            reader
+                .get_mut()
+                .set_read_timeout(Some(util::DRAIN_TIMEOUT))
+                .ok();
             util::drain_rest(&mut reader);
             return Ok(());
         }
@@ -728,7 +731,10 @@ fn reject_head(reader: &mut BufReader<TcpStream>, note: &str) -> io::Result<()> 
         431,
         &json!({"error": {"message": note, "type": "invalid_request_error", "code": "head_too_large"}}),
     );
-    reader.get_mut().set_read_timeout(Some(util::DRAIN_TIMEOUT)).ok();
+    reader
+        .get_mut()
+        .set_read_timeout(Some(util::DRAIN_TIMEOUT))
+        .ok();
     util::drain_rest(reader);
     Ok(())
 }

@@ -73,7 +73,10 @@ fn handle(
             &mut stream,
             &json!({"ok": false, "error": "request line too large"}),
         );
-        reader.get_mut().set_read_timeout(Some(util::DRAIN_TIMEOUT)).ok();
+        reader
+            .get_mut()
+            .set_read_timeout(Some(util::DRAIN_TIMEOUT))
+            .ok();
         util::drain_rest(&mut reader);
         return Ok(());
     }

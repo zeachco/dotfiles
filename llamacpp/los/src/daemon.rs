@@ -19,10 +19,10 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+use crate::util::log;
 use crate::{
     api, config, fmt, gpu, herdr, http, mem, metrics, overrides, proxy, restore, router, state, tts,
 };
-use crate::util::log;
 
 // ---- the snapshot every view renders -----------------------------------------
 
@@ -270,7 +270,6 @@ impl Daemon {
         self.ops.lock().unwrap().retain(|o| o.model != model);
     }
 }
-
 
 fn resident_ids(snap: &Snapshot) -> Vec<String> {
     snap.models
