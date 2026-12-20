@@ -139,6 +139,8 @@ read_key() {
 # Drop anything `listen` emitted for an earlier, abandoned recording.
 drain_transcript() {
   local discard
+  # The value is only the read target; SC2034 cannot see the read below.
+  # shellcheck disable=SC2034
   while IFS= read -r -t 0.05 discard <&4; do :; done
 }
 

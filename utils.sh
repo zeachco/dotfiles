@@ -453,7 +453,8 @@ function stow_link() {
       if [[ -L "$HOME/$target" || -f "$HOME/$target" ]]; then
         rm -f "$HOME/$target"
       elif [[ -d "$HOME/$target" ]]; then
-        rm -rf "$HOME/$target"
+        # ${HOME:?}: an empty $HOME must fail here, not delete a root-level path.
+        rm -rf "${HOME:?}/$target"
       fi
     done
   # Use regular stow since we've already removed conflicts

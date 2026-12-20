@@ -61,8 +61,10 @@ herdr_branch_repo() {
       ;;
   esac
 
-  local repo_root=$(git rev-parse --show-toplevel)
-  local repo_name=$(basename "$repo_root")
+  local repo_root
+  repo_root="$(git rev-parse --show-toplevel)"
+  local repo_name
+  repo_name="$(basename "$repo_root")"
   local tab_name="${repo_name}:${branch_name}"
   if [ -n "$tab_label" ]; then
     tab_name="${repo_name}:${tab_label}"
@@ -419,15 +421,18 @@ worktree_branch_delete() {
     return 1
   fi
 
-  local repo_root=$(git rev-parse --show-toplevel)
-  local main_root=$(git -C "$repo_root" worktree list --porcelain | head -n 1 | awk '{print $2}')
+  local repo_root
+  repo_root="$(git rev-parse --show-toplevel)"
+  local main_root
+  main_root="$(git -C "$repo_root" worktree list --porcelain | head -n 1 | awk '{print $2}')"
 
   if [ "$repo_root" = "$main_root" ]; then
     echo "Error: Not in a worktree (you're in the main repo)"
     return 1
   fi
 
-  local branch_name=$(git branch --show-current)
+  local branch_name
+  branch_name="$(git branch --show-current)"
 
   # Resolve the space this pane lives in *before* the worktree is removed, so it
   # can be closed once the removal succeeds. $HERDR_WORKSPACE_ID is what the
@@ -493,7 +498,8 @@ _extract_ticket() {
         echo "$input" | grep -oE 'pull/[0-9]+' | sed 's/pull/pr/'
       else
         # Extract JIRA ticket number from URL
-        local ticket=$(echo "$input" | grep -oE '[A-Z]+-[0-9]+' | head -n 1)
+        local ticket
+        ticket="$(echo "$input" | grep -oE '[A-Z]+-[0-9]+' | head -n 1)"
         if [ -z "$ticket" ]; then
           echo ""
           return 1
@@ -529,8 +535,10 @@ _git_check_repo() {
 # Get repository root and name
 # Returns: "repo_root|repo_name"
 _git_get_repo_info() {
-  local repo_root=$(git rev-parse --show-toplevel)
-  local repo_name=$(basename "$repo_root")
+  local repo_root
+  repo_root="$(git rev-parse --show-toplevel)"
+  local repo_name
+  repo_name="$(basename "$repo_root")"
   echo "$repo_root|$repo_name"
 }
 
@@ -663,9 +671,12 @@ jira_claude() {
   _git_check_repo || return 1
 
   # Get repository info
-  local repo_info=$(_git_get_repo_info)
-  local repo_root=$(echo "$repo_info" | cut -d'|' -f1)
-  local repo_name=$(echo "$repo_info" | cut -d'|' -f2)
+  local repo_info
+  repo_info="$(_git_get_repo_info)"
+  local repo_root
+  repo_root="$(echo "$repo_info" | cut -d'|' -f1)"
+  local repo_name
+  repo_name="$(echo "$repo_info" | cut -d'|' -f2)"
 
   # Check if it's a GitHub PR URL or pr-NNN shorthand
   local is_pr=false
@@ -685,7 +696,8 @@ jira_claude() {
     cd "$repo_root" || return 1
     _github_pr_checkout "$pr_ref" || return 1
 
-    local branch_name=$(git branch --show-current)
+    local branch_name
+    branch_name="$(git branch --show-current)"
     local tab_name="${repo_name}:${branch_name}"
 
     if [ -n "$HERDR_ENV" ]; then
@@ -700,7 +712,8 @@ jira_claude() {
   fi
 
   # Extract and validate JIRA ticket
-  local ticket=$(_extract_ticket "$input")
+  local ticket
+  ticket="$(_extract_ticket "$input")"
   if [ -z "$ticket" ]; then
     echo "Error: Could not extract ticket from: $input"
     return 1
@@ -752,9 +765,12 @@ worktree_delete_all() {
   _git_check_repo || return 1
 
   # Get repository info
-  local repo_info=$(_git_get_repo_info)
-  local repo_root=$(echo "$repo_info" | cut -d'|' -f1)
-  local repo_name=$(echo "$repo_info" | cut -d'|' -f2)
+  local repo_info
+  repo_info="$(_git_get_repo_info)"
+  local repo_root
+  repo_root="$(echo "$repo_info" | cut -d'|' -f1)"
+  local repo_name
+  repo_name="$(echo "$repo_info" | cut -d'|' -f2)"
   # _git_check_repo passes in a bare repo, where --show-toplevel prints nothing:
   # an empty name would turn worktree_base into $HOME/worktrees/ and the cleanup
   # below would delete every repo's worktrees. Bail out instead.
@@ -814,7 +830,8 @@ worktree_delete_all() {
   git fetch --all --prune
 
   # If on main/master, reset to origin
-  local current_branch=$(git branch --show-current)
+  local current_branch
+  current_branch="$(git branch --show-current)"
   if [ "$current_branch" = "main" ] || [ "$current_branch" = "master" ]; then
     echo "Resetting $current_branch to origin/$current_branch..."
     git reset --hard "origin/$current_branch"

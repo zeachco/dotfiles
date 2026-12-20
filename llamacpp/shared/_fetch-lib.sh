@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared HuggingFace download helper for fetch-models*.sh. SOURCED, not executed.
 #
 # PORTABILITY: macOS ships bash 3.2.57 with no Homebrew bash available, so nothing in

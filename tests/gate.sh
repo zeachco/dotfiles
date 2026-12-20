@@ -2,8 +2,8 @@
 # The repo's verification gate, in one place.
 #
 # Syntax-checks every language this repo ships (bash AND zsh for the files the
-# login shell sources), plus the JSON/TOML config files it stows, and optionally
-# runs the test suites. Every complexity pass
+# login shell sources), lints the shell files with shellcheck, parses the
+# JSON/TOML config files it stows, and optionally runs the test suites. Every complexity pass
 # ran these checks by hand; CI (.github/workflows/ci.yml) calls this script,
 # so local and CI verify the same thing.
 #
@@ -16,7 +16,7 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 
 # Fail closed: a missing checker is a gate failure, not a silent skip.
-for tool in bash luac node python3 zsh; do
+for tool in bash luac node python3 shellcheck zsh; do
   command -v "$tool" >/dev/null 2>&1 || { echo "GATE FAIL: $tool not found"; exit 1; }
 done
 # The TOML sweep needs tomllib (python 3.11+); same fail-closed rule.
@@ -29,16 +29,38 @@ fails=0
 # friends are Python without a .py suffix, and bash -n chokes on them. Sourced
 # partials (_*.sh, variants/*/profile.sh) carry no shebang but are still bash,
 # so they join the sweep by extension. Symlinks (the skills dirs) are skipped:
-# reading them follows the link into another package.
+# reading them follows the link into another package. One picker feeds both
+# sweeps below so they can never drift apart.
+shell_sweep_files() {
+  git ls-files | while IFS= read -r f; do
+    [ -L "$f" ] && continue
+    [ -f "$f" ] || continue
+    case "$f" in
+      *.sh) printf '%s\n' "$f" ;;
+      *) head -c 80 "$f" | grep -qE '^#!.*/(env )?(ba|z)?sh' && printf '%s\n' "$f" ;;
+    esac
+  done
+}
+
 while IFS= read -r f; do
-  [ -L "$f" ] && continue
-  [ -f "$f" ] || continue
-  case "$f" in
-    *.sh) ;;
-    *) head -c 80 "$f" | grep -qE '^#!.*/(env )?(ba|z)?sh' || continue ;;
-  esac
   bash -n "$f" 2>/dev/null || { echo "SH FAIL: $f"; fails=$((fails + 1)); }
-done < <(git ls-files)
+done < <(shell_sweep_files)
+
+# --- shellcheck -----------------------------------------------------------
+# Same sweep as bash -n, one level deeper: bash -n catches syntax, not bugs
+# (an unquoted expansion, an rm -rf that would hit / when a variable is
+# empty). Warning level: the repo is clean at it, so the gate stays green and
+# a new warning is a new failure. Sourced partials declare their shell with a
+# `# shellcheck shell=bash` directive; cross-file sourcing uses `# shellcheck
+# source=`. The file-wide disables that remain (SC2034 in _cap.sh, SC2139 in
+# the profiles) each carry a comment saying why.
+while IFS= read -r f; do
+  shellcheck -S warning "$f" >/dev/null 2>&1 || {
+    echo "SHELLCHECK FAIL: $f"
+    shellcheck -S warning -f gcc "$f" 2>&1 | head -n 20
+    fails=$((fails + 1))
+  }
+done < <(shell_sweep_files)
 
 # --- zsh (the files the login shell sources) -------------------------------
 # The shell profile is sourced from the login shell's rc file, which is ~/.zshrc

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck source=utils.sh
 . ~/dotfiles/utils.sh
 
 echo "Will install using $SHELL ($0)"

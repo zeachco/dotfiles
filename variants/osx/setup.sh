@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck source=/dev/null  # the repo lives at $HOME/dotfiles on the Mac, not next to this file
 source "$HOME/dotfiles/utils.sh"
 
 if [ -d "$HOME/.oh-my-zsh" ]; then

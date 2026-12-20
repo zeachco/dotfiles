@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 
+# This profile defines its aliases with $DOT_DIR and friends inside the quotes:
+# the alias must carry the concrete path, so the expansion at definition time
+# is the intent. SC2139 is silenced file-wide for that reason.
+# shellcheck disable=SC2139
+
 export EDITOR="nvim"
 export SUDO_EDITOR="$EDITOR"
 export PATH="/usr/local/bin:$PATH"
@@ -79,7 +84,9 @@ dotfiles_update() {
     USER_SOURCE_FILE=~/.zshrc
   fi
 
-  source $USER_SOURCE_FILE
+  # The rc file is machine state; shellcheck cannot follow it.
+  # shellcheck source=/dev/null
+  source "$USER_SOURCE_FILE"
 }
 
 alias update_dotfiles="dotfiles_update"
@@ -201,7 +208,7 @@ killname() {
 
 node_admin() {
   # allows node to run on admin ports such as 80 and 443
-  sudo setcap 'cap_net_bind_service=+ep' $(which node)
+  sudo setcap 'cap_net_bind_service=+ep' "$(command -v node)"
   echo "Changing max notify watcher from $(cat /proc/sys/fs/inotify/max_user_watches) to 524288 (max value)"
   echo "fs.inotify.max_user_watches=524288" | sudo tee -a /etc/sysctl.conf
 }
@@ -425,6 +432,8 @@ fi
 # the output is discarded when the flag is unsupported.
 if command -v fzf >/dev/null 2>&1; then
   if [ -n "$ZSH_VERSION" ]; then
+    # Process substitution; shellcheck cannot follow it.
+    # shellcheck source=/dev/null
     source <(fzf --zsh 2>/dev/null)
   elif [ -n "$BASH_VERSION" ]; then
     eval "$(fzf --bash 2>/dev/null)"

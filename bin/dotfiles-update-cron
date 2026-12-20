@@ -31,7 +31,8 @@ if [ "$BEHIND" = "0" ]; then
 fi
 
 echo "dotfiles-update: $BEHIND new commit(s) on origin/main, resetting and re-applying"
-DOTFILES_UPDATE_NONINTERACTIVE=1
+# Exported so the sourced guard function (and anything it spawns) sees it.
+export DOTFILES_UPDATE_NONINTERACTIVE=1
 dotfiles_update_sync
 rc=$?
 case "$rc" in

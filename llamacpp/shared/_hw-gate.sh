@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Hardware gate for the llama.cpp setup. SOURCED, not executed.
 #
 # Only two machines in this repo run local models: the Apple Silicon Mac (Metal,

@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Open a Herdr tab with the changelog of what a llama.cpp fast-forward pulled in. SOURCED, not executed.
 #
 # Called by llamacpp/<variant>/update.sh right after `git merge --ff-only` moved HEAD.

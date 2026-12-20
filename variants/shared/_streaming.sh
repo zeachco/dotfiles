@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 
 # Dependencies (Arch Linux): avahi, fzf, fd, vlc-cli,
 # vlc-plugin-chromecast, vlc-plugin-ffmpeg, and vlc-plugin-x264.

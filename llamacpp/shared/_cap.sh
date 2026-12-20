@@ -1,4 +1,10 @@
+# shellcheck shell=bash
 # The llama.cpp resource cap. SOURCED, not executed.
+#
+# The LOS_CAP_* constants and los_cap_* functions are read by the callers
+# (bin/dotfiles-stack, the install scripts), not here, so SC2034 is silenced
+# file-wide for that reason.
+# shellcheck disable=SC2034
 #
 # One number, in percent (10-100, default 90), says how much of this machine
 # the router can use. The other processes keep the remaining part. The stacks
@@ -38,6 +44,16 @@ los_cap_percent() {
   fi
   [[ -n "$val" ]] || return 0
   los_cap_clamp "$val" || true
+}
+
+# los_cap_file_percent: the cap chosen in profile.toml, ignoring any LOS_CAP
+# override in the environment. Callers that show or keep the stored cap use it
+# so a session with LOS_CAP set cannot masquerade as the machine's choice.
+los_cap_file_percent() {
+  # The empty assignment is the temporary-unset idiom; SC1007 is a false
+  # positive for it (it wants `LOS_CAP=`, which would not run the command).
+  # shellcheck disable=SC1007
+  LOS_CAP= los_cap_percent
 }
 
 # Total GPU memory in MiB, or nothing when it cannot be read.

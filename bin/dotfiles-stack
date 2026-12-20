@@ -171,7 +171,7 @@ EOF
 # is in the file stays. Model choices are not stored in this file.
 write_profile() {
   local on="$1" cap="${2:-}" id tmp
-  [[ -n "$cap" ]] || cap="$(LOS_CAP= los_cap_percent)"
+  [[ -n "$cap" ]] || cap="$(los_cap_file_percent)"
   tmp="$(mktemp "${TMPDIR:-/tmp}/profile-toml.XXXXXX")"
   {
     echo "# Stacks this machine wants (machine-local, untracked -- see docs/ARCHITECTURE.md)."
@@ -201,7 +201,7 @@ write_profile() {
 # or 90). A number out of range is clamped to 10-100. Prints the answer.
 ask_cap() {
   local cur answer cap
-  cur="$(LOS_CAP= los_cap_percent)"
+  cur="$(los_cap_file_percent)"
   [[ -n "$cur" ]] || cur="$LOS_CAP_DEFAULT"
   {
     echo -e "${INFO}llama.cpp${NORM} how much of this machine can llama.cpp use? The other processes keep the remaining part."
@@ -225,7 +225,7 @@ ask_cap() {
 set_cap() {
   local cap cur_on="" id
   if [[ $# -eq 0 ]]; then
-    cap="$(LOS_CAP= los_cap_percent)"
+    cap="$(los_cap_file_percent)"
     echo "llama.cpp resource cap: ${cap:+$cap%}${cap:-not set (the router keeps its default limits)}"
     return 0
   fi
@@ -310,7 +310,7 @@ show_status() {
       echo "  $id: off"
     fi
   done < <(stack_rows)
-  id="$(LOS_CAP= los_cap_percent)"
+  id="$(los_cap_file_percent)"
   [[ -z "$id" ]] || echo "  llamacpp resource cap: $id%"
 }
 

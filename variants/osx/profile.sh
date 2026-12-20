@@ -25,7 +25,8 @@ source "$(brew --prefix)/opt/zsh-vi-mode/share/zsh-vi-mode/zsh-vi-mode.plugin.zs
 
 docker() {
   # Use local variable to avoid scope issues in subshells
-  local docker_bin="$(which docker 2>/dev/null || echo "${HOMEBREW_PREFIX:-/usr/local}/bin/docker")"
+  local docker_bin
+  docker_bin="$(which docker 2>/dev/null || echo "${HOMEBREW_PREFIX:-/usr/local}/bin/docker")"
 
   # Ensure docker is installed
   which docker >/dev/null || brew install docker
@@ -71,4 +72,5 @@ los-mem() {
 # --- vLLM (launchd agent com.zeachco.vllm) ----------------------------------------
 # One model for each server process: `vllm-ctl use <id>` starts it, `vllm-ctl stop`
 # gives the memory back. It runs beside the llama.cpp router. See vllm/README.md.
+# shellcheck disable=SC2139  # aliases expand at definition, as intended
 alias vllm-ctl="$HOME/dotfiles/vllm/osx/vllm-ctl"

@@ -121,6 +121,7 @@ nixi() {
 # zsh-vi-mode is installed into the user profile by the shared setup; nothing on
 # NixOS sources it automatically (no /usr/share), so do it here.
 ZVM="$HOME/.nix-profile/share/zsh-vi-mode/zsh-vi-mode.plugin.zsh"
+# shellcheck source=/dev/null  # the plugin file is machine state, not in this repo
 [[ -n "$ZSH_VERSION" && -f "$ZVM" ]] && source "$ZVM"
 
 # llama.cpp: no AI_LLAMA_URL export; the shell helpers use the one router on :7070

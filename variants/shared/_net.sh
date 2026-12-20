@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Network and process helpers shared by the profiles that do not carry their
 # own copies: the shared profile sources this, and the rpi3 profile (which
 # replaces the shared one on the board) sources it too. One definition, so the

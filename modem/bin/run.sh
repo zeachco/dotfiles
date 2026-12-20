@@ -7,6 +7,7 @@ if [ ! -f "$STATE" ]; then
   echo "run.sh: missing $STATE; not starting the takeover" >&2
   exit 1
 fi
+# shellcheck source=/dev/null  # $STATE is runtime state written by the stopper
 . "$STATE"
 if [ -z "$IFACE" ] || [ -z "$GW" ]; then
   echo "run.sh: $STATE did not set IFACE and GW; not starting the takeover" >&2

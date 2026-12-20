@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shell alias helpers shared by the three profiles that carry them: shared,
 # termux and rpi3 (rpi3 replaces the shared profile on the board). Each used to
 # carry its own copy of use / _set / gcommits and the common git aliases, and
@@ -14,6 +15,8 @@ use() {
 
 # alias with command print
 _set() {
+  # The alias body must carry the concrete command, so $2 expands now.
+  # shellcheck disable=SC2139
   alias "$1"="use '$2' && $2"
 }
 
