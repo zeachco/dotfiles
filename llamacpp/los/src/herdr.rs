@@ -145,18 +145,7 @@ pub fn report(snap: &crate::daemon::Snapshot, interval: Duration) {
 
     let mut tokens: Vec<(String, String)> = Vec::new();
     // The resources line: gpu temp / busy / GTT percent, where the sysfs has them.
-    let mut res: Vec<String> = Vec::new();
-    if let Some(t) = snap.gpu.temp_c {
-        res.push(format!("temp {t}C"));
-    }
-    if let Some(b) = snap.gpu.busy_pct {
-        res.push(format!("gpu {b}%"));
-    }
-    if let (Some(used), Some(total)) = (snap.gpu.gtt_used, snap.gpu.gtt_total)
-        && total > 0
-    {
-        res.push(format!("mem {}%", 100 * used / total));
-    }
+    let res = fmt::gpu_bits(&snap.gpu);
     if !res.is_empty() {
         tokens.push(("res".into(), res.join(" \u{b7} ")));
     }
@@ -167,15 +156,10 @@ pub fn report(snap: &crate::daemon::Snapshot, interval: Duration) {
             continue;
         }
         let (tot, b) = m.slots.map(|s| (s.total, s.busy)).unwrap_or((0, 0));
-        let count = if tot > 0 {
-            format!("{b}/{tot}")
-        } else {
-            "\u{2013}".into()
-        };
         rows.push(format!(
             "{} {} {}",
             glyph(b, tot),
-            count,
+            fmt::slot_count(b, tot),
             fmt::short(&m.id, 24)
         ));
     }

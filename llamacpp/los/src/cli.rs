@@ -66,27 +66,12 @@ fn colour(busy: usize, total: usize) -> &'static str {
 }
 
 fn count(busy: usize, total: usize) -> String {
-    if total > 0 {
-        format!("{busy}/{total}")
-    } else {
-        "\u{2013}".into()
-    }
+    fmt::slot_count(busy, total)
 }
 
 /// The plain one-liner for herdr's tab bar: no colour (herdr strips ANSI).
 pub fn line(snap: &daemon::Snapshot) -> String {
-    let mut bits: Vec<String> = Vec::new();
-    if let Some(t) = snap.gpu.temp_c {
-        bits.push(format!("{t}C"));
-    }
-    if let Some(b) = snap.gpu.busy_pct {
-        bits.push(format!("gpu {b}%"));
-    }
-    if let (Some(used), Some(total)) = (snap.gpu.gtt_used, snap.gpu.gtt_total)
-        && total > 0
-    {
-        bits.push(format!("mem {}%", 100 * used / total));
-    }
+    let mut bits: Vec<String> = fmt::gpu_bits(&snap.gpu);
     for m in &snap.models {
         if m.state != "loaded" {
             continue;
@@ -109,18 +94,7 @@ pub fn line(snap: &daemon::Snapshot) -> String {
 
 /// The coloured box: the old los-status render, same shape.
 fn render(snap: &daemon::Snapshot) {
-    let mut bits: Vec<String> = Vec::new();
-    if let Some(t) = snap.gpu.temp_c {
-        bits.push(format!("temp: {t} C"));
-    }
-    if let Some(b) = snap.gpu.busy_pct {
-        bits.push(format!("gpu: {b}%"));
-    }
-    if let (Some(used), Some(total)) = (snap.gpu.gtt_used, snap.gpu.gtt_total)
-        && total > 0
-    {
-        bits.push(format!("mem: {}%", 100 * used / total));
-    }
+    let bits = fmt::gpu_bits(&snap.gpu);
     let mut out = format!(
         "{}resources{}\n{}{}{}\n",
         BOLD,
