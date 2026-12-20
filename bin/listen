@@ -38,6 +38,7 @@ import os
 import select
 import subprocess
 import sys
+import time
 
 import numpy as np
 from faster_whisper import WhisperModel
@@ -132,7 +133,7 @@ def transcribe(audio):
     return " ".join(seg.text.strip() for seg in segments).strip()
 
 def emit(text):
-    sys.stdout.write(text + "\n")
+    sys.stdout.write(time.strftime("[%H:%M:%S] ") + text + "\n")
     sys.stdout.flush()
 
 vad_opts = VadOptions(
