@@ -4,6 +4,7 @@
 // current router but was a bare string on earlier ones, and one malformed entry
 // must not kill a listing (the lesson _models.sh was written for).
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -165,6 +166,120 @@ pub(crate) fn urlencode(s: &str) -> String {
         }
     }
     out
+}
+
+/// The need of a model for a load: the measured footprint when it has one,
+/// else the weights on disk -- the same rule the replay gate uses (restore.rs).
+pub fn need_of(m: &Model, measured: &BTreeMap<String, u64>) -> u64 {
+    measured.get(&m.id).copied().unwrap_or(0).max(m.bytes)
+}
+
+/// One model in a load plan's unload set.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unload {
+    pub id: String,
+    /// Bytes the unload frees: the GTT pin, else the measured footprint.
+    pub freed: u64,
+    /// True when a slot is generating (or the slot state is unknown): the
+    /// unload kills the request in flight, so the caller must confirm it.
+    pub generating: bool,
+}
+
+/// The unload set that makes a load fit -- the proposal behind "does NOT fit".
+#[derive(Clone, Debug)]
+pub struct LoadPlan {
+    /// Bytes the load needs (measured when known, else the weights on disk).
+    pub need: u64,
+    /// Free GTT at planning time.
+    pub free: u64,
+    /// The unload set, in unload order (see `load_plan`).
+    pub unload: Vec<Unload>,
+    /// Bytes the set frees: the sum of `unload[].freed`.
+    pub freed: u64,
+    /// Loaded models that stay.
+    pub stays: Vec<String>,
+}
+
+/// The unload set that makes a load fit, computed from the same snapshot the
+/// fit verdict reads. None means "no proposal": the load fits as-is, its need
+/// or the free memory is unknown (no verdict to act on), it is already
+/// resident, nothing is loaded to free, or unloading EVERY loaded model still
+/// would not make it fit -- the caller keeps the plain load and its error.
+///
+/// The set is greedy, biggest pin first: fewest models unloaded is least
+/// disruption. Idle models (no busy slot) lead; a generating model joins only
+/// when the idle ones do not cover the need, and carries `generating: true` so
+/// the caller confirms it explicitly. A model whose slots are unknown counts as
+/// generating: an unload that might kill a request needs the same confirmation.
+pub fn load_plan(
+    models: &[Model],
+    free_gtt: Option<u64>,
+    measured: &BTreeMap<String, u64>,
+    id: &str,
+) -> Option<LoadPlan> {
+    let Some(free) = free_gtt else {
+        return None; // no GTT to reason about (macOS, or the sysfs is gone)
+    };
+    let target = models.iter().find(|m| m.id == id)?;
+    if is_resident(&target.state) {
+        return None; // resident: there is nothing to free for it
+    }
+    let need = need_of(target, measured);
+    if need == 0 || need <= free {
+        return None; // unknown need, or it fits as-is
+    }
+    let loaded: Vec<&Model> = models
+        .iter()
+        .filter(|m| m.state == "loaded" && m.id != id)
+        .collect();
+    if loaded.is_empty() {
+        return None; // nothing to unload
+    }
+    // What an unload frees: the GTT pin, else the measured footprint. A model
+    // with neither has no figure to promise, and stays out of the set.
+    let pin = |m: &Model| m.gtt.max(measured.get(&m.id).copied().unwrap_or(0));
+    let generating = |m: &Model| m.slots.map(|s| s.busy > 0).unwrap_or(true);
+    // Idle first, biggest pin first; generating models last, same order.
+    let mut candidates: Vec<&&Model> = loaded.iter().collect();
+    candidates.sort_by(|a, b| {
+        generating(a)
+            .cmp(&generating(b))
+            .then_with(|| pin(b).cmp(&pin(a)))
+    });
+    let shortfall = need - free;
+    let mut unload = Vec::new();
+    let mut freed = 0u64;
+    for m in candidates {
+        let f = pin(m);
+        if f == 0 {
+            continue;
+        }
+        unload.push(Unload {
+            id: m.id.clone(),
+            freed: f,
+            generating: generating(m),
+        });
+        freed += f;
+        if freed >= shortfall {
+            break;
+        }
+    }
+    if freed < shortfall {
+        return None; // even every loaded model would not make it fit
+    }
+    let unload_ids: Vec<&str> = unload.iter().map(|u| u.id.as_str()).collect();
+    let stays = loaded
+        .iter()
+        .filter(|m| !unload_ids.contains(&m.id.as_str()))
+        .map(|m| m.id.clone())
+        .collect();
+    Some(LoadPlan {
+        need,
+        free,
+        unload,
+        freed,
+        stays,
+    })
 }
 
 /// POST /models/load. The router answers a load for an already-loading/loaded
@@ -642,5 +757,187 @@ mod tests {
             0
         );
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    // ---- the load plan (the "does NOT fit" proposal) -------------------------
+
+    const GIB: u64 = 1 << 30;
+
+    fn plan_model(id: &str, state: &str, gtt: u64, busy: Option<usize>, total: usize) -> Model {
+        Model {
+            id: id.into(),
+            state: state.into(),
+            gtt,
+            slots: busy.map(|busy| Slots {
+                total,
+                busy,
+                cached: 0,
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn measured(pairs: &[(&str, u64)]) -> BTreeMap<String, u64> {
+        pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
+    }
+
+    #[test]
+    fn need_is_the_measured_footprint_or_the_weights() {
+        let m = measured(&[("a", 10 * GIB)]);
+        let mut with_bytes = plan_model("a", "unloaded", 0, None, 0);
+        with_bytes.bytes = 4 * GIB;
+        // The measured figure wins over the weights on disk.
+        assert_eq!(need_of(&with_bytes, &m), 10 * GIB);
+        // No measurement: the weights on disk.
+        let mut unmeasured = plan_model("b", "unloaded", 0, None, 0);
+        unmeasured.bytes = 6 * GIB;
+        assert_eq!(need_of(&unmeasured, &m), 6 * GIB);
+        // Neither: unknown.
+        assert_eq!(need_of(&plan_model("c", "unloaded", 0, None, 0), &m), 0);
+    }
+
+    #[test]
+    fn a_load_that_fits_has_no_plan() {
+        let models = vec![plan_model("idle", "loaded", 8 * GIB, Some(0), 4)];
+        // The target fits as-is: no proposal.
+        assert!(
+            load_plan(
+                &models,
+                Some(30 * GIB),
+                &measured(&[("big", 10 * GIB)]),
+                "big"
+            )
+            .is_none()
+        );
+        // No free figure at all (macOS): no verdict to act on.
+        assert!(load_plan(&models, None, &measured(&[("big", 100 * GIB)]), "big").is_none());
+        // Unknown need: no proposal.
+        assert!(load_plan(&models, Some(0), &measured(&[]), "big").is_none());
+        // Nothing loaded to free (the target itself is not a candidate).
+        let solo = vec![plan_model("big", "unloaded", 0, None, 0)];
+        assert!(load_plan(&solo, Some(0), &measured(&[("big", 100 * GIB)]), "big").is_none());
+        // The target is already resident: nothing to free for it.
+        let resident = vec![plan_model("big", "loaded", 0, Some(0), 4)];
+        assert!(load_plan(&resident, Some(0), &measured(&[]), "big").is_none());
+    }
+
+    #[test]
+    fn the_biggest_idle_model_first_covers_with_one_unload() {
+        let models = vec![
+            plan_model("target", "unloaded", 0, None, 0),
+            plan_model("small", "loaded", 4 * GIB, Some(0), 4),
+            plan_model("big", "loaded", 20 * GIB, Some(0), 8),
+            plan_model("mid", "loaded", 10 * GIB, Some(0), 4),
+        ];
+        // Need 30, free 10: the shortfall is 20, and "big" alone covers it --
+        // fewest models unloaded is least disruption.
+        let plan = load_plan(
+            &models,
+            Some(10 * GIB),
+            &measured(&[("target", 30 * GIB)]),
+            "target",
+        )
+        .unwrap();
+        assert_eq!(
+            plan.unload
+                .iter()
+                .map(|u| u.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["big"]
+        );
+        assert_eq!(plan.freed, 20 * GIB);
+        // Stays in the router's list order.
+        assert_eq!(plan.stays, vec!["small", "mid"]);
+        assert!(plan.unload.iter().all(|u| !u.generating));
+    }
+
+    #[test]
+    fn idle_models_first_then_generating_when_the_idle_ones_do_not_cover() {
+        let models = vec![
+            plan_model("target", "unloaded", 0, None, 0),
+            plan_model("gen", "loaded", 30 * GIB, Some(2), 8),
+            plan_model("idle", "loaded", 10 * GIB, Some(0), 4),
+        ];
+        // Need 40, free 5: the shortfall is 35. The idle model alone (10) does
+        // not cover; the generating one joins, flagged.
+        let plan = load_plan(
+            &models,
+            Some(5 * GIB),
+            &measured(&[("target", 40 * GIB)]),
+            "target",
+        )
+        .unwrap();
+        let ids: Vec<&str> = plan.unload.iter().map(|u| u.id.as_str()).collect();
+        assert_eq!(ids, vec!["idle", "gen"]);
+        assert!(plan.unload[1].generating);
+        assert!(!plan.unload[0].generating);
+        assert!(plan.stays.is_empty());
+    }
+
+    #[test]
+    fn a_model_with_unknown_slots_counts_as_generating() {
+        let models = vec![
+            plan_model("target", "unloaded", 0, None, 0),
+            plan_model("probe-failed", "loaded", 30 * GIB, None, 0),
+        ];
+        // The slot probe failed: the unload might kill a request, so it needs
+        // the same explicit confirmation as a generating one.
+        let plan = load_plan(
+            &models,
+            Some(0),
+            &measured(&[("target", 30 * GIB)]),
+            "target",
+        )
+        .unwrap();
+        assert_eq!(plan.unload.len(), 1);
+        assert!(plan.unload[0].generating);
+    }
+
+    #[test]
+    fn unloading_every_loaded_model_still_not_enough_has_no_plan() {
+        let models = vec![
+            plan_model("target", "unloaded", 0, None, 0),
+            plan_model("a", "loaded", 5 * GIB, Some(0), 4),
+            plan_model("b", "loaded", 5 * GIB, Some(1), 4),
+            // Sleeping holds no GTT: it is not a candidate.
+            plan_model("asleep", "sleeping", 0, None, 0),
+        ];
+        // Need 50, free 5: even both loaded models (10) fall short -- the
+        // caller keeps the plain load and its error.
+        assert!(
+            load_plan(
+                &models,
+                Some(5 * GIB),
+                &measured(&[("target", 50 * GIB)]),
+                "target"
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_model_with_no_figure_stays_out_of_the_set() {
+        let models = vec![
+            plan_model("target", "unloaded", 0, None, 0),
+            plan_model("no-figure", "loaded", 0, Some(0), 4),
+            plan_model("pinned", "loaded", 30 * GIB, Some(0), 8),
+        ];
+        // The unloadable one has no pin and no measurement: it frees nothing
+        // we can promise, so it stays and the pinned one carries the plan.
+        let plan = load_plan(
+            &models,
+            Some(0),
+            &measured(&[("target", 30 * GIB)]),
+            "target",
+        )
+        .unwrap();
+        assert_eq!(
+            plan.unload
+                .iter()
+                .map(|u| u.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["pinned"]
+        );
+        assert!(plan.stays.contains(&"no-figure".to_string()));
     }
 }

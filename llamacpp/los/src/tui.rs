@@ -78,10 +78,13 @@ enum Msg {
 }
 
 /// What the enter menu can do to the selected row.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Action {
     Load,
     Unload,
+    /// Unload the models that would free room, then load -- offered when the
+    /// load does not fit (the plan comes from `router::load_plan`).
+    UnloadAndLoad,
     /// Make this the autorouter's `auto` default.
     SetDefault,
     /// Toggle the "auto-load" (auto candidate) flag.
@@ -102,12 +105,19 @@ struct Menu {
     sel: usize,
 }
 
-/// The open delete confirmation (draw_confirm): the model id, its --model
-/// path, and the bytes its files occupy on disk. Enter deletes, esc keeps.
-struct Confirm {
-    id: String,
-    path: String,
-    bytes: u64,
+/// The open confirmation popup (draw_confirm). Delete: the model id, its
+/// --model path and the bytes its files occupy on disk. UnloadAndLoad: the
+/// target and the plan that frees room for it. Enter runs it, esc keeps.
+enum Confirm {
+    Delete {
+        id: String,
+        path: String,
+        bytes: u64,
+    },
+    UnloadAndLoad {
+        target: String,
+        plan: router::LoadPlan,
+    },
 }
 
 struct App {
@@ -439,6 +449,13 @@ impl App {
         });
     }
 
+    /// The unload-and-load proposal for a model that does not fit, from the
+    /// current snapshot. None when the load fits, or nothing could be freed.
+    fn load_plan_of(&self, id: &str) -> Option<router::LoadPlan> {
+        let snap = self.snap.as_ref()?;
+        router::load_plan(&snap.models, snap.free_gtt, &snap.measured, id)
+    }
+
     /// Whether the row is resident (loaded or sleeping): the load/unload menu
     /// entry and its label hang off this.
     fn resident_of(&self, id: &str, is_tts: bool) -> bool {
@@ -478,6 +495,11 @@ impl App {
             Action::Load
         }];
         if !row.is_tts {
+            // The load does not fit and loaded models could free the room:
+            // offer the unload-and-load proposal right after the plain load.
+            if !resident && self.load_plan_of(&row.id).is_some() {
+                options.push(Action::UnloadAndLoad);
+            }
             options.push(Action::SetDefault);
             options.push(Action::ToggleAutoload);
             options.push(Action::ToggleUnlisted);
@@ -501,6 +523,22 @@ impl App {
         match action {
             Action::Load => "load".into(),
             Action::Unload => "unload".into(),
+            Action::UnloadAndLoad => match self.load_plan_of(id) {
+                Some(p) => {
+                    let n = p.unload.len();
+                    format!(
+                        "unload {} and load (frees {})",
+                        if n == 1 {
+                            "1 model".to_string()
+                        } else {
+                            format!("{n} models")
+                        },
+                        gib(p.freed)
+                    )
+                }
+                // The snapshot moved on and the load fits now: plain load.
+                None => "load".into(),
+            },
             Action::SetDefault => {
                 if self.overrides.default.as_deref() == Some(id) {
                     "clear the auto default".into()
@@ -555,7 +593,11 @@ impl App {
         // A load/unload refused because another op is in flight leaves the
         // menu open: the user can pick again once the box is free. Closing
         // it first made the refused action look like it did nothing at all.
-        if matches!(action, Action::Load | Action::Unload | Action::Delete) && self.busy.is_some() {
+        if matches!(
+            action,
+            Action::Load | Action::Unload | Action::UnloadAndLoad | Action::Delete
+        ) && self.busy.is_some()
+        {
             return;
         }
         let Some(menu) = self.menu.take() else { return };
@@ -587,10 +629,22 @@ impl App {
                 let bytes = model
                     .map(|m| router::model_files_bytes(&m.args, &menu.id))
                     .unwrap_or(0);
-                self.confirm = Some(Confirm {
+                self.confirm = Some(Confirm::Delete {
                     id: menu.id,
                     path,
                     bytes,
+                });
+            }
+            Action::UnloadAndLoad => {
+                // The plan is computed at confirm time and stored: what the
+                // popup shows is what enter runs, whatever the snapshots do.
+                let Some(plan) = self.load_plan_of(&menu.id) else {
+                    self.status = format!("{} fits now -- no unload needed", menu.id);
+                    return;
+                };
+                self.confirm = Some(Confirm::UnloadAndLoad {
+                    target: menu.id,
+                    plan,
                 });
             }
             _ => {
@@ -655,16 +709,15 @@ impl App {
     /// Run the confirmed delete: through the daemon op when it answers (one
     /// process drives the box, the op shows in every client's row badge), else
     /// the same steps directly -- unload, delete the files, rescan.
-    fn run_delete(&mut self, c: Confirm) {
+    fn run_delete(&mut self, id: String) {
         if self.busy.is_some() {
             // The op in flight owns the box; the popup is gone, so say why.
             self.status = "another operation is in flight -- open the menu again".into();
             return;
         }
         self.status.clear();
-        self.busy = Some(format!("deleting {}...", c.id));
+        self.busy = Some(format!("deleting {id}..."));
         let tx = self.tx.clone();
-        let id = c.id.clone();
         std::thread::spawn(move || {
             let socket = config::socket_path();
             let done = if api::call(&socket, json!({"op": "ping"}), Duration::from_secs(1)).is_ok()
@@ -700,6 +753,23 @@ impl App {
             };
             let _ = tx.send(Msg::Done(done));
         });
+    }
+
+    /// Run the confirmed unload-and-load: the plan's unloads first, then the
+    /// load -- run_ops already orders them that way and stops on a failure.
+    fn run_unload_and_load(&mut self, target: String, plan: router::LoadPlan) {
+        if self.busy.is_some() {
+            self.status = "another operation is in flight -- open the menu again".into();
+            return;
+        }
+        self.status.clear();
+        let mut ops: Vec<Op> = plan
+            .unload
+            .iter()
+            .map(|u| Op::Unload { id: u.id.clone() })
+            .collect();
+        ops.push(Op::Load { id: target });
+        self.run_ops(ops);
     }
 }
 
@@ -1290,16 +1360,53 @@ fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
 /// enter deletes or esc keeps.
 fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
     let Some(c) = &app.confirm else { return };
-    let lines = vec![
-        format!("This deletes {} from disk, for good:", c.id),
-        format!("  {}", c.path),
-        format!("frees {} of disk space.", gib(c.bytes)),
-        String::new(),
-        "If it is resident, it unloads first.".to_string(),
-        "Its preset ini section is removed too, so the id".to_string(),
-        "leaves the router's list. The fetch script's line".to_string(),
-        "stays: a re-run of the fetch brings the model back.".to_string(),
-    ];
+    let (title, hint, lines) = match c {
+        Confirm::Delete { id, path, bytes } => (
+            format!(" delete {id} "),
+            " enter delete · esc keep ",
+            vec![
+                format!("This deletes {id} from disk, for good:"),
+                format!("  {path}"),
+                format!("frees {} of disk space.", gib(*bytes)),
+                String::new(),
+                "If it is resident, it unloads first.".to_string(),
+                "Its preset ini section is removed too, so the id".to_string(),
+                "leaves the router's list. The fetch script's line".to_string(),
+                "stays: a re-run of the fetch brings the model back.".to_string(),
+            ],
+        ),
+        Confirm::UnloadAndLoad { target, plan } => {
+            let mut lines = vec![
+                format!(
+                    "Loading {target} needs {} but only {} is free.",
+                    gib(plan.need),
+                    gib(plan.free)
+                ),
+                String::new(),
+                "Unload to make room:".to_string(),
+            ];
+            for u in &plan.unload {
+                let warn = if u.generating {
+                    "  -- generating: the unload kills the request"
+                } else {
+                    ""
+                };
+                lines.push(format!("  {}  frees {}{warn}", u.id, gib(u.freed)));
+            }
+            lines.push(String::new());
+            if plan.stays.is_empty() {
+                lines.push("Nothing else stays loaded.".to_string());
+            } else {
+                lines.push(format!("Stays loaded: {}.", plan.stays.join(", ")));
+            }
+            lines.push(format!("Then load {target}."));
+            (
+                " unload and load ".to_string(),
+                " enter run · esc keep ",
+                lines,
+            )
+        }
+    };
     // Two cells for the borders plus the bottom title; centered() clamps to
     // the screen, and Wrap folds the long model path inside it.
     let width =
@@ -1312,11 +1419,8 @@ fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(text).wrap(Wrap { trim: false }).block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(format!(" delete {} ", c.id))
-                .title_bottom(
-                    Line::from(" enter delete · esc keep ")
-                        .alignment(ratatui::layout::Alignment::Center),
-                ),
+                .title(title)
+                .title_bottom(Line::from(hint).alignment(ratatui::layout::Alignment::Center)),
         ),
         popup,
     );
@@ -1405,6 +1509,11 @@ fn preview_model(app: &App, m: &router::Model) -> Vec<Line<'static>> {
         out.extend(dim(vec![
             "             measured when last resident, not estimated".into(),
         ]));
+        if router::load_plan(&snap.models, snap.free_gtt, &snap.measured, &m.id).is_some() {
+            out.extend(dim(vec![
+                "             the enter menu offers \"unload and load\" to make room".into(),
+            ]));
+        }
     } else {
         out.extend(dim(vec![
             "  needs      unmeasured -- weights + a KV pool sized by ctx/kv-cache below;".into(),
@@ -1928,11 +2037,13 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
         if app.confirm.is_some() {
             match key.code {
                 KeyCode::Esc => app.confirm = None,
-                KeyCode::Enter => {
-                    if let Some(c) = app.confirm.take() {
-                        app.run_delete(c);
+                KeyCode::Enter => match app.confirm.take() {
+                    Some(Confirm::Delete { id, .. }) => app.run_delete(id),
+                    Some(Confirm::UnloadAndLoad { target, plan }) => {
+                        app.run_unload_and_load(target, plan)
                     }
-                }
+                    None => {}
+                },
                 _ => {}
             }
             continue;
@@ -2340,5 +2451,92 @@ mod tests {
             started: 100,
         }];
         assert_eq!(badge_of(&row("m", "loaded"), &other, 130).0, "loaded");
+    }
+
+    #[test]
+    fn the_menu_offers_unload_and_load_when_the_load_does_not_fit() {
+        const GIB: u64 = 1 << 30;
+        let mut app = app_with(
+            vec![unloaded_model("big-target"), loaded_model("idle", 0, 4)],
+            false,
+        );
+        {
+            let snap = app.snap.as_mut().unwrap();
+            snap.free_gtt = Some(2 * GIB);
+            // The target's measured need and the loaded model's pin: the
+            // shortfall (38 GiB) is covered by the loaded model alone.
+            snap.measured.insert("big-target".into(), 40 * GIB);
+            snap.measured.insert("idle".into(), 40 * GIB);
+        }
+        app.selected = "big-target".into();
+        app.open_menu();
+        let menu = app.menu.as_ref().expect("the menu opened");
+        assert!(
+            menu.options.contains(&Action::UnloadAndLoad),
+            "the proposal must sit in the menu: {:?}",
+            menu.options
+        );
+        let label = app.action_label(Action::UnloadAndLoad, "big-target");
+        assert_eq!(label, "unload 1 model and load (frees 40.0 GiB)");
+        // The plan runs the loaded model out, then the target.
+        let plan = app.load_plan_of("big-target").unwrap();
+        assert_eq!(plan.unload.len(), 1);
+        assert!(plan.stays.is_empty());
+        // The load fits as-is: no proposal, plain load.
+        app.snap.as_mut().unwrap().free_gtt = Some(50 * GIB);
+        assert!(app.load_plan_of("big-target").is_none());
+        assert_eq!(
+            app.action_label(Action::UnloadAndLoad, "big-target"),
+            "load"
+        );
+    }
+
+    #[test]
+    fn the_unload_and_load_confirmation_draws_the_plan() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        const GIB: u64 = 1 << 30;
+        let mut app = app_with(
+            vec![unloaded_model("big-target"), loaded_model("idle", 0, 4)],
+            false,
+        );
+        {
+            let snap = app.snap.as_mut().unwrap();
+            snap.free_gtt = Some(2 * GIB);
+            snap.measured.insert("big-target".into(), 40 * GIB);
+            snap.measured.insert("idle".into(), 40 * GIB);
+        }
+        app.selected = "big-target".into();
+        app.open_menu();
+        let plan = app.load_plan_of("big-target").unwrap();
+        app.menu = None;
+        app.confirm = Some(Confirm::UnloadAndLoad {
+            target: "big-target".into(),
+            plan,
+        });
+        let mut term = Terminal::new(TestBackend::new(110, 30)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let text: String = (0..30u16)
+            .map(|y| {
+                (0..110u16)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect();
+        assert!(
+            text.contains("Unload to make room"),
+            "the plan must show: {text}"
+        );
+        assert!(text.contains("frees"), "the freed figure must show");
+        assert!(
+            text.contains("Nothing else stays loaded") || text.contains("Stays loaded"),
+            "what stays must show"
+        );
+        assert!(
+            text.contains("Then load big-target."),
+            "the load must follow"
+        );
     }
 }

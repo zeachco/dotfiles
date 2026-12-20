@@ -4,7 +4,7 @@
 // router directly when the daemon is not there, so a shell helper never dies
 // because a daemon did.
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -309,9 +309,95 @@ pub fn models(args: &[String]) -> i32 {
 
 // ---- load / unload ---------------------------------------------------------------
 
+/// The unload-and-load proposal for `id` on the local router: the daemon's
+/// snapshot when it answers, a direct gather when it does not. None when the
+/// load fits, the router is down, or nothing loaded could free the room.
+fn drain_plan(id: &str) -> Option<router::LoadPlan> {
+    let snap = snapshot_from_daemon().unwrap_or_else(|| {
+        let mut s = daemon::gather(&config::router_url());
+        s.from_daemon = false;
+        s
+    });
+    if !snap.router_up {
+        return None;
+    }
+    router::load_plan(&snap.models, snap.free_gtt, &snap.measured, id)
+}
+
+/// The fit check's proposal: show the plan, confirm it, then run the unloads.
+/// `--yes` skips the prompt (scripts); on a terminal the question is asked,
+/// and a non-terminal without `--yes` is a refusal -- never a silent unload.
+/// True when the load may go on; a declined prompt or a failed unload stops
+/// it, the box would not have the room the plan promised.
+fn propose_drain(id: &str, plan: &router::LoadPlan, yes: bool) -> bool {
+    println!(
+        "loading {id} needs {} but only {} is free",
+        fmt::gib(plan.need),
+        fmt::gib(plan.free)
+    );
+    println!("unload to make room:");
+    for u in &plan.unload {
+        let warn = if u.generating {
+            "  (generating -- the unload kills the request)"
+        } else {
+            ""
+        };
+        println!("  {:<40} frees {}{}", u.id, fmt::gib(u.freed), warn);
+    }
+    if plan.stays.is_empty() {
+        println!("nothing else stays loaded");
+    } else {
+        println!("stays loaded: {}", plan.stays.join(", "));
+    }
+    let proceed = if yes {
+        true
+    } else if std::io::stdin().is_terminal() {
+        eprint!("unload {} and load {id}? [y/N] ", plan.unload.len());
+        std::io::stderr().flush().ok();
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer).unwrap_or_default();
+        matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+    } else {
+        eprintln!("los: not a terminal -- re-run with --yes to unload and load");
+        return false;
+    };
+    if !proceed {
+        eprintln!("los: cancelled -- {id} not loaded");
+        return false;
+    }
+    for u in &plan.unload {
+        eprint!("los: unloading {} ... ", u.id);
+        std::io::stderr().flush().ok();
+        let r = match call(
+            json!({"op": "unload", "model": u.id}),
+            Duration::from_secs(60),
+        ) {
+            Ok(v) if is_ok(&v) => Ok(()),
+            Ok(v) => Err(err_of(&v)),
+            Err(_) => router::unload(&config::router_url(), &u.id, Duration::from_secs(30)),
+        };
+        match r {
+            Ok(()) => println!("ok"),
+            Err(e) => {
+                println!("FAILED");
+                eprintln!("los: unload {} failed ({e}) -- {id} not loaded", u.id);
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// One model in or out, with the listing-when-no-args behaviour los-load had.
+/// `--yes` skips the confirmation the fit check asks when the load does not
+/// fit and loaded models could be unloaded to make room.
 pub fn load(args: &[String]) -> i32 {
-    let Some(id) = args.first() else {
+    let yes = args.iter().any(|a| a == "--yes");
+    let Some(id) = args
+        .iter()
+        .find(|a| !a.starts_with('-'))
+        .map(|s| s.as_str())
+    else {
         // No args: list what the router has and what is loaded.
         let url = override_url().unwrap_or_else(config::router_url);
         let models = router::models(&url, Duration::from_secs(5));
@@ -328,6 +414,14 @@ pub fn load(args: &[String]) -> i32 {
             }
         }
     };
+    // The fit check: the local router only -- an override names a remote one
+    // whose GTT this box cannot read.
+    if override_url().is_none()
+        && let Some(plan) = drain_plan(id)
+        && !propose_drain(id, &plan, yes)
+    {
+        return 1;
+    }
     eprint!("los: loading {id} ... ");
     std::io::stderr().flush().ok();
     let result = if let Some(url) = override_url() {

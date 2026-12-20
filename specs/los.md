@@ -58,7 +58,7 @@ the whole tick is a handful of small requests.
 | `los daemon` | The background process. Installed as `los.service` (systemd --user) / `com.zeachco.los` (launchd). Watches the router AND serves the request path on :7080 (see [The request path](#the-request-path-7080)). |
 | `los status` | The resources view. `--line`: the plain one-liner for herdr's tab bar. `--once`: render once. `--wait`: block on a keypress (herdr popup). |
 | `los models` | Model ids, one per line. `--resident` (loaded/loading/sleeping), `--loaded` (safe to probe /slots with), `--status` (`id<TAB>state`). The replacement for `_los_model_ids`. |
-| `los load <model>` | Load and wait until the model reports loaded. No args: list what the router has. |
+| `los load <model>` | Load and wait until the model reports loaded. When the load does not fit in the free GTT, propose unloading the loaded models that would free the room (idle first, biggest pin first; a generating model joins only when the idle ones do not cover the shortfall, flagged), then unload and retry. `--yes` skips the prompt (scripts); a non-terminal without it refuses instead of unloading silently. The local router only — an override names a remote one whose GTT this box cannot read. No args: list what the router has. |
 | `los unload <model>` | Unload one model, keeping the router up. |
 | `los delete <model>` | Delete a model's files from disk (frees space): unload first when resident, delete the files the card's `--model` names (whole model directory, shard siblings, or the single file), remove the model's section from the preset ini (the router serves every section even without a file), then rescan the router's list. The fetch script's line stays: a re-run of the fetch brings the model back. The TUI's enter menu offers the same behind a confirmation. |
 | `los drain [--idle]` | Unload everything resident / everything not generating (+ Kokoro when idle). |
@@ -233,8 +233,9 @@ model loaded or unloaded, shows up within a second without the TUI asking.
   rows keep only their `»`, so the two cues never look alike.
 - **Preview:** everything the fzf preview carried: router, state, the
   autorouter roles, weights,
-  resident GTT, the measured need against free GTT (fits / does NOT fit),
-  params, context over slots, KV pool layout (unified + per-slot cap / split),
+  resident GTT, the measured need against free GTT (fits / does NOT fit —
+  and when it does not fit and loaded models could free the room, a note
+  that the enter menu offers "unload and load"), params, context over slots, KV pool layout (unified + per-slot cap / split),
   cache types, offload, slots generating/cached, model path, the preset
   section, the asleep note.
 - **Warnings:** a reserved two-line strip above the footer. The swap detector
@@ -250,7 +251,13 @@ model loaded or unloaded, shows up within a second without the TUI asking.
 - **Action menu (`enter` on a row):** load or unload, plus three autorouter
   actions for a model row — "set as the auto default", "auto-load on/off",
   "in/out of auto-lama" — plus "delete files", which frees the model's disk
-  space. The three autorouter actions write the autorouter's overrides file
+  space. When the selected model's load does not fit in the free GTT, the menu
+  also offers "unload N models and load": the plan (`router::load_plan`)
+  unloads idle models first, biggest pin first, and a generating model joins
+  only when the idle ones do not cover the shortfall. It sits behind the
+  confirmation popup — what gets unloaded and what it frees, what stays
+  loaded, generating models flagged — and runs the unloads before the load
+  through the same batch path a marked swap uses. The three autorouter actions write the autorouter's overrides file
   (`$XDG_CONFIG_HOME/autorouter/overrides.json`, `AUTOROUTER_OVERRIDES` wins);
   the autorouter re-reads it within ~2 s, no restart. The preview shows the
   model's current autorouter roles.

@@ -61,7 +61,9 @@ usage: los [command]
                    and the request log
   status           resources view (--line: plain one-liner, --wait: block on key)
   models           model ids (--resident | --loaded | --status)
-  load <model>     load a model and wait until it reports loaded
+  load <model>     load a model and wait until it reports loaded. When it
+                   does not fit, propose unloading the loaded models that
+                   would free room (--yes skips the prompt, for scripts)
   unload <model>   unload a model, keeping the router up
   delete <model>   delete a model's files from disk (frees space; the TUI's
                    enter menu offers the same, behind a confirmation)
