@@ -1,13 +1,23 @@
 #!/bin/sh
-# dotfiles_update_sync: the fetch + guard + reset half of dotfiles_update, shared
-# by every variant that defines its own dotfiles_update (shared, rpi3, termux)
-# and by bin/dotfiles-update-cron (the nightly work-agent task).
+# The two shared halves of dotfiles_update, used by every variant that defines
+# its own dotfiles_update:
+#
+#   dotfiles_update_sync   the fetch + guard + reset half -- shared by the
+#                          shared, rpi3 and termux profiles and by
+#                          bin/dotfiles-update-cron (the nightly work-agent
+#                          task).
+#   dotfiles_update_setup  the setup half: the sync, then the stacks wizard
+#                          when the run is a setup run -- shared by the shared
+#                          and termux profiles. rpi3 does not use it: the board
+#                          answers no optional stacks, so it calls the sync and
+#                          runs setup.sh with no wizard.
 # The guard was added to the shared profile in b7f7eec ("prevent accidentally
 # losing local changes"); rpi3 and termux copied dotfiles_update before that and
 # kept resetting --hard over local work without asking. One copy now — the cron
 # task had its own copy until 2026-12-16 and the two had already diverged.
 #
-# Returns 0 when the tree is at origin/main and the caller may continue (run
+# dotfiles_update_sync returns 0 when the tree is at origin/main and the caller
+# may continue (run
 # setup.sh and whatever else the caller adds).
 # Returns 2 when DOTFILES_UPDATE_NONINTERACTIVE is set and the tree has local
 # work: the update was skipped and nothing was touched. The cron task exits 0
@@ -54,4 +64,29 @@ dotfiles_update_sync() {
 
   git reset --hard origin/main || { cd - >/dev/null || return 1; return 1; }
   cd - >/dev/null || return 1
+}
+
+# dotfiles_update_setup: the setup half of dotfiles_update -- the sync, then,
+# when the run is a setup run, the stacks wizard. A run is a setup run when
+# --setup is anywhere in the arguments, or when profile.toml is missing (a
+# first run has no stacks answer yet). The wizard rewrites profile.toml; setup
+# mode then sets DOTFILES_SETUP=1, which makes setup.sh offer the missing GGUF
+# models (an ordinary ./setup.sh or dotfiles_update on a configured box does
+# not). ./setup.sh --setup does the same as dotfiles_update --setup.
+#
+# Returns the sync's status when the sync failed, 1 when the wizard failed,
+# 0 otherwise.
+dotfiles_update_setup() {
+  # No `local`: this partial is POSIX sh (the same style as the sync's
+  # DIRTY/UNPUSHED above), and every sourcing shell (bash, zsh) allows it.
+  dotfiles_stack_setup=""
+  case " $* " in *" --setup "*) dotfiles_stack_setup=1 ;; esac
+  [ -f "$DOT_DIR/profile.toml" ] || dotfiles_stack_setup=1
+  dotfiles_update_sync || return 1
+
+  if [ -n "$dotfiles_stack_setup" ]; then
+    ( cd "$DOT_DIR" && bin/dotfiles-stack setup ) || return 1
+    DOTFILES_SETUP=1
+    export DOTFILES_SETUP
+  fi
 }

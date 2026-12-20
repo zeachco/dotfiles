@@ -39,24 +39,12 @@ DOT_DIR="$HOME/dotfiles"
 # variants/shared/_git_aliases.sh, shared with the rpi3 and termux profiles.
 [ -f "$DOT_DIR/variants/shared/_git_aliases.sh" ] && . "$DOT_DIR/variants/shared/_git_aliases.sh"
 
-# dotfiles_update: git pull + full setup. --setup (anywhere in the arguments)
-# re-runs the stacks wizard (bin/dotfiles-stack) before setup.sh, so newly
-# enabled stacks install in the same pass; it is also implied when profile.toml
-# is missing — a first run has no stacks answer yet. Setup mode sets
-# DOTFILES_SETUP=1, which makes setup.sh offer the missing GGUF models (an
-# ordinary ./setup.sh or dotfiles_update on a configured box does not).
+# dotfiles_update: git pull + full setup. The sync and the setup-mode half
+# (stacks wizard + DOTFILES_SETUP) live in variants/shared/_update_sync.sh,
+# the one copy shared with termux; this profile adds its own tail below.
 # ./setup.sh --setup does the same as dotfiles_update --setup.
 dotfiles_update() {
-  local dotfiles_stack_setup=""
-  case " $* " in *" --setup "*) dotfiles_stack_setup=1 ;; esac
-  [ -f "$DOT_DIR/profile.toml" ] || dotfiles_stack_setup=1
-  dotfiles_update_sync || return 1
-
-  if [ -n "$dotfiles_stack_setup" ]; then
-    ( cd "$DOT_DIR" && bin/dotfiles-stack setup ) || return 1
-    DOTFILES_SETUP=1
-    export DOTFILES_SETUP
-  fi
+  dotfiles_update_setup "$@" || return 1
 
   $SHELL "$DOT_DIR/setup.sh"
 

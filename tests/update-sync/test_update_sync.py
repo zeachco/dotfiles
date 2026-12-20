@@ -9,6 +9,12 @@ DOTFILES_UPDATE_NONINTERACTIVE=1). The guard exists because
 when the tree is dirty or has unpushed commits, and pass through when the
 tree is clean. Non-interactive it must skip (rc 2) instead of prompting.
 
+dotfiles_update_setup is the setup half (the sync, then the stacks wizard on a
+setup run: --setup in the arguments or a missing profile.toml), shared by the
+shared and termux profiles. It must run the wizard exactly when the run is a
+setup run, export DOTFILES_SETUP=1 when it does, and never run the wizard on
+a dirty tree the guard rejects.
+
 Each test builds a temp "origin" (a bare repo) and a temp clone, points
 DOT_DIR at the clone, sources the partial, and runs dotfiles_update_sync
 or the cron script with stdin closed (the not-a-tty path, so the prompt
@@ -209,6 +215,88 @@ run(f"git remote set-url origin {os.path.join(tempfile.gettempdir(), 'no-such-or
 rc, out = run_cron(home_b)
 check("cron fetch failure exits 1", rc == 1, f"rc={rc} out={out}")
 check("cron fetch failure says so", "fetch failed" in out, out)
+
+# --- dotfiles_update_setup (the setup half) ---------------------------------
+
+def make_setup_repo():
+    """origin + clone with a fake stacks wizard that records its call.
+    Returns (tmp, origin, clone, marker)."""
+    tmp, origin, clone = make_repo()
+    os.makedirs(os.path.join(clone, "bin"))
+    marker = os.path.join(tmp, "wizard.marker")
+    with open(os.path.join(clone, "bin", "dotfiles-stack"), "w") as f:
+        f.write(f"#!/bin/sh\necho wizard-ran >> {marker}\n")
+    os.chmod(os.path.join(clone, "bin", "dotfiles-stack"), 0o755)
+    run("git add -A && git commit -m 'fake wizard' && git push origin main", cwd=clone)
+    return tmp, origin, clone, marker
+
+
+def setup_half(clone, args=""):
+    """Run dotfiles_update_setup in a shell with DOT_DIR set; return (rc, out)."""
+    script = (
+        f'DOT_DIR="{clone}"\n'
+        f'. "{PARTIAL}"\n'
+        f'dotfiles_update_setup {args}\n'
+        'printf "rc=%s setup=%s\\n" "$?" "${DOTFILES_SETUP:-unset}"\n'
+    )
+    p = subprocess.run(["bash", "-c", script], capture_output=True,
+                       text=True, stdin=subprocess.DEVNULL, cwd=tempfile.gettempdir())
+    return p.returncode, p.stdout + p.stderr
+
+
+# 13. First run (no profile.toml), no args: the wizard runs, setup mode on.
+tmp_s, origin_s, clone_s, marker_s = make_setup_repo()
+rc, out = setup_half(clone_s)
+check("first run runs the wizard", os.path.exists(marker_s), out)
+check("first run sets setup mode", "setup=1" in out, out)
+check("first run exits 0", rc == 0, f"rc={rc} out={out}")
+
+# 14. Configured box, no args: no wizard, setup mode off.
+run("git reset --hard origin/main", cwd=clone_s)
+os.remove(marker_s)
+open(os.path.join(clone_s, "profile.toml"), "w").close()
+run("git add -A && git commit -m 'configured' && git push origin main", cwd=clone_s)
+rc, out = setup_half(clone_s)
+check("configured box skips the wizard", not os.path.exists(marker_s), out)
+check("configured box leaves setup mode unset", "setup=unset" in out, out)
+
+# 15. Configured box, --setup: the wizard runs again.
+rc, out = setup_half(clone_s, args="--setup")
+check("--setup runs the wizard", os.path.exists(marker_s), out)
+check("--setup sets setup mode", "setup=1" in out, out)
+
+# 16. Dirty tree: the guard rejects the update before the wizard runs.
+run("git reset --hard origin/main", cwd=clone_s)
+os.remove(marker_s)
+with open(os.path.join(clone_s, "file.txt"), "a") as f:
+    f.write("local work\n")
+rc, out = setup_half(clone_s)
+check("dirty tree aborts before the wizard", rc == 1 and not os.path.exists(marker_s),
+      f"rc={rc} out={out}")
+check("dirty tree keeps local work",
+      "local work" in open(os.path.join(clone_s, "file.txt")).read())
+
+# 17. The wizard failing fails the update (setup never reports false success).
+run("git checkout -- file.txt", cwd=clone_s)
+run("git reset --hard origin/main", cwd=clone_s)
+with open(os.path.join(clone_s, "bin", "dotfiles-stack"), "w") as f:
+    f.write("#!/bin/sh\nexit 1\n")
+run("git add -A && git commit -m 'failing wizard' && git push origin main", cwd=clone_s)
+rc, out = setup_half(clone_s, args="--setup")
+check("a failed wizard fails the update", rc == 1, f"rc={rc} out={out}")
+
+# 18. Structural: one definition, both stack-carrying profiles use it.
+partial_src = open(PARTIAL).read()
+check("partial defines the setup half once",
+      partial_src.count("dotfiles_update_setup()") == 1, partial_src.count("dotfiles_update_setup()"))
+for name in ("shared", "termux"):
+    prof = open(os.path.join(REPO, "variants", name, "profile.sh")).read()
+    check(f"{name} sources the partial", "_update_sync.sh" in prof)
+    check(f"{name} does not carry its own wizard call",
+          "bin/dotfiles-stack setup" not in prof, prof)
+rpi3 = open(os.path.join(REPO, "variants", "rpi3", "profile.sh")).read()
+check("rpi3 keeps its no-wizard update", "dotfiles_update_setup" not in rpi3
+      and "dotfiles_update_sync" in rpi3, rpi3)
 
 print(f"\n{'FAILURES: %d' % failures if failures else 'all checks passed'}")
 sys.exit(1 if failures else 0)

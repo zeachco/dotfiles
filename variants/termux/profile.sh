@@ -12,22 +12,11 @@ DOT_DIR="$HOME/dotfiles"
 # the same copy the workstation profile uses: one definition, no drift.
 [ -f "$DOT_DIR/variants/shared/_git_aliases.sh" ] && . "$DOT_DIR/variants/shared/_git_aliases.sh"
 
-# dotfiles_update: git pull + full setup. --setup re-runs the stacks wizard
-# (bin/dotfiles-stack) before setup.sh; it is also implied when profile.toml is
-# missing — a first run has no stacks answer yet. Setup mode sets
-# DOTFILES_SETUP=1, which makes setup.sh offer the missing GGUF models.
+# dotfiles_update: git pull + full setup. The sync and the setup-mode half
+# (stacks wizard + DOTFILES_SETUP) come from variants/shared/_update_sync.sh,
+# the one copy shared with the workstation profile.
 dotfiles_update() {
-    local dotfiles_stack_setup=""
-    case " $* " in *" --setup "*) dotfiles_stack_setup=1 ;; esac
-    [ -f "$DOT_DIR/profile.toml" ] || dotfiles_stack_setup=1
-    dotfiles_update_sync || return 1
-
-    if [ -n "$dotfiles_stack_setup" ]; then
-        ( cd "$DOT_DIR" && bin/dotfiles-stack setup ) || return 1
-        DOTFILES_SETUP=1
-        export DOTFILES_SETUP
-    fi
-
+    dotfiles_update_setup "$@" || return 1
     $SHELL "$DOT_DIR/setup.sh"
 }
 
