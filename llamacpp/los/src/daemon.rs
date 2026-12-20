@@ -493,241 +493,273 @@ fn sample_speed(d: &Arc<Daemon>) {
         .collect();
 }
 
-/// The daemon's dispatch table, as a closure for api::serve.
+/// The daemon's dispatch table: one named op function per arm, so each op
+/// can be read, reviewed and tested on its own. The closure is only the
+/// routing layer.
 fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
     move |req: Value| -> Value {
         let op = req.get("op").and_then(|v| v.as_str()).unwrap_or("");
-        let url = d.url.clone();
         match op {
             "ping" => json!({"ok": true}),
-            "status" => {
-                let latest = d.latest.lock().unwrap().clone();
-                match latest {
-                    Some(mut s) => {
-                        // Ops change on the API threads, between gathers: merge
-                        // the live ones (and the live speed) into the reply so a
-                        // TUI never shows a stale "loading" or misses one. The
-                        // speed samples every second, so it is merged live too.
-                        s.ops = d.ops.lock().unwrap().clone();
-                        let speed = d.speed.lock().unwrap();
-                        s.tok_s = speed.total;
-                        s.tok_s_history = speed.history.iter().copied().collect();
-                        s.sessions = speed.sessions.clone();
-                        drop(speed);
-                        json!({"ok": true, "snapshot": s, "version": crate::VERSION, "build_secs": crate::build_secs()})
-                    }
-                    None => {
-                        json!({"ok": false, "error": "the daemon has not observed the router yet"})
-                    }
-                }
-            }
-            "load" => {
-                let id = req.get("model").and_then(|v| v.as_str()).unwrap_or("");
-                if id.is_empty() {
-                    return json!({"ok": false, "error": "no model given"});
-                }
-                d.op_begin(id, "loading");
-                d.gate.acquire();
-                let result: Result<String, String> = (|| {
-                    router::load(&url, id, Duration::from_secs(30))?;
-                    let final_state = router::wait_loaded(&url, id, Duration::from_secs(5))?;
-                    Ok(final_state)
-                })();
-                d.gate.release();
-                d.op_end(id);
-                match result {
-                    Ok(s) => {
-                        log(&format!("op: load {id} -> {s}"));
-                        json!({"ok": true, "state": s})
-                    }
-                    Err(e) => {
-                        log(&format!("op: load {id} FAILED: {e}"));
-                        json!({"ok": false, "error": e})
-                    }
-                }
-            }
-            "unload" => {
-                let id = req.get("model").and_then(|v| v.as_str()).unwrap_or("");
-                d.op_begin(id, "unloading");
-                let result = router::unload(&url, id, Duration::from_secs(30));
-                d.op_end(id);
-                match result {
-                    Ok(()) => {
-                        log(&format!("op: unload {id} -> ok"));
-                        json!({"ok": true})
-                    }
-                    Err(e) => {
-                        log(&format!("op: unload {id} FAILED: {e}"));
-                        json!({"ok": false, "error": e})
-                    }
-                }
-            }
-            "delete" => {
-                let id = req.get("model").and_then(|v| v.as_str()).unwrap_or("");
-                if id.is_empty() {
-                    return json!({"ok": false, "error": "no model given"});
-                }
-                // A fresh observation: the busy check reads the probed slots,
-                // and the card carries the --model path the files resolve from.
-                let snap = gather(&url);
-                let Some(m) = snap.models.iter().find(|m| m.id == id).cloned() else {
-                    return json!({"ok": false, "error": format!("the router does not serve {id}")});
-                };
-                // Generating: the delete would kill the request in flight.
-                if m.state == "loaded" && m.slots.map(|s| s.busy > 0).unwrap_or(false) {
-                    return json!({"ok": false, "error": format!("{id} is generating -- wait for the request to finish")});
-                }
-                // Resident: the child goes first, or the router keeps a deleted
-                // inode. A busy model the gather missed refuses the unload here,
-                // and that refusal is the delete's refusal.
-                if router::is_resident(&m.state) {
-                    d.op_begin(id, "unloading");
-                    let r = router::unload(&url, id, Duration::from_secs(30));
-                    d.op_end(id);
-                    if let Err(e) = r {
-                        log(&format!("op: delete {id} FAILED (unload): {e}"));
-                        return json!({"ok": false, "error": format!("unload failed ({e}) -- nothing deleted")});
-                    }
-                }
-                d.op_begin(id, "deleting");
-                let files_res = router::delete_model_files(&m.args, id);
-                // The preset section goes with the files: the router lists every
-                // section even without a file, so leaving it would keep the id
-                // served (the 2026-12-18 gpt-oss case).
-                let section_res = config::remove_preset_section(id);
-                d.op_end(id);
-                let mut errors: Vec<String> = Vec::new();
-                let freed = match files_res {
-                    Ok(n) => n,
-                    Err(e) => {
-                        errors.push(e);
-                        0
-                    }
-                };
-                let section_removed = match section_res {
-                    Ok(b) => b,
-                    Err(e) => {
-                        errors.push(e);
-                        false
-                    }
-                };
-                if !errors.is_empty() {
-                    log(&format!("op: delete {id} FAILED: {}", errors.join("; ")));
-                    return json!({"ok": false, "error": errors.join("; ")});
-                }
-                // The id is gone from disk and from the ini: drop it from the
-                // resident snapshot NOW (the next tick would rewrite it anyway,
-                // but a router restart in this window must not replay a model
-                // whose files are gone -- a failed load stops the whole replay),
-                // and from the measured cache and the autorouter overrides, so
-                // nothing loads it back.
-                if let Some(ids) = state::read_snapshot()
-                    && ids.iter().any(|x| x == id)
-                {
-                    let kept: Vec<String> = ids.into_iter().filter(|x| x != id).collect();
-                    state::write_snapshot(&kept);
-                    *d.last_snapshot.lock().unwrap() = Some(kept);
-                }
-                {
-                    let mut measured = d.measured.lock().unwrap();
-                    if measured.remove(id).is_some() {
-                        state::write_measured(&measured);
-                    }
-                }
-                overrides::forget(id);
-                // Let the router drop the id from its list. Best effort: the
-                // next rescan or restart picks the model up as gone either way.
-                if let Err(e) = router::reload(&url, Duration::from_secs(15)) {
-                    log(&format!("op: delete {id} -- rescan skipped: {e}"));
-                }
-                log(&format!(
-                    "op: delete {id} -> {}{}",
-                    if freed > 0 {
-                        format!("freed {}", fmt::gib(freed))
-                    } else {
-                        "nothing left on disk".to_string()
-                    },
-                    if section_removed {
-                        " (preset section removed)"
-                    } else {
-                        ""
-                    }
-                ));
-                json!({"ok": true, "freed": freed})
-            }
-            "drain" => drain(&url, false),
-            "drain-idle" => drain(&url, true),
-            "restart" => {
-                d.op_begin("", "restarting");
-                let result = restart_router();
-                d.op_end("");
-                match result {
-                    Ok(()) => {
-                        log(&format!("op: restart {} -> ok", config::router_unit()));
-                        json!({"ok": true})
-                    }
-                    Err(e) => {
-                        log(&format!("op: restart FAILED: {e}"));
-                        json!({"ok": false, "error": e})
-                    }
-                }
-            }
-            "snapshot" => {
-                let snap = gather(&url);
-                if snap.router_up {
-                    let ids = resident_ids(&snap);
-                    state::write_snapshot(&ids);
-                    *d.last_snapshot.lock().unwrap() = Some(ids.clone());
-                    json!({"ok": true, "resident": ids})
-                } else {
-                    json!({"ok": false, "error": format!("{} did not answer /v1/models", url)})
-                }
-            }
-            "tts" => {
-                let action = req
-                    .get("action")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("status");
-                match action {
-                    "status" => match tts::status() {
-                        Some(t) => json!({"ok": true, "tts": t}),
-                        None => json!({"ok": false, "error": "no kokoro daemon on this box"}),
-                    },
-                    "load" | "unload" => match tts::control(action) {
-                        Ok(()) => json!({"ok": true}),
-                        Err(e) => json!({"ok": false, "error": e}),
-                    },
-                    _ => json!({"ok": false, "error": format!("unknown tts action: {action}")}),
-                }
-            }
-            "check" => {
-                let ini = config::preset_ini();
-                let sections = gpu::ini_sections(&ini);
-                let Some(entries) = router::list(&url, Duration::from_secs(5)) else {
-                    return json!({"ok": false, "error": format!("{url} did not answer /v1/models")});
-                };
-                let mut ids: Vec<String> = entries
-                    .iter()
-                    .filter_map(|e| e.get("id").and_then(|v| v.as_str()).map(String::from))
-                    .collect();
-                ids.sort();
-                let mut dead: Vec<String> = sections
-                    .iter()
-                    .filter(|s| !ids.contains(s))
-                    .cloned()
-                    .collect();
-                dead.sort();
-                let mut sectionless: Vec<String> = ids
-                    .iter()
-                    .filter(|i| !sections.contains(i))
-                    .cloned()
-                    .collect();
-                sectionless.sort();
-                json!({"ok": true, "ini": ini.display().to_string(), "dead": dead, "sectionless": sectionless})
-            }
+            "status" => op_status(&d),
+            "load" => op_load(&d, &req),
+            "unload" => op_unload(&d, &req),
+            "delete" => op_delete(&d, &req),
+            "drain" => drain(&d.url, false),
+            "drain-idle" => drain(&d.url, true),
+            "restart" => op_restart(&d),
+            "snapshot" => op_snapshot(&d),
+            "tts" => op_tts(&req),
+            "check" => op_check(&d),
             _ => json!({"ok": false, "error": format!("unknown op: {op}")}),
         }
     }
+}
+
+/// The latest snapshot plus the live ops and the live speed: what every
+/// `los status` reader sees, merged at reply time so a TUI never shows a
+/// stale "loading".
+fn op_status(d: &Daemon) -> Value {
+    let latest = d.latest.lock().unwrap().clone();
+    match latest {
+        Some(mut s) => {
+            // Ops change on the API threads, between gathers: merge
+            // the live ones (and the live speed) into the reply so a
+            // TUI never shows a stale "loading" or misses one. The
+            // speed samples every second, so it is merged live too.
+            s.ops = d.ops.lock().unwrap().clone();
+            let speed = d.speed.lock().unwrap();
+            s.tok_s = speed.total;
+            s.tok_s_history = speed.history.iter().copied().collect();
+            s.sessions = speed.sessions.clone();
+            drop(speed);
+            json!({"ok": true, "snapshot": s, "version": crate::VERSION, "build_secs": crate::build_secs()})
+        }
+        None => {
+            json!({"ok": false, "error": "the daemon has not observed the router yet"})
+        }
+    }
+}
+
+/// Load one model through the load gate and wait for the router's verdict.
+fn op_load(d: &Daemon, req: &Value) -> Value {
+    let id = req.get("model").and_then(|v| v.as_str()).unwrap_or("");
+    if id.is_empty() {
+        return json!({"ok": false, "error": "no model given"});
+    }
+    d.op_begin(id, "loading");
+    d.gate.acquire();
+    let result: Result<String, String> = (|| {
+        router::load(&d.url, id, Duration::from_secs(30))?;
+        let final_state = router::wait_loaded(&d.url, id, Duration::from_secs(5))?;
+        Ok(final_state)
+    })();
+    d.gate.release();
+    d.op_end(id);
+    match result {
+        Ok(s) => {
+            log(&format!("op: load {id} -> {s}"));
+            json!({"ok": true, "state": s})
+        }
+        Err(e) => {
+            log(&format!("op: load {id} FAILED: {e}"));
+            json!({"ok": false, "error": e})
+        }
+    }
+}
+
+/// Unload one model; the refusal reason (if any) is the reply's error.
+fn op_unload(d: &Daemon, req: &Value) -> Value {
+    let id = req.get("model").and_then(|v| v.as_str()).unwrap_or("");
+    d.op_begin(id, "unloading");
+    let result = router::unload(&d.url, id, Duration::from_secs(30));
+    d.op_end(id);
+    match result {
+        Ok(()) => {
+            log(&format!("op: unload {id} -> ok"));
+            json!({"ok": true})
+        }
+        Err(e) => {
+            log(&format!("op: unload {id} FAILED: {e}"));
+            json!({"ok": false, "error": e})
+        }
+    }
+}
+
+/// The delete chain: unload a resident model, delete the files, drop the
+/// preset section, forget the id in the snapshot, the measured cache and the
+/// overrides, then rescan. Every step that can fail is reported; the id only
+/// leaves the intent files once the files and the section are gone.
+fn op_delete(d: &Daemon, req: &Value) -> Value {
+    let id = req.get("model").and_then(|v| v.as_str()).unwrap_or("");
+    if id.is_empty() {
+        return json!({"ok": false, "error": "no model given"});
+    }
+    // A fresh observation: the busy check reads the probed slots,
+    // and the card carries the --model path the files resolve from.
+    let snap = gather(&d.url);
+    let Some(m) = snap.models.iter().find(|m| m.id == id).cloned() else {
+        return json!({"ok": false, "error": format!("the router does not serve {id}")});
+    };
+    // Generating: the delete would kill the request in flight.
+    if m.state == "loaded" && m.slots.map(|s| s.busy > 0).unwrap_or(false) {
+        return json!({"ok": false, "error": format!("{id} is generating -- wait for the request to finish")});
+    }
+    // Resident: the child goes first, or the router keeps a deleted
+    // inode. A busy model the gather missed refuses the unload here,
+    // and that refusal is the delete's refusal.
+    if router::is_resident(&m.state) {
+        d.op_begin(id, "unloading");
+        let r = router::unload(&d.url, id, Duration::from_secs(30));
+        d.op_end(id);
+        if let Err(e) = r {
+            log(&format!("op: delete {id} FAILED (unload): {e}"));
+            return json!({"ok": false, "error": format!("unload failed ({e}) -- nothing deleted")});
+        }
+    }
+    d.op_begin(id, "deleting");
+    let files_res = router::delete_model_files(&m.args, id);
+    // The preset section goes with the files: the router lists every
+    // section even without a file, so leaving it would keep the id
+    // served (the 2026-12-18 gpt-oss case).
+    let section_res = config::remove_preset_section(id);
+    d.op_end(id);
+    let mut errors: Vec<String> = Vec::new();
+    let freed = match files_res {
+        Ok(n) => n,
+        Err(e) => {
+            errors.push(e);
+            0
+        }
+    };
+    let section_removed = match section_res {
+        Ok(b) => b,
+        Err(e) => {
+            errors.push(e);
+            false
+        }
+    };
+    if !errors.is_empty() {
+        log(&format!("op: delete {id} FAILED: {}", errors.join("; ")));
+        return json!({"ok": false, "error": errors.join("; ")});
+    }
+    // The id is gone from disk and from the ini: drop it from the
+    // resident snapshot NOW (the next tick would rewrite it anyway,
+    // but a router restart in this window must not replay a model
+    // whose files are gone -- a failed load stops the whole replay),
+    // and from the measured cache and the autorouter overrides, so
+    // nothing loads it back.
+    if let Some(ids) = state::read_snapshot()
+        && ids.iter().any(|x| x == id)
+    {
+        let kept: Vec<String> = ids.into_iter().filter(|x| x != id).collect();
+        state::write_snapshot(&kept);
+        *d.last_snapshot.lock().unwrap() = Some(kept);
+    }
+    {
+        let mut measured = d.measured.lock().unwrap();
+        if measured.remove(id).is_some() {
+            state::write_measured(&measured);
+        }
+    }
+    overrides::forget(id);
+    // Let the router drop the id from its list. Best effort: the
+    // next rescan or restart picks the model up as gone either way.
+    if let Err(e) = router::reload(&d.url, Duration::from_secs(15)) {
+        log(&format!("op: delete {id} -- rescan skipped: {e}"));
+    }
+    log(&format!(
+        "op: delete {id} -> {}{}",
+        if freed > 0 {
+            format!("freed {}", fmt::gib(freed))
+        } else {
+            "nothing left on disk".to_string()
+        },
+        if section_removed {
+            " (preset section removed)"
+        } else {
+            ""
+        }
+    ));
+    json!({"ok": true, "freed": freed})
+}
+
+/// Restart the router unit and wait for it to answer again.
+fn op_restart(d: &Daemon) -> Value {
+    d.op_begin("", "restarting");
+    let result = restart_router();
+    d.op_end("");
+    match result {
+        Ok(()) => {
+            log(&format!("op: restart {} -> ok", config::router_unit()));
+            json!({"ok": true})
+        }
+        Err(e) => {
+            log(&format!("op: restart FAILED: {e}"));
+            json!({"ok": false, "error": e})
+        }
+    }
+}
+
+/// Force a fresh observation and record the resident set in the snapshot
+/// file NOW (the next tick would rewrite it anyway).
+fn op_snapshot(d: &Daemon) -> Value {
+    let snap = gather(&d.url);
+    if snap.router_up {
+        let ids = resident_ids(&snap);
+        state::write_snapshot(&ids);
+        *d.last_snapshot.lock().unwrap() = Some(ids.clone());
+        json!({"ok": true, "resident": ids})
+    } else {
+        json!({"ok": false, "error": format!("{} did not answer /v1/models", d.url)})
+    }
+}
+
+/// The Kokoro sub-API: status, load, unload.
+fn op_tts(req: &Value) -> Value {
+    let action = req
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("status");
+    match action {
+        "status" => match tts::status() {
+            Some(t) => json!({"ok": true, "tts": t}),
+            None => json!({"ok": false, "error": "no kokoro daemon on this box"}),
+        },
+        "load" | "unload" => match tts::control(action) {
+            Ok(()) => json!({"ok": true}),
+            Err(e) => json!({"ok": false, "error": e}),
+        },
+        _ => json!({"ok": false, "error": format!("unknown tts action: {action}")}),
+    }
+}
+
+/// The preset ini vs the router's list: ids the ini serves without files
+/// (dead) and files the router serves without a section (sectionless).
+fn op_check(d: &Daemon) -> Value {
+    let ini = config::preset_ini();
+    let sections = gpu::ini_sections(&ini);
+    let Some(entries) = router::list(&d.url, Duration::from_secs(5)) else {
+        return json!({"ok": false, "error": format!("{} did not answer /v1/models", d.url)});
+    };
+    let mut ids: Vec<String> = entries
+        .iter()
+        .filter_map(|e| e.get("id").and_then(|v| v.as_str()).map(String::from))
+        .collect();
+    ids.sort();
+    let mut dead: Vec<String> = sections
+        .iter()
+        .filter(|s| !ids.contains(s))
+        .cloned()
+        .collect();
+    dead.sort();
+    let mut sectionless: Vec<String> = ids
+        .iter()
+        .filter(|i| !sections.contains(i))
+        .cloned()
+        .collect();
+    sectionless.sort();
+    json!({"ok": true, "ini": ini.display().to_string(), "dead": dead, "sectionless": sectionless})
 }
 
 /// Both drain ops, one body: the target list is the only difference --
