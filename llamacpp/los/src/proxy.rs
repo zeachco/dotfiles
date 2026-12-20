@@ -547,10 +547,7 @@ struct Request {
 
 impl Request {
     fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
+        http::header(&self.headers, name)
     }
 }
 
@@ -658,17 +655,8 @@ fn read_body(
     reader: &mut BufReader<TcpStream>,
     headers: &[(String, String)],
 ) -> Result<Vec<u8>, (u16, &'static str)> {
-    let header = |name: &str| {
-        headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.clone())
-    };
     let broken = || (400u16, "could not read the request body");
-    if header("transfer-encoding")
-        .map(|v| v.to_lowercase().contains("chunked"))
-        .unwrap_or(false)
-    {
+    if http::is_chunked(headers) {
         let mut out = Vec::new();
         loop {
             let mut size_line = String::new();
@@ -705,9 +693,7 @@ fn read_body(
         }
         return Ok(out);
     }
-    let len = header("content-length")
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(0);
+    let len = http::content_length(headers).unwrap_or(0);
     if len == 0 {
         return Ok(Vec::new());
     }
@@ -1604,10 +1590,7 @@ struct Upstream {
 
 impl Upstream {
     fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
+        http::header(&self.headers, name)
     }
 
     fn is_event_stream(&self) -> bool {
@@ -1755,13 +1738,8 @@ fn forward(proxy: &Proxy, req: &Request, target: &str, body: &[u8]) -> Result<Up
             headers.push((k.trim().to_string(), v.trim().to_string()));
         }
     }
-    let chunked = headers.iter().any(|(k, v)| {
-        k.eq_ignore_ascii_case("transfer-encoding") && v.to_lowercase().contains("chunked")
-    });
-    let content_length = headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, v)| v.parse::<usize>().ok());
+    let chunked = http::is_chunked(&headers);
+    let content_length = http::content_length(&headers);
     Ok(Upstream {
         status,
         status_line,

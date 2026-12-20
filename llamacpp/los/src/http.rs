@@ -79,7 +79,7 @@ pub fn request(
     let payload = &raw[split..];
 
     let mut status = 0u16;
-    let mut chunked = false;
+    let mut headers: Vec<(String, String)> = Vec::new();
     for (i, line) in head.lines().enumerate() {
         if i == 0 {
             // "HTTP/1.1 200 OK"
@@ -90,17 +90,12 @@ pub fn request(
             }
             continue;
         }
-        let Some((k, v)) = line.split_once(':') else {
-            continue;
-        };
-        if k.trim().eq_ignore_ascii_case("transfer-encoding")
-            && v.trim().eq_ignore_ascii_case("chunked")
-        {
-            chunked = true;
+        if let Some((k, v)) = line.split_once(':') {
+            headers.push((k.trim().to_string(), v.trim().to_string()));
         }
     }
 
-    let body = if chunked {
+    let body = if is_chunked(&headers) {
         decode_chunked(payload)?
     } else {
         String::from_utf8_lossy(payload).into_owned()
@@ -189,6 +184,31 @@ pub fn request_stream(
     Ok(reader)
 }
 
+// ---- the one header vocabulary ---------------------------------------------------
+
+/// HTTP header names are case-insensitive (RFC 9110 §5.1). One lookup for the
+/// proxy's request side, its upstream side, and this client, so the three can
+/// never drift into different match rules.
+pub fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+/// Chunked framing. transfer-encoding is a list ("chunked", "gzip, chunked")
+/// and the token can sit anywhere in it, in any case -- so this is a
+/// case-insensitive contains, not an equality check.
+pub fn is_chunked(headers: &[(String, String)]) -> bool {
+    header(headers, "transfer-encoding")
+        .map(|v| v.to_lowercase().contains("chunked"))
+        .unwrap_or(false)
+}
+
+pub fn content_length(headers: &[(String, String)]) -> Option<usize> {
+    header(headers, "content-length").and_then(|v| v.parse().ok())
+}
+
 /// Read a chunked transfer body: "<hex-len>\r\n<data>\r\n" ... "0\r\n\r\n".
 fn decode_chunked(mut data: &[u8]) -> std::io::Result<String> {
     let mut out = Vec::new();
@@ -213,4 +233,109 @@ fn decode_chunked(mut data: &[u8]) -> std::io::Result<String> {
         data = &data[size + 2..];
     }
     Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ---- parse_url ---------------------------------------------------------
+
+    #[test]
+    fn a_url_with_port_and_path_splits_into_its_three_parts() {
+        assert_eq!(
+            parse_url("http://10.0.0.215:7070/v1/models"),
+            Some(("10.0.0.215".to_string(), 7070, "/v1/models".to_string()))
+        );
+    }
+
+    #[test]
+    fn a_bare_host_gets_port_80_and_the_root_path() {
+        assert_eq!(
+            parse_url("http://host"),
+            Some(("host".to_string(), 80, "/".to_string()))
+        );
+        assert_eq!(
+            parse_url("http://host/"),
+            Some(("host".to_string(), 80, "/".to_string()))
+        );
+    }
+
+    #[test]
+    fn anything_but_a_plain_http_url_is_refused() {
+        assert_eq!(parse_url("https://host"), None); // no TLS, by design
+        assert_eq!(parse_url("http://host:notaport"), None);
+        assert_eq!(parse_url("ftp://host"), None);
+        assert_eq!(parse_url(""), None);
+    }
+
+    // ---- decode_chunked ------------------------------------------------------
+
+    #[test]
+    fn chunks_concatenate_until_the_zero_size() {
+        assert_eq!(
+            decode_chunked(b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n").unwrap(),
+            "hello world"
+        );
+    }
+
+    #[test]
+    fn a_chunk_extension_is_ignored() {
+        assert_eq!(
+            decode_chunked(b"5;ext=1\r\nhello\r\n0\r\n\r\n").unwrap(),
+            "hello"
+        );
+    }
+
+    #[test]
+    fn a_zero_size_or_a_truncated_tail_ends_the_body() {
+        assert_eq!(decode_chunked(b"0\r\n\r\n").unwrap(), "");
+        // A size that cannot fit what is left: stop, keep what came before.
+        assert_eq!(decode_chunked(b"5\r\nhello\r\n99\r\nab").unwrap(), "hello");
+        assert_eq!(decode_chunked(b"5\r\nhel").unwrap(), "");
+    }
+
+    #[test]
+    fn a_chunk_size_near_usize_max_does_not_wrap_the_fit_check() {
+        // saturating_add: a size that wraps size + 2 into a small number
+        // would pass the fit check and panic on the slice below it.
+        assert_eq!(decode_chunked(b"ffffffffffffffff\r\n").unwrap(), "");
+        assert_eq!(decode_chunked(b"fffffffffffffffe\r\n").unwrap(), "");
+    }
+
+    #[test]
+    fn a_size_that_is_not_hex_is_an_error() {
+        assert!(decode_chunked(b"zz\r\nhello\r\n").is_err());
+    }
+
+    // ---- the header vocabulary ----------------------------------------------
+
+    #[test]
+    fn header_names_are_case_insensitive() {
+        let headers = vec![
+            ("CoNtEnT-LeNgTh".to_string(), "42".to_string()),
+            ("Transfer-Encoding".to_string(), "gzip, chunked".to_string()),
+        ];
+        assert_eq!(header(&headers, "content-length"), Some("42"));
+        assert_eq!(header(&headers, "CONTENT-LENGTH"), Some("42"));
+        assert_eq!(header(&headers, "accept"), None);
+    }
+
+    #[test]
+    fn chunked_matches_the_token_anywhere_in_the_list() {
+        let h = |v: &str| vec![("transfer-encoding".to_string(), v.to_string())];
+        assert!(is_chunked(&h("chunked")));
+        assert!(is_chunked(&h("Chunked")));
+        assert!(is_chunked(&h("gzip, chunked")));
+        assert!(!is_chunked(&h("gzip")));
+        assert!(!is_chunked(&[]));
+    }
+
+    #[test]
+    fn content_length_parses_or_is_absent() {
+        let h = |v: &str| vec![("content-length".to_string(), v.to_string())];
+        assert_eq!(content_length(&h("42")), Some(42));
+        assert_eq!(content_length(&h("not-a-number")), None);
+        assert_eq!(content_length(&[]), None);
+    }
 }
