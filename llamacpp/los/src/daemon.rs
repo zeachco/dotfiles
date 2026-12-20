@@ -17,9 +17,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::{api, config, fmt, gpu, herdr, http, mem, metrics, overrides, proxy, restore, router, state, tts};
+use crate::{
+    api, config, fmt, gpu, herdr, http, mem, metrics, overrides, proxy, restore, router, state, tts,
+};
 
 // ---- the snapshot every view renders -----------------------------------------
 
@@ -100,7 +102,11 @@ pub fn gather(url: &str) -> Snapshot {
         let a = s.spawn(|| router::models(url, Duration::from_secs(3)));
         let b = s.spawn(gpu::probe);
         let c = s.spawn(tts::status);
-        (a.join().ok().flatten(), b.join().unwrap_or_default(), c.join().ok().flatten())
+        (
+            a.join().ok().flatten(),
+            b.join().unwrap_or_default(),
+            c.join().ok().flatten(),
+        )
     });
     let now = std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -128,7 +134,9 @@ pub fn gather(url: &str) -> Snapshot {
     let gtt_map = gpu::resident_gtt_map();
     for m in &mut snap.models {
         m.gtt = gtt_map.get(&m.id).copied().unwrap_or(0);
-        m.bytes = m.meta_size.unwrap_or_else(|| router::weights_bytes(&m.args));
+        m.bytes = m
+            .meta_size
+            .unwrap_or_else(|| router::weights_bytes(&m.args));
         // The fit verdict needs the measured figure the moment a model is seen
         // resident, not only from the next daemon start on.
         if m.gtt > 0 {
@@ -150,7 +158,10 @@ pub fn gather(url: &str) -> Snapshot {
             .iter()
             .map(|(_, id)| s.spawn(|| router::probe_slots(url, id, Duration::from_secs(3))))
             .collect();
-        handles.into_iter().map(|h| h.join().unwrap_or(None)).collect()
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or(None))
+            .collect()
     });
     for ((i, _), slots) in loaded.iter().zip(probed) {
         snap.models[*i].slots = slots;
@@ -170,7 +181,10 @@ pub struct LoadGate {
 
 impl LoadGate {
     pub fn new(permits: usize) -> Self {
-        LoadGate { state: Mutex::new(permits.max(1)), cv: Condvar::new() }
+        LoadGate {
+            state: Mutex::new(permits.max(1)),
+            cv: Condvar::new(),
+        }
     }
     pub fn acquire(&self) {
         let mut n = self.state.lock().unwrap();
@@ -245,7 +259,11 @@ impl Daemon {
     fn op_begin(&self, model: &str, phase: &str) {
         let mut ops = self.ops.lock().unwrap();
         ops.retain(|o| o.model != model);
-        ops.push(OpInfo { model: model.to_string(), phase: phase.to_string(), started: unix_now() as u64 });
+        ops.push(OpInfo {
+            model: model.to_string(),
+            phase: phase.to_string(),
+            started: unix_now() as u64,
+        });
     }
     fn op_end(&self, model: &str) {
         self.ops.lock().unwrap().retain(|o| o.model != model);
@@ -325,7 +343,12 @@ fn tick(d: &Arc<Daemon>) {
     let came_up = snap.router_up && prev_state.as_ref().map(|(up, _, _)| !up).unwrap_or(false);
     let first_arrival = !d.first_tick_done.load(Ordering::Relaxed) && snap.router_up;
     let restarted = gen_changed || came_up || first_arrival;
-    if snap.router_up && nothing_resident && restarted && config::restore_enabled() && !d.restoring.load(Ordering::Relaxed) {
+    if snap.router_up
+        && nothing_resident
+        && restarted
+        && config::restore_enabled()
+        && !d.restoring.load(Ordering::Relaxed)
+    {
         d.restoring.store(true, Ordering::Relaxed);
         log("router came up empty -- replaying the startup profile + snapshot");
         let (lines, ok) = restore::run(&d.url);
@@ -333,7 +356,9 @@ fn tick(d: &Arc<Daemon>) {
             log(l);
         }
         if !ok {
-            log("replay finished with failures -- the box is out of memory or the router is unhealthy");
+            log(
+                "replay finished with failures -- the box is out of memory or the router is unhealthy",
+            );
         }
         d.restoring.store(false, Ordering::Relaxed);
         // The replay changed the resident set; take a fresh observation so the
@@ -385,9 +410,16 @@ fn sample_speed(d: &Arc<Daemon>) {
     // their lock and released before anything else runs.
     let (loaded, busy): (Vec<String>, Vec<String>) = {
         let latest = d.latest.lock().unwrap();
-        let models = latest.as_ref().map(|s| s.models.as_slice()).unwrap_or_default();
+        let models = latest
+            .as_ref()
+            .map(|s| s.models.as_slice())
+            .unwrap_or_default();
         (
-            models.iter().filter(|m| m.state == "loaded").map(|m| m.id.clone()).collect(),
+            models
+                .iter()
+                .filter(|m| m.state == "loaded")
+                .map(|m| m.id.clone())
+                .collect(),
             models
                 .iter()
                 .filter(|m| m.state == "loaded" && m.slots.map(|s| s.busy > 0).unwrap_or(false))
@@ -452,7 +484,12 @@ fn sample_speed(d: &Arc<Daemon>) {
     }
     speed.sessions = busy
         .iter()
-        .filter_map(|id| rates.get(id).map(|v| SessionSpeed { id: id.clone(), tok_s: *v }))
+        .filter_map(|id| {
+            rates.get(id).map(|v| SessionSpeed {
+                id: id.clone(),
+                tok_s: *v,
+            })
+        })
         .collect();
 }
 
@@ -479,7 +516,9 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
                         drop(speed);
                         json!({"ok": true, "snapshot": s, "version": crate::VERSION, "build_secs": crate::build_secs()})
                     }
-                    None => json!({"ok": false, "error": "the daemon has not observed the router yet"}),
+                    None => {
+                        json!({"ok": false, "error": "the daemon has not observed the router yet"})
+                    }
                 }
             }
             "load" => {
@@ -608,7 +647,11 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
                     } else {
                         "nothing left on disk".to_string()
                     },
-                    if section_removed { " (preset section removed)" } else { "" }
+                    if section_removed {
+                        " (preset section removed)"
+                    } else {
+                        ""
+                    }
                 ));
                 json!({"ok": true, "freed": freed})
             }
@@ -641,7 +684,10 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
                 }
             }
             "tts" => {
-                let action = req.get("action").and_then(|v| v.as_str()).unwrap_or("status");
+                let action = req
+                    .get("action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("status");
                 match action {
                     "status" => match tts::status() {
                         Some(t) => json!({"ok": true, "tts": t}),
@@ -665,9 +711,17 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
                     .filter_map(|e| e.get("id").and_then(|v| v.as_str()).map(String::from))
                     .collect();
                 ids.sort();
-                let mut dead: Vec<String> = sections.iter().filter(|s| !ids.contains(s)).cloned().collect();
+                let mut dead: Vec<String> = sections
+                    .iter()
+                    .filter(|s| !ids.contains(s))
+                    .cloned()
+                    .collect();
                 dead.sort();
-                let mut sectionless: Vec<String> = ids.iter().filter(|i| !sections.contains(i)).cloned().collect();
+                let mut sectionless: Vec<String> = ids
+                    .iter()
+                    .filter(|i| !sections.contains(i))
+                    .cloned()
+                    .collect();
                 sectionless.sort();
                 json!({"ok": true, "ini": ini.display().to_string(), "dead": dead, "sectionless": sectionless})
             }
@@ -727,7 +781,11 @@ fn drain(url: &str, idle: bool) -> Value {
     log(&format!(
         "op: {}{} -> {} ({})",
         if idle { "drain-idle" } else { "drain" },
-        if errors.is_empty() { "" } else { " with errors" },
+        if errors.is_empty() {
+            ""
+        } else {
+            " with errors"
+        },
         drained,
         names.join(", ")
     ));
@@ -863,7 +921,7 @@ fn read_sse(mut reader: std::io::BufReader<std::net::TcpStream>, wake: &AtomicBo
         loop {
             let mut line = String::new();
             match reader.read_line(&mut line) {
-                Ok(0) => return, // the stream closed: reconnect
+                Ok(0) => return,  // the stream closed: reconnect
                 Err(_) => return, // a read error: reconnect
                 Ok(_) => {}
             }
@@ -893,7 +951,9 @@ fn sse_frame(frame: &str, wake: &AtomicBool) {
     if data.is_empty() {
         return;
     }
-    let Ok(v) = serde_json::from_str::<Value>(&data) else { return };
+    let Ok(v) = serde_json::from_str::<Value>(&data) else {
+        return;
+    };
     let event = v.get("event").and_then(|e| e.as_str()).unwrap_or("?");
     let model = v.get("model").and_then(|m| m.as_str()).unwrap_or("?");
     // The chatty kinds (download progress, memory updates during a load) stay
@@ -918,7 +978,13 @@ fn slots_poll(d: &Arc<Daemon>) -> bool {
         let latest = d.latest.lock().unwrap();
         latest
             .as_ref()
-            .map(|s| s.models.iter().filter(|m| m.state == "loaded").map(|m| m.id.clone()).collect())
+            .map(|s| {
+                s.models
+                    .iter()
+                    .filter(|m| m.state == "loaded")
+                    .map(|m| m.id.clone())
+                    .collect()
+            })
             .unwrap_or_default()
     };
     if loaded.is_empty() {
@@ -933,11 +999,16 @@ fn slots_poll(d: &Arc<Daemon>) -> bool {
                 s.spawn(move || router::probe_slots(&url, id, Duration::from_secs(2)))
             })
             .collect();
-        handles.into_iter().map(|h| h.join().unwrap_or(None)).collect()
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or(None))
+            .collect()
     });
     let mut flipped = false;
     let mut latest = d.latest.lock().unwrap();
-    let Some(snap) = latest.as_mut() else { return false };
+    let Some(snap) = latest.as_mut() else {
+        return false;
+    };
     for (id, slots) in loaded.iter().zip(probed) {
         let Some(slots) = slots else { continue };
         if let Some(m) = snap.models.iter_mut().find(|m| &m.id == id)

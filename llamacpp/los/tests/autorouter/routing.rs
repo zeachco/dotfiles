@@ -15,7 +15,11 @@ use serde_json::json;
 /// free GPU memory, and auto-small has a member that exists but is not loaded.
 fn setup() -> (Fake, Router) {
     let fake = Fake::start();
-    fake.set_models(vec![card(MAIN, "loaded"), card(FAST, "unloaded"), card(SMALL, "unloaded")]);
+    fake.set_models(vec![
+        card(MAIN, "loaded"),
+        card(FAST, "unloaded"),
+        card(SMALL, "unloaded"),
+    ]);
     let router = start_router(fake.port, &[("AUTOROUTER_TIER_SMALL", SMALL)]);
     (fake, router)
 }
@@ -31,7 +35,10 @@ fn models_serves_the_auto_card_mirroring_the_target_plus_tier_cards() {
     assert_eq!(auto["status"]["value"], "loaded");
     // The card mirrors the target's own shape, so llamacpp-sync and
     // llamacpp-discover consume it unchanged.
-    assert_eq!(auto["status"]["args"], json!(["--port", "9123", "--parallel", "4", "--ctx-size", "65536"]));
+    assert_eq!(
+        auto["status"]["args"],
+        json!(["--port", "9123", "--parallel", "4", "--ctx-size", "65536"])
+    );
     assert_eq!(
         auto["architecture"],
         json!({ "input_modalities": ["text"], "output_modalities": ["text"] })
@@ -39,7 +46,12 @@ fn models_serves_the_auto_card_mirroring_the_target_plus_tier_cards() {
     // --ctx-size 65536 split across --parallel 4 -> 16384 per conversation.
     assert_eq!(auto["context_length"], 16384);
     assert_eq!(auto["routing"]["target"], MAIN);
-    assert!(auto["routing"]["reason"].as_str().expect("reason").contains("TestMain-7B resident"));
+    assert!(
+        auto["routing"]["reason"]
+            .as_str()
+            .expect("reason")
+            .contains("TestMain-7B resident")
+    );
     let cfg = &auto["routing"]["config"];
     assert_eq!(cfg["default"], DEFAULT_MODEL);
     assert_eq!(cfg["main"], MAIN);
@@ -49,7 +61,10 @@ fn models_serves_the_auto_card_mirroring_the_target_plus_tier_cards() {
     let mut tier_ids: Vec<&str> = data[1..].iter().filter_map(|t| t["id"].as_str()).collect();
     tier_ids.sort();
     assert_eq!(tier_ids, vec!["auto-fast", "auto-small", "auto-smart"]);
-    let small = data[1..].iter().find(|t| t["id"] == "auto-small").expect("auto-small card");
+    let small = data[1..]
+        .iter()
+        .find(|t| t["id"] == "auto-small")
+        .expect("auto-small card");
     assert!(small["routing"]["target"].is_null());
     assert_eq!(small["routing"]["members"], json!([SMALL]));
     drop(fake);
@@ -65,11 +80,16 @@ fn routing_reports_the_live_decision_and_config() {
     assert_eq!(body["target"], MAIN);
     let cands = body["candidates"].as_array().cloned().expect("candidates");
     assert!(
-        cands.iter().any(|c| c["id"] == MAIN && c["status"] == "loaded" && c["ctx"] == 16384),
+        cands
+            .iter()
+            .any(|c| c["id"] == MAIN && c["status"] == "loaded" && c["ctx"] == 16384),
         "the resident main is a candidate with its per-slot context: {cands:?}"
     );
     assert_eq!(body["config"]["default"], DEFAULT_MODEL);
-    assert!(body["tiers"].get("auto-small").is_some(), "tier decisions are included");
+    assert!(
+        body["tiers"].get("auto-small").is_some(),
+        "tier decisions are included"
+    );
 }
 
 #[test]
@@ -85,29 +105,54 @@ fn chat_completions_for_auto_route_to_the_target_and_rewrite_the_model_back() {
     assert_eq!(r.json()["model"], "auto");
     assert_eq!(r.header("x-autorouter-target"), Some(MAIN));
     // The fake upstream saw the concrete target, not the alias.
-    assert_eq!(fake.state.lock().unwrap().last_chat.as_ref().unwrap()["model"], MAIN);
+    assert_eq!(
+        fake.state.lock().unwrap().last_chat.as_ref().unwrap()["model"],
+        MAIN
+    );
 }
 
 #[test]
 fn an_sse_stream_keeps_its_shape_with_the_model_rewritten_to_the_alias() {
     let (fake, router) = setup();
     fake.state.lock().unwrap().sse = true;
-    let r = http_post(router.port, "/v1/chat/completions", &json!({ "model": "auto", "stream": true }).to_string())
-        .expect("sse chat");
+    let r = http_post(
+        router.port,
+        "/v1/chat/completions",
+        &json!({ "model": "auto", "stream": true }).to_string(),
+    )
+    .expect("sse chat");
     assert_eq!(r.status, 200);
-    assert!(r.header("content-type").unwrap_or("").contains("text/event-stream"));
+    assert!(
+        r.header("content-type")
+            .unwrap_or("")
+            .contains("text/event-stream")
+    );
     assert_eq!(r.header("x-autorouter-target"), Some(MAIN));
     let text = &r.body;
-    assert_eq!(text.matches("\"model\":\"auto\"").count(), 2, "both chunks rewritten:\n{text}");
-    assert!(text.contains("data: [DONE]"), "[DONE] passes through untouched");
-    assert!(!text.contains(MAIN), "the target id never leaks into the stream");
+    assert_eq!(
+        text.matches("\"model\":\"auto\"").count(),
+        2,
+        "both chunks rewritten:\n{text}"
+    );
+    assert!(
+        text.contains("data: [DONE]"),
+        "[DONE] passes through untouched"
+    );
+    assert!(
+        !text.contains(MAIN),
+        "the target id never leaks into the stream"
+    );
 }
 
 #[test]
 fn a_concrete_model_id_passes_through_with_its_own_name_intact() {
     let (_fake, router) = setup();
-    let r = http_post(router.port, "/v1/chat/completions", &json!({ "model": FAST, "messages": [] }).to_string())
-        .expect("chat");
+    let r = http_post(
+        router.port,
+        "/v1/chat/completions",
+        &json!({ "model": FAST, "messages": [] }).to_string(),
+    )
+    .expect("chat");
     assert_eq!(r.status, 200);
     assert_eq!(r.json()["model"], FAST);
     assert_eq!(r.header("x-autorouter-target"), Some(FAST));
@@ -116,24 +161,40 @@ fn a_concrete_model_id_passes_through_with_its_own_name_intact() {
 #[test]
 fn an_unknown_model_is_refused_with_404() {
     let (_fake, router) = setup();
-    let r = http_post(router.port, "/v1/chat/completions", &json!({ "model": "no-such-model" }).to_string())
-        .expect("chat");
+    let r = http_post(
+        router.port,
+        "/v1/chat/completions",
+        &json!({ "model": "no-such-model" }).to_string(),
+    )
+    .expect("chat");
     assert_eq!(r.status, 404);
     assert_eq!(r.json()["error"]["type"], "invalid_request_error");
-    assert!(r.json()["error"]["message"].as_str().expect("message").contains("unknown model 'no-such-model'"));
+    assert!(
+        r.json()["error"]["message"]
+            .as_str()
+            .expect("message")
+            .contains("unknown model 'no-such-model'")
+    );
 }
 
 #[test]
 fn a_tier_with_nothing_resident_refuses_with_503_naming_what_to_load() {
     let (_fake, router) = setup();
-    let r = http_post(router.port, "/v1/chat/completions", &json!({ "model": "auto-small" }).to_string())
-        .expect("chat");
+    let r = http_post(
+        router.port,
+        "/v1/chat/completions",
+        &json!({ "model": "auto-small" }).to_string(),
+    )
+    .expect("chat");
     assert_eq!(r.status, 503);
     let body = r.json();
     assert_eq!(body["error"]["code"], "tier_empty");
     let msg = body["error"]["message"].as_str().expect("message");
     assert!(msg.contains("no model of this tier is loaded"), "{msg}");
-    assert!(msg.contains("Available but not loaded: TestSmall-1B"), "{msg}");
+    assert!(
+        msg.contains("Available but not loaded: TestSmall-1B"),
+        "{msg}"
+    );
     assert!(msg.contains("los load TestSmall-1B"), "{msg}");
 }
 

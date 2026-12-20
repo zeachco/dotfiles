@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// The cap on the one request line: far past any real op (the largest is a
 /// load/unload with a model id), and a bound on what a client that never
@@ -51,7 +51,10 @@ pub fn serve(socket: &Path, handler: Arc<dyn Fn(Value) -> Value + Send + Sync>) 
     }
 }
 
-fn handle(stream: UnixStream, handler: &Arc<dyn Fn(Value) -> Value + Send + Sync>) -> std::io::Result<()> {
+fn handle(
+    stream: UnixStream,
+    handler: &Arc<dyn Fn(Value) -> Value + Send + Sync>,
+) -> std::io::Result<()> {
     // The cap binds DURING the read and a deadline bounds the wait: a client
     // that never sends a newline (or nothing at all) must not grow the read
     // buffer or hold the thread forever. The request path enforces the same
@@ -60,11 +63,18 @@ fn handle(stream: UnixStream, handler: &Arc<dyn Fn(Value) -> Value + Send + Sync
     let mut stream = stream;
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
-    if (&mut reader).take(MAX_LINE as u64 + 1).read_line(&mut line)? == 0 {
+    if (&mut reader)
+        .take(MAX_LINE as u64 + 1)
+        .read_line(&mut line)?
+        == 0
+    {
         return Ok(());
     }
     if line.len() > MAX_LINE {
-        let _ = write_reply(&mut stream, &json!({"ok": false, "error": "request line too large"}));
+        let _ = write_reply(
+            &mut stream,
+            &json!({"ok": false, "error": "request line too large"}),
+        );
         drain_rest(&mut reader);
         return Ok(());
     }
@@ -77,8 +87,8 @@ fn handle(stream: UnixStream, handler: &Arc<dyn Fn(Value) -> Value + Send + Sync
 /// One JSON reply line -- the API's only answer shape.
 fn write_reply(stream: &mut UnixStream, reply: &Value) -> std::io::Result<()> {
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-    let mut out =
-        serde_json::to_string(reply).unwrap_or_else(|_| json!({"ok": false, "error": "serialization"}).to_string());
+    let mut out = serde_json::to_string(reply)
+        .unwrap_or_else(|_| json!({"ok": false, "error": "serialization"}).to_string());
     out.push('\n');
     stream.write_all(out.as_bytes())?;
     stream.flush()
@@ -88,7 +98,10 @@ fn write_reply(stream: &mut UnixStream, reply: &Value) -> std::io::Result<()> {
 /// drain what is left, short deadline and capped, so the close is clean and
 /// the answer arrives (the request path's rule, proxy.rs drain_rest).
 fn drain_rest(reader: &mut BufReader<UnixStream>) {
-    reader.get_mut().set_read_timeout(Some(Duration::from_millis(250))).ok();
+    reader
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_millis(250)))
+        .ok();
     let mut sink = [0u8; 8192];
     let mut total = 0usize;
     while total < DRAIN_CAP {
@@ -111,18 +124,22 @@ fn set_owner_only(_path: &Path) {}
 /// Client side: one call, with a timeout. Long operations (a load waits up to 10
 /// minutes) pass their own timeout.
 pub fn call(socket: &Path, req: Value, timeout: Duration) -> Result<Value, String> {
-    let mut stream = UnixStream::connect(socket).map_err(|e| format!("no los daemon at {} ({e})", socket.display()))?;
+    let mut stream = UnixStream::connect(socket)
+        .map_err(|e| format!("no los daemon at {} ({e})", socket.display()))?;
     stream.set_read_timeout(Some(timeout)).ok();
     stream.set_write_timeout(Some(timeout)).ok();
     let mut line = serde_json::to_string(&req).map_err(|e| e.to_string())?;
     line.push('\n');
-    stream.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+    stream
+        .write_all(line.as_bytes())
+        .map_err(|e| e.to_string())?;
     stream.flush().ok();
     let mut reply = String::new();
     BufReader::new(stream)
         .read_line(&mut reply)
         .map_err(|e| format!("the daemon did not answer: {e}"))?;
-    let v: Value = serde_json::from_str(reply.trim()).map_err(|e| format!("bad reply from the daemon: {e}"))?;
+    let v: Value = serde_json::from_str(reply.trim())
+        .map_err(|e| format!("bad reply from the daemon: {e}"))?;
     Ok(v)
 }
 
@@ -181,4 +198,3 @@ mod tests {
         assert!(out.contains("unknown op"), "{out}");
     }
 }
-

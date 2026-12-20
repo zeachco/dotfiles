@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::{config, gpu, http, overrides, router};
 
@@ -62,7 +62,10 @@ fn log(line: &str) {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 // ---- the overrides file ------------------------------------------------------------
@@ -107,7 +110,11 @@ struct Proxy {
 
 impl Proxy {
     fn new(upstream: String) -> Proxy {
-        Proxy { upstream, cache: Mutex::new((Instant::now() - MODELS_CACHE, Vec::new())), leases: LeaseState::new() }
+        Proxy {
+            upstream,
+            cache: Mutex::new((Instant::now() - MODELS_CACHE, Vec::new())),
+            leases: LeaseState::new(),
+        }
     }
 
     /// The router's model list, cached for MODELS_CACHE. force=true re-reads
@@ -132,7 +139,9 @@ impl Proxy {
         let candidates: Vec<router::Model> = models
             .iter()
             .filter(|m| {
-                router::is_chat_card(m) && !m.id.to_lowercase().starts_with("gemma-4-") && !excluded(&m.id)
+                router::is_chat_card(m)
+                    && !m.id.to_lowercase().starts_with("gemma-4-")
+                    && !excluded(&m.id)
                     && (m.state == "loaded" || m.state == "sleeping")
             })
             .cloned()
@@ -140,7 +149,9 @@ impl Proxy {
         // Resident AND not auto-load-off: an excluded model is never picked,
         // even when it is the resident main.
         let resident = |id: &str| {
-            by_id(id).map(|m| (m.state == "loaded" || m.state == "sleeping") && !excluded(id)).unwrap_or(false)
+            by_id(id)
+                .map(|m| (m.state == "loaded" || m.state == "sleeping") && !excluded(id))
+                .unwrap_or(false)
         };
         let main = ov.default.clone().unwrap_or_else(config::auto_main);
         let fast = config::auto_fast();
@@ -189,26 +200,33 @@ impl Proxy {
             // wins (the same reduce rule as the node autorouter).
             let best = candidates
                 .iter()
-                .reduce(|a, b| {
-                    if ctx_of(b) >= ctx_of(a) { b } else { a }
-                })
+                .reduce(|a, b| if ctx_of(b) >= ctx_of(a) { b } else { a })
                 .cloned()
                 .unwrap();
             return out(
                 Some(best.id.clone()),
                 Some(best),
-                format!("no main resident; largest context among {} resident", candidates.len()),
+                format!(
+                    "no main resident; largest context among {} resident",
+                    candidates.len()
+                ),
             );
         }
         let def = ov.default.clone().unwrap_or_else(config::auto_default);
-        out(Some(def.clone()), by_id(&def), format!("nothing resident; next request loads {def}"))
+        out(
+            Some(def.clone()),
+            by_id(&def),
+            format!("nothing resident; next request loads {def}"),
+        )
     }
 
     /// The decision WITH the last-resort side effect: when nothing is resident,
     /// load the effective default (the overrides file wins over the env) and
     /// wait for it. Err(message) is the 503 the client gets.
     fn route(&self) -> Result<Decision, String> {
-        let def = overrides::read().default.unwrap_or_else(config::auto_default);
+        let def = overrides::read()
+            .default
+            .unwrap_or_else(config::auto_default);
         let obs = self.decide(&self.models(false));
         if !obs.candidates.is_empty() {
             return Ok(obs);
@@ -216,7 +234,12 @@ impl Proxy {
         // Ask the router to load the default: a non-2xx is NOT an error (an
         // already-loading or already-resident model still ends up loaded).
         let body = json!({"model": def}).to_string();
-        let _ = http::request("POST", &format!("{}/models/load", self.upstream), Some(&body), Duration::from_secs(10));
+        let _ = http::request(
+            "POST",
+            &format!("{}/models/load", self.upstream),
+            Some(&body),
+            Duration::from_secs(10),
+        );
         let deadline = Instant::now() + LOAD_WAIT;
         while Instant::now() < deadline {
             std::thread::sleep(LOAD_POLL);
@@ -231,12 +254,16 @@ impl Proxy {
                     return Ok(d);
                 }
                 Some("failed") => {
-                    return Err(format!("{def} failed to load on the router; check: los load {def}"));
+                    return Err(format!(
+                        "{def} failed to load on the router; check: los load {def}"
+                    ));
                 }
                 _ => {}
             }
         }
-        Err(format!("timed out waiting for {def} to load; check: los load {def}"))
+        Err(format!(
+            "timed out waiting for {def} to load; check: los load {def}"
+        ))
     }
 
     /// One tier's decision: members = the tier minus the unlisted overrides;
@@ -258,14 +285,24 @@ impl Proxy {
             .cloned()
             .collect();
         let target = resident.first().cloned();
-        let card = target.as_ref().and_then(|id| models.iter().find(|m| &m.id == id).cloned());
+        let card = target
+            .as_ref()
+            .and_then(|id| models.iter().find(|m| &m.id == id).cloned());
         TierDecision {
             alias: alias.to_string(),
             target: target.clone(),
             card,
             members: members.clone(),
-            missing: members.iter().filter(|id| state(id).is_some() && !resident.contains(id)).cloned().collect(),
-            unknown: members.iter().filter(|id| state(id).is_none()).cloned().collect(),
+            missing: members
+                .iter()
+                .filter(|id| state(id).is_some() && !resident.contains(id))
+                .cloned()
+                .collect(),
+            unknown: members
+                .iter()
+                .filter(|id| state(id).is_none())
+                .cloned()
+                .collect(),
             resident,
             reason: match &target {
                 Some(t) => format!("{alias}: {t} resident"),
@@ -276,7 +313,9 @@ impl Proxy {
 }
 
 fn ctx_of(m: &router::Model) -> i64 {
-    router::per_slot_context(&m.args).or(m.context_length).unwrap_or(0)
+    router::per_slot_context(&m.args)
+        .or(m.context_length)
+        .unwrap_or(0)
 }
 
 /// The router-shaped card GET /v1/models serves for `auto` and the tiers,
@@ -284,7 +323,9 @@ fn ctx_of(m: &router::Model) -> i64 {
 /// consume it unchanged.
 fn alias_card(decision: &Decision, id: &str, upstream: &str, config_value: &Value) -> Value {
     let card = decision.card.as_ref();
-    let status = card.map(|c| c.state.clone()).unwrap_or_else(|| "unloaded".into());
+    let status = card
+        .map(|c| c.state.clone())
+        .unwrap_or_else(|| "unloaded".into());
     let name = if id == "auto" {
         format!("Auto Router ({upstream})")
     } else {
@@ -356,7 +397,10 @@ struct LeaseState {
 
 impl LeaseState {
     fn new() -> LeaseState {
-        LeaseState { inner: Mutex::new(HashMap::new()), waiters: AtomicUsize::new(0) }
+        LeaseState {
+            inner: Mutex::new(HashMap::new()),
+            waiters: AtomicUsize::new(0),
+        }
     }
 }
 
@@ -392,7 +436,10 @@ fn live_leases(leases: &mut HashMap<String, Lease>, model: Option<&str>) -> Vec<
 /// everyone but their holder).
 fn uuid_v4() -> String {
     let mut b = [0u8; 16];
-    if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_err() {
+    if std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut b))
+        .is_err()
+    {
         // Never happens on a box with a kernel; the fallback only has to be
         // unique enough for a loopback arbiter.
         let seed = now_ms() ^ (std::process::id() as u64) << 32;
@@ -520,7 +567,11 @@ fn handle_conn(stream: TcpStream, proxy: &Proxy) -> io::Result<()> {
     // The cap binds DURING the read: read_line alone would grow the buffer
     // without bound for a line that never ends. Take stops at the cap, and the
     // over-cap line is refused below.
-    if (&mut reader).take(MAX_LINE as u64 + 1).read_line(&mut req_line)? == 0 {
+    if (&mut reader)
+        .take(MAX_LINE as u64 + 1)
+        .read_line(&mut req_line)?
+        == 0
+    {
         return Ok(());
     }
     if req_line.len() > MAX_LINE {
@@ -535,7 +586,9 @@ fn handle_conn(stream: TcpStream, proxy: &Proxy) -> io::Result<()> {
     let mut head_len = 0usize;
     loop {
         let mut line = String::new();
-        let n = (&mut reader).take(MAX_LINE as u64 + 1).read_line(&mut line)?;
+        let n = (&mut reader)
+            .take(MAX_LINE as u64 + 1)
+            .read_line(&mut line)?;
         if n == 0 || line == "\r\n" || line == "\n" {
             break;
         }
@@ -555,20 +608,36 @@ fn handle_conn(stream: TcpStream, proxy: &Proxy) -> io::Result<()> {
         // answer write simply fails on a socket that is already gone.)
         Err((status, message)) => {
             log(&format!("req: {method} {path} {status} {message}"));
-            let _ = write_json(reader.get_mut(), status, &json!({"error": {"message": message, "type": "invalid_request_error"}}));
+            let _ = write_json(
+                reader.get_mut(),
+                status,
+                &json!({"error": {"message": message, "type": "invalid_request_error"}}),
+            );
             drain_rest(&mut reader);
             return Ok(());
         }
     };
-    let req = Request { method, path, target, headers, body };
+    let req = Request {
+        method,
+        path,
+        target,
+        headers,
+        body,
+    };
 
     let started = Instant::now();
     let mut stream = reader.into_inner();
     let outcome = dispatch(&mut stream, proxy, &req);
     let secs = started.elapsed().as_secs_f64();
     match outcome {
-        Ok(what) => log(&format!("req: {} {} {} {:.1}s", req.method, req.path, what, secs)),
-        Err(what) => log(&format!("req: {} {} {} ({})", req.method, req.path, what.status, what.note)),
+        Ok(what) => log(&format!(
+            "req: {} {} {} {:.1}s",
+            req.method, req.path, what, secs
+        )),
+        Err(what) => log(&format!(
+            "req: {} {} {} ({})",
+            req.method, req.path, what.status, what.note
+        )),
     }
     let _ = stream.flush();
     Ok(())
@@ -584,7 +653,10 @@ struct Failed {
 /// body deserves: (413, over the ceiling) or (400, a chunk size that is not
 /// hex, or a size line past the per-line cap) -- dropping the connection
 /// instead reads as a dead router.
-fn read_body(reader: &mut BufReader<TcpStream>, headers: &[(String, String)]) -> Result<Vec<u8>, (u16, &'static str)> {
+fn read_body(
+    reader: &mut BufReader<TcpStream>,
+    headers: &[(String, String)],
+) -> Result<Vec<u8>, (u16, &'static str)> {
     let header = |name: &str| {
         headers
             .iter()
@@ -592,22 +664,29 @@ fn read_body(reader: &mut BufReader<TcpStream>, headers: &[(String, String)]) ->
             .map(|(_, v)| v.clone())
     };
     let broken = || (400u16, "could not read the request body");
-    if header("transfer-encoding").map(|v| v.to_lowercase().contains("chunked")).unwrap_or(false) {
+    if header("transfer-encoding")
+        .map(|v| v.to_lowercase().contains("chunked"))
+        .unwrap_or(false)
+    {
         let mut out = Vec::new();
         loop {
             let mut size_line = String::new();
             // The size line is a line the parser reads too: the cap binds
             // DURING the read, the same rule as the request head. A flood
             // with no newline would otherwise grow the buffer without bound.
-            let n = (&mut *reader).take(MAX_LINE as u64 + 1).read_line(&mut size_line).map_err(|_| broken())?;
+            let n = (&mut *reader)
+                .take(MAX_LINE as u64 + 1)
+                .read_line(&mut size_line)
+                .map_err(|_| broken())?;
             if n == 0 {
                 break;
             }
             if size_line.len() > MAX_LINE {
                 return Err((400, "chunk size line too large"));
             }
-            let size = usize::from_str_radix(size_line.trim().split(';').next().unwrap_or("").trim(), 16)
-                .map_err(|_| (400, "bad chunk size"))?;
+            let size =
+                usize::from_str_radix(size_line.trim().split(';').next().unwrap_or("").trim(), 16)
+                    .map_err(|_| (400, "bad chunk size"))?;
             if size == 0 {
                 break;
             }
@@ -625,7 +704,9 @@ fn read_body(reader: &mut BufReader<TcpStream>, headers: &[(String, String)]) ->
         }
         return Ok(out);
     }
-    let len = header("content-length").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let len = header("content-length")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
     if len == 0 {
         return Ok(Vec::new());
     }
@@ -690,7 +771,12 @@ fn dispatch(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<Stri
                 "fast": config::auto_fast(),
                 "switch_gib": config::switch_gib(),
             });
-            let mut data = vec![alias_card(&decision, "auto", &proxy.upstream, &config_value)];
+            let mut data = vec![alias_card(
+                &decision,
+                "auto",
+                &proxy.upstream,
+                &config_value,
+            )];
             for (alias, _) in config::tiers() {
                 let t = proxy.decide_tier(&alias, &models);
                 let mut card = alias_card(
@@ -762,9 +848,14 @@ fn dispatch(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<Stri
             Ok(what)
         }
         ("GET", "/health") => {
-            let up = http::request("GET", &format!("{}/health", proxy.upstream), None, Duration::from_secs(2))
-                .map(|r| r.ok())
-                .unwrap_or(false);
+            let up = http::request(
+                "GET",
+                &format!("{}/health", proxy.upstream),
+                None,
+                Duration::from_secs(2),
+            )
+            .map(|r| r.ok())
+            .unwrap_or(false);
             let status = if up { 200 } else { 503 };
             write_json(
                 stream,
@@ -774,12 +865,8 @@ fn dispatch(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<Stri
             .map_err(io_fail)?;
             Ok(format!("{status}"))
         }
-        ("POST", "/v1/chat/completions") | ("POST", "/v1/completions") => {
-            chat(stream, proxy, req)
-        }
-        ("POST", "/models/load") => {
-            model_load(stream, proxy, req)
-        }
+        ("POST", "/v1/chat/completions") | ("POST", "/v1/completions") => chat(stream, proxy, req),
+        ("POST", "/models/load") => model_load(stream, proxy, req),
         ("GET", "/v1/slots") | ("GET", "/slots") => {
             let view = proxy.slots_view_now();
             write_json(stream, 200, &view).map_err(io_fail)?;
@@ -789,7 +876,12 @@ fn dispatch(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<Stri
                 view.get("free").and_then(|v| v.as_u64()).unwrap_or(0)
             ))
         }
-        ("POST", p) if p.ends_with("/slots/claim") || p.ends_with("/slots/renew") || p.ends_with("/slots/release") || p.ends_with("/slots/wait") => {
+        ("POST", p)
+            if p.ends_with("/slots/claim")
+                || p.ends_with("/slots/renew")
+                || p.ends_with("/slots/release")
+                || p.ends_with("/slots/wait") =>
+        {
             lease_op(stream, proxy, req, p)
         }
         _ => {
@@ -799,7 +891,10 @@ fn dispatch(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<Stri
             let note = up.status.to_string();
             raw_response(stream, &mut up, None).map_err(io_fail)?;
             if !(200..300).contains(&up.status) {
-                return Err(Failed { status: up.status, note });
+                return Err(Failed {
+                    status: up.status,
+                    note,
+                });
             }
             Ok(what)
         }
@@ -830,13 +925,19 @@ struct Usage {
 fn usage_of(v: &Value) -> Option<Usage> {
     let u = v.get("usage")?;
     Some(Usage {
-        completion: u.get("completion_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+        completion: u
+            .get("completion_tokens")
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0),
         prompt: u.get("prompt_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
     })
 }
 
 fn io_fail(e: io::Error) -> Failed {
-    Failed { status: 502, note: e.to_string() }
+    Failed {
+        status: 502,
+        note: e.to_string(),
+    }
 }
 
 fn error_body(message: &str, code: Option<&str>) -> Value {
@@ -850,17 +951,29 @@ fn error_body(message: &str, code: Option<&str>) -> Value {
 /// The 503 for a tier with nothing resident: names what to load by hand (the
 /// node autorouter's tierEmptyError).
 fn tier_empty_error(t: &TierDecision) -> Failed {
-    let load = t.missing.iter().map(|id| format!("los load {id}")).collect::<Vec<_>>().join("  |  ");
+    let load = t
+        .missing
+        .iter()
+        .map(|id| format!("los load {id}"))
+        .collect::<Vec<_>>()
+        .join("  |  ");
     let mut parts = vec![format!("{}: no model of this tier is loaded.", t.alias)];
     if !t.missing.is_empty() {
-        parts.push(format!("Available but not loaded: {}. Load one: {}", t.missing.join(", "), load));
+        parts.push(format!(
+            "Available but not loaded: {}. Load one: {}",
+            t.missing.join(", "),
+            load
+        ));
     } else {
         parts.push("None of its models exist on the router.".into());
     }
     if !t.unknown.is_empty() {
         parts.push(format!("Not on the router: {}.", t.unknown.join(", ")));
     }
-    Failed { status: 503, note: format!("tier_empty {}", parts.join(" ")) }
+    Failed {
+        status: 503,
+        note: format!("tier_empty {}", parts.join(" ")),
+    }
 }
 
 fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, Failed> {
@@ -872,16 +985,27 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
             return Ok("400 invalid body".into());
         }
     };
-    let alias = parsed.get("model").and_then(|v| v.as_str()).map(String::from);
+    let alias = parsed
+        .get("model")
+        .and_then(|v| v.as_str())
+        .map(String::from);
     let models = proxy.models(false);
 
     // Resolve the alias: the body to forward, the model field to write back
     // into the response (None = concrete pass-through), the log label, and the
     // target for the x-autorouter-target header.
-    let (forward_body, rewrite, label, header_target): (Vec<u8>, Option<String>, String, Option<String>) = match alias.as_deref() {
+    let (forward_body, rewrite, label, header_target): (
+        Vec<u8>,
+        Option<String>,
+        String,
+        Option<String>,
+    ) = match alias.as_deref() {
         None => {
             // No model field: the node autorouter 404s it as an unknown model.
-            let msg = format!("unknown model 'null'; the auto router serves 'auto' plus every model of {}", proxy.upstream);
+            let msg = format!(
+                "unknown model 'null'; the auto router serves 'auto' plus every model of {}",
+                proxy.upstream
+            );
             write_json(stream, 404, &error_body(&msg, None)).map_err(io_fail)?;
             return Ok("404 no model".into());
         }
@@ -899,7 +1023,10 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
             }
             Err(msg) => {
                 write_json(stream, 503, &error_body(&msg, None)).map_err(io_fail)?;
-                return Err(Failed { status: 503, note: "route failed".into() });
+                return Err(Failed {
+                    status: 503,
+                    note: "route failed".into(),
+                });
             }
         },
         Some(a) if config::tiers().iter().any(|(alias, _)| alias == a) => {
@@ -907,8 +1034,12 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
             match t.target.clone() {
                 None => {
                     let f = tier_empty_error(&t);
-                    write_json(stream, f.status, &error_body(f.note.trim_start_matches("tier_empty "), Some("tier_empty")))
-                        .map_err(io_fail)?;
+                    write_json(
+                        stream,
+                        f.status,
+                        &error_body(f.note.trim_start_matches("tier_empty "), Some("tier_empty")),
+                    )
+                    .map_err(io_fail)?;
                     return Err(f);
                 }
                 Some(target) => {
@@ -927,8 +1058,16 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
             if models.iter().any(|m| m.id == a) {
                 (req.body.clone(), None, a.to_string(), Some(a.to_string()))
             } else {
-                let msg = format!("unknown model '{a}'; the auto router serves 'auto' plus every model of {}", proxy.upstream);
-                write_json(stream, 404, &json!({"error": {"message": msg, "type": "invalid_request_error"}})).map_err(io_fail)?;
+                let msg = format!(
+                    "unknown model '{a}'; the auto router serves 'auto' plus every model of {}",
+                    proxy.upstream
+                );
+                write_json(
+                    stream,
+                    404,
+                    &json!({"error": {"message": msg, "type": "invalid_request_error"}}),
+                )
+                .map_err(io_fail)?;
                 return Ok(format!("404 unknown {a}"));
             }
         }
@@ -941,17 +1080,27 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
     let mut usage = None;
     let outcome = match &rewrite {
         Some(alias) if up.status == 200 && up.is_event_stream() => {
-            usage = sse_rewrite(stream, &mut up, alias, header_target.as_deref()).map_err(io_fail)?;
+            usage =
+                sse_rewrite(stream, &mut up, alias, header_target.as_deref()).map_err(io_fail)?;
             format!("{} {}", label, up.status)
         }
         Some(alias) if up.status == 200 => {
             let body = up.read_whole().map_err(io_fail)?;
-            let mut obj: Value = serde_json::from_slice(&body).map_err(|e| io_fail(io::Error::other(e)))?;
+            let mut obj: Value =
+                serde_json::from_slice(&body).map_err(|e| io_fail(io::Error::other(e)))?;
             usage = usage_of(&obj);
             obj["model"] = json!(alias);
             let out = serde_json::to_vec(&obj).map_err(|e| io_fail(io::Error::other(e)))?;
             let len = out.len().to_string();
-            write_head(stream, &up.status_line, &up.headers, Some(&len), false, header_target.as_deref()).map_err(io_fail)?;
+            write_head(
+                stream,
+                &up.status_line,
+                &up.headers,
+                Some(&len),
+                false,
+                header_target.as_deref(),
+            )
+            .map_err(io_fail)?;
             stream.write_all(&out).map_err(io_fail)?;
             stream.flush().map_err(io_fail)?;
             format!("{} {}", label, up.status)
@@ -976,7 +1125,11 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
 /// self-heal calls this).
 fn model_load(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, Failed> {
     let parsed: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
-    let id = parsed.get("model").and_then(|v| v.as_str()).unwrap_or("auto").to_string();
+    let id = parsed
+        .get("model")
+        .and_then(|v| v.as_str())
+        .unwrap_or("auto")
+        .to_string();
     if id != "auto" && !config::tiers().iter().any(|(a, _)| *a == id) {
         let mut up = forward(proxy, req, "/models/load", &req.body)?;
         let status = up.status;
@@ -988,8 +1141,12 @@ fn model_load(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<St
         match t.target {
             None => {
                 let f = tier_empty_error(&t);
-                write_json(stream, f.status, &error_body(f.note.trim_start_matches("tier_empty "), Some("tier_empty")))
-                    .map_err(io_fail)?;
+                write_json(
+                    stream,
+                    f.status,
+                    &error_body(f.note.trim_start_matches("tier_empty "), Some("tier_empty")),
+                )
+                .map_err(io_fail)?;
                 return Err(f);
             }
             Some(target) => {
@@ -1007,7 +1164,10 @@ fn model_load(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<St
     let decision = proxy.decide(&proxy.models(false));
     if !decision.candidates.is_empty() {
         let target = decision.target.clone().unwrap_or_default();
-        let status = decision.card.map(|c| c.state).unwrap_or_else(|| "loaded".into());
+        let status = decision
+            .card
+            .map(|c| c.state)
+            .unwrap_or_else(|| "loaded".into());
         write_json(
             stream,
             200,
@@ -1016,12 +1176,24 @@ fn model_load(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<St
         .map_err(io_fail)?;
         return Ok(format!("load auto already-resident {target}"));
     }
-    let def = overrides::read().default.unwrap_or_else(config::auto_default);
+    let def = overrides::read()
+        .default
+        .unwrap_or_else(config::auto_default);
     let body = json!({"model": def}).to_string();
     // A non-2xx is NOT an error: an already-loading or already-resident model
     // still ends up loaded; the client polls.
-    let _ = http::request("POST", &format!("{}/models/load", proxy.upstream), Some(&body), Duration::from_secs(10));
-    write_json(stream, 202, &json!({"model": def, "status": "loading", "action": "load-requested"})).map_err(io_fail)?;
+    let _ = http::request(
+        "POST",
+        &format!("{}/models/load", proxy.upstream),
+        Some(&body),
+        Duration::from_secs(10),
+    );
+    write_json(
+        stream,
+        202,
+        &json!({"model": def, "status": "loading", "action": "load-requested"}),
+    )
+    .map_err(io_fail)?;
     Ok(format!("load auto loading {def} 202"))
 }
 
@@ -1046,7 +1218,9 @@ impl Proxy {
         let decision = self.decide(&models);
         let card = decision.card.as_ref();
         let arg = |flag: &str| card.and_then(|c| router::arg_value(&c.args, flag));
-        let port = arg("--port").or_else(|| arg("-p")).and_then(|v| v.parse::<u32>().ok());
+        let port = arg("--port")
+            .or_else(|| arg("-p"))
+            .and_then(|v| v.parse::<u32>().ok());
         let total = arg("--parallel")
             .or_else(|| arg("-np"))
             .and_then(|v| v.parse::<usize>().ok())
@@ -1055,7 +1229,9 @@ impl Proxy {
         // Only a loaded card is worth probing: reading a sleeping model's
         // slots would wake it and take GPU memory for nothing.
         let busy = match card {
-            Some(c) if c.state == "loaded" => router::probe_slots(&self.upstream, &c.id, Duration::from_secs(2)).map(|s| s.busy),
+            Some(c) if c.state == "loaded" => {
+                router::probe_slots(&self.upstream, &c.id, Duration::from_secs(2)).map(|s| s.busy)
+            }
             _ => None,
         };
         let held = live_leases(leases, card.map(|c| c.id.as_str()));
@@ -1064,7 +1240,11 @@ impl Proxy {
         // one of those busy slots. The default counts leases only;
         // "lease+busy" takes the larger of the two (conservative, never
         // double-counts).
-        let used = if config::slots_account_lease_busy() { leased.max(busy.unwrap_or(0)) } else { leased };
+        let used = if config::slots_account_lease_busy() {
+            leased.max(busy.unwrap_or(0))
+        } else {
+            leased
+        };
         let headroom = config::slot_headroom();
         let serving = card.is_some();
         let now = now_ms();
@@ -1108,22 +1288,30 @@ impl Proxy {
 
         // A held token renews: the same slot, a new expiry, new labels.
         if let Some(token) = body.get("token").and_then(|v| v.as_str())
-            && let Some(l) = leases.get_mut(token) {
+            && let Some(l) = leases.get_mut(token)
+        {
             l.expires = now + ttl;
             l.client = client;
             l.kind = kind;
             l.pane = pane;
             let lease = l.clone();
             let view = self.slots_view(&mut leases);
-            return Ok(json!({"granted": true, "renewed": true, "lease": public_lease(&lease), "view": view}));
+            return Ok(
+                json!({"granted": true, "renewed": true, "lease": public_lease(&lease), "view": view}),
+            );
         }
 
         let view = self.slots_view(&mut leases);
         if view.get("serving").and_then(|v| v.as_bool()) != Some(true) {
-            let model = view.get("model").and_then(|v| v.as_str()).unwrap_or("the default");
+            let model = view
+                .get("model")
+                .and_then(|v| v.as_str())
+                .unwrap_or("the default");
             return Err(LeaseError {
                 status: 503,
-                message: format!("no resident chat model to lease from; the next request loads {model}"),
+                message: format!(
+                    "no resident chat model to lease from; the next request loads {model}"
+                ),
                 code: "not_serving".into(),
                 view: Some(view),
             });
@@ -1131,12 +1319,17 @@ impl Proxy {
         let free = view.get("free").and_then(|v| v.as_u64()).unwrap_or(0);
         if free < 1 {
             let model = view.get("model").and_then(|v| v.as_str()).unwrap_or("?");
-            let total = view.get("total_slots").and_then(|v| v.as_u64()).unwrap_or(0);
+            let total = view
+                .get("total_slots")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
             let leased = view.get("leased").and_then(|v| v.as_u64()).unwrap_or(0);
             let headroom = view.get("headroom").and_then(|v| v.as_u64()).unwrap_or(0);
             return Err(LeaseError {
                 status: 409,
-                message: format!("no free slot: {model} has {total} slots, {leased} leased, {headroom} held back as headroom"),
+                message: format!(
+                    "no free slot: {model} has {total} slots, {leased} leased, {headroom} held back as headroom"
+                ),
                 code: "no_free_slot".into(),
                 view: Some(view),
             });
@@ -1149,12 +1342,28 @@ impl Proxy {
                 view: None,
             });
         }
-        let model = view.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let lease = Lease { token: uuid_v4(), client, pane, kind, model, at: now, expires: now + ttl };
+        let model = view
+            .get("model")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let lease = Lease {
+            token: uuid_v4(),
+            client,
+            pane,
+            kind,
+            model,
+            at: now,
+            expires: now + ttl,
+        };
         log(&format!(
             "lease: claim {}{} {} {} free={}",
             lease.client,
-            lease.pane.as_ref().map(|p| format!("@{p}")).unwrap_or_default(),
+            lease
+                .pane
+                .as_ref()
+                .map(|p| format!("@{p}"))
+                .unwrap_or_default(),
             lease.kind,
             lease.model,
             free - 1
@@ -1233,7 +1442,10 @@ fn trim_field(v: Option<&Value>, max: usize) -> Option<String> {
 /// The `token` field: an array of tokens or a single string.
 fn tokens_of(body: &Value) -> Vec<String> {
     match body.get("token") {
-        Some(Value::Array(arr)) => arr.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect(),
         Some(v) => v.as_str().map(|s| vec![s.to_string()]).unwrap_or_default(),
         None => Vec::new(),
     }
@@ -1242,7 +1454,12 @@ fn tokens_of(body: &Value) -> Vec<String> {
 /// POST /v1/slots/{claim,renew,release,wait}. The wait queue holds the
 /// connection open and hands out the lease that frees up; a client that goes
 /// away takes its place in the queue out.
-fn lease_op(stream: &mut TcpStream, proxy: &Proxy, req: &Request, path: &str) -> Result<String, Failed> {
+fn lease_op(
+    stream: &mut TcpStream,
+    proxy: &Proxy,
+    req: &Request,
+    path: &str,
+) -> Result<String, Failed> {
     let body: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
     match path {
         p if p.ends_with("/claim") => {
@@ -1254,7 +1471,10 @@ fn lease_op(stream: &mut TcpStream, proxy: &Proxy, req: &Request, path: &str) ->
                         reply["slots"] = view.clone();
                     }
                     write_json(stream, e.status, &reply).map_err(io_fail)?;
-                    return Err(Failed { status: e.status, note: format!("claim {}", e.code) });
+                    return Err(Failed {
+                        status: e.status,
+                        note: format!("claim {}", e.code),
+                    });
                 }
             };
             write_json(stream, 200, &out).map_err(io_fail)?;
@@ -1263,7 +1483,13 @@ fn lease_op(stream: &mut TcpStream, proxy: &Proxy, req: &Request, path: &str) ->
         p if p.ends_with("/renew") => {
             let out = proxy.renew(&body);
             write_json(stream, 200, &out).map_err(io_fail)?;
-            Ok(format!("lease renew gone={}", out.get("gone").and_then(|g| g.as_array()).map(|a| a.len()).unwrap_or(0)))
+            Ok(format!(
+                "lease renew gone={}",
+                out.get("gone")
+                    .and_then(|g| g.as_array())
+                    .map(|a| a.len())
+                    .unwrap_or(0)
+            ))
         }
         p if p.ends_with("/release") => {
             let (released, gone, view) = proxy.release(&body);
@@ -1275,10 +1501,18 @@ fn lease_op(stream: &mut TcpStream, proxy: &Proxy, req: &Request, path: &str) ->
                         &json!({"error": {"message": "unknown or already expired lease token", "type": "auto_router_error", "code": "no_lease"}, "gone": gone}),
                     )
                     .map_err(io_fail)?;
-                    Err(Failed { status: 404, note: "release unknown token".into() })
+                    Err(Failed {
+                        status: 404,
+                        note: "release unknown token".into(),
+                    })
                 }
                 Some(view) => {
-                    write_json(stream, 200, &json!({"released": released, "gone": gone, "view": view})).map_err(io_fail)?;
+                    write_json(
+                        stream,
+                        200,
+                        &json!({"released": released, "gone": gone, "view": view}),
+                    )
+                    .map_err(io_fail)?;
                     Ok("lease release".into())
                 }
             }
@@ -1304,13 +1538,18 @@ fn lease_op(stream: &mut TcpStream, proxy: &Proxy, req: &Request, path: &str) ->
                 if started.elapsed().as_millis() as u64 >= deadline {
                     let view = proxy.slots_view_now();
                     let model = view.get("model").and_then(|v| v.as_str()).unwrap_or("null");
-                    let total = view.get("total_slots").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let total = view
+                        .get("total_slots")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
                     let leased = view.get("leased").and_then(|v| v.as_u64()).unwrap_or(0);
                     let headroom = view.get("headroom").and_then(|v| v.as_u64()).unwrap_or(0);
                     let secs = started.elapsed().as_secs();
                     break Some(Err(LeaseError {
                         status: 408,
-                        message: format!("no free slot after {secs}s: {model} has {total} slots, {leased} leased, {headroom} headroom"),
+                        message: format!(
+                            "no free slot after {secs}s: {model} has {total} slots, {leased} leased, {headroom} headroom"
+                        ),
                         code: "wait_timeout".into(),
                         view: Some(view),
                     }));
@@ -1330,7 +1569,10 @@ fn lease_op(stream: &mut TcpStream, proxy: &Proxy, req: &Request, path: &str) ->
                         reply["slots"] = view.clone();
                     }
                     write_json(stream, e.status, &reply).map_err(io_fail)?;
-                    Err(Failed { status: e.status, note: format!("wait {}", e.code) })
+                    Err(Failed {
+                        status: e.status,
+                        note: format!("wait {}", e.code),
+                    })
                 }
             }
         }
@@ -1341,7 +1583,9 @@ fn lease_op(stream: &mut TcpStream, proxy: &Proxy, req: &Request, path: &str) ->
 /// that times out means "nothing sent, still waiting"; a closed connection (or
 /// a read error) means the client left.
 fn client_gone(stream: &TcpStream) -> bool {
-    stream.set_read_timeout(Some(Duration::from_millis(100))).ok();
+    stream
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .ok();
     let mut probe = [0u8; 1];
     match stream.try_clone() {
         Ok(mut s) => match s.read(&mut probe) {
@@ -1377,11 +1621,16 @@ struct Upstream {
 
 impl Upstream {
     fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
     }
 
     fn is_event_stream(&self) -> bool {
-        self.header("content-type").map(|v| v.to_lowercase().contains("text/event-stream")).unwrap_or(false)
+        self.header("content-type")
+            .map(|v| v.to_lowercase().contains("text/event-stream"))
+            .unwrap_or(false)
     }
 
     /// The whole body, whatever the framing (only for responses small enough
@@ -1392,7 +1641,9 @@ impl Upstream {
     /// control API and the replay.
     fn read_whole(&mut self) -> io::Result<Vec<u8>> {
         if self.chunked {
-            let mut dec = ChunkDecoder { reader: &mut self.reader };
+            let mut dec = ChunkDecoder {
+                reader: &mut self.reader,
+            };
             let mut out = Vec::new();
             while let Some(chunk) = dec.next_chunk()? {
                 out.extend_from_slice(&chunk);
@@ -1439,19 +1690,34 @@ fn forward(proxy: &Proxy, req: &Request, target: &str, body: &[u8]) -> Result<Up
         .to_socket_addrs()
         .map_err(io_fail)?
         .next()
-        .ok_or_else(|| io_fail(io::Error::new(io::ErrorKind::AddrNotAvailable, "cannot resolve the router")))?;
+        .ok_or_else(|| {
+            io_fail(io::Error::new(
+                io::ErrorKind::AddrNotAvailable,
+                "cannot resolve the router",
+            ))
+        })?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(io_fail)?;
-    stream.set_read_timeout(Some(UPSTREAM_TIMEOUT)).map_err(io_fail)?;
-    stream.set_write_timeout(Some(UPSTREAM_TIMEOUT)).map_err(io_fail)?;
+    stream
+        .set_read_timeout(Some(UPSTREAM_TIMEOUT))
+        .map_err(io_fail)?;
+    stream
+        .set_write_timeout(Some(UPSTREAM_TIMEOUT))
+        .map_err(io_fail)?;
     stream.set_nodelay(true).ok();
 
-    let mut head = format!("{} {target} HTTP/1.1\r\nHost: {host}:{port}\r\n", req.method);
+    let mut head = format!(
+        "{} {target} HTTP/1.1\r\nHost: {host}:{port}\r\n",
+        req.method
+    );
     for name in ["content-type", "accept", "authorization"] {
         if let Some(v) = req.header(name) {
             head.push_str(&format!("{name}: {v}\r\n"));
         }
     }
-    head.push_str(&format!("Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()));
+    head.push_str(&format!(
+        "Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    ));
     stream.write_all(head.as_bytes()).map_err(io_fail)?;
     stream.write_all(body).map_err(io_fail)?;
     stream.flush().map_err(io_fail)?;
@@ -1462,47 +1728,88 @@ fn forward(proxy: &Proxy, req: &Request, target: &str, body: &[u8]) -> Result<Up
     // anything answering in its place -- that never sends a newline cannot
     // grow the daemon's read buffer without bound.
     let mut status_line = String::new();
-    if (&mut reader).take(MAX_LINE as u64 + 1).read_line(&mut status_line).map_err(io_fail)? == 0 {
-        return Err(Failed { status: 502, note: "the router closed before answering".into() });
+    if (&mut reader)
+        .take(MAX_LINE as u64 + 1)
+        .read_line(&mut status_line)
+        .map_err(io_fail)?
+        == 0
+    {
+        return Err(Failed {
+            status: 502,
+            note: "the router closed before answering".into(),
+        });
     }
     if status_line.len() > MAX_LINE {
-        return Err(Failed { status: 502, note: "the router's status line is too large".into() });
+        return Err(Failed {
+            status: 502,
+            note: "the router's status line is too large".into(),
+        });
     }
-    let status = status_line.split_whitespace().nth(1).and_then(|c| c.parse::<u16>().ok()).unwrap_or(502);
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse::<u16>().ok())
+        .unwrap_or(502);
     let mut headers: Vec<(String, String)> = Vec::new();
     let mut head_len = 0usize;
     loop {
         let mut line = String::new();
-        let n = (&mut reader).take(MAX_LINE as u64 + 1).read_line(&mut line).map_err(io_fail)?;
+        let n = (&mut reader)
+            .take(MAX_LINE as u64 + 1)
+            .read_line(&mut line)
+            .map_err(io_fail)?;
         if n == 0 || line == "\r\n" || line == "\n" {
             break;
         }
         head_len += n;
         if line.len() > MAX_LINE || head_len > MAX_HEAD_TOTAL {
-            return Err(Failed { status: 502, note: "the router's response head is too large".into() });
+            return Err(Failed {
+                status: 502,
+                note: "the router's response head is too large".into(),
+            });
         }
         if let Some((k, v)) = line.split_once(':') {
             headers.push((k.trim().to_string(), v.trim().to_string()));
         }
     }
-    let chunked = headers
-        .iter()
-        .any(|(k, v)| k.eq_ignore_ascii_case("transfer-encoding") && v.to_lowercase().contains("chunked"));
+    let chunked = headers.iter().any(|(k, v)| {
+        k.eq_ignore_ascii_case("transfer-encoding") && v.to_lowercase().contains("chunked")
+    });
     let content_length = headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
         .and_then(|(_, v)| v.parse::<usize>().ok());
-    Ok(Upstream { status, status_line, headers, chunked, content_length, reader })
+    Ok(Upstream {
+        status,
+        status_line,
+        headers,
+        chunked,
+        content_length,
+        reader,
+    })
 }
 
 /// Copy an upstream response to the client as it came: the status line and
 /// headers verbatim (connection forced to close, the target header added when
 /// known), the body in its own framing -- chunk by chunk for a stream.
 fn raw_response(stream: &mut TcpStream, up: &mut Upstream, target: Option<&str>) -> io::Result<()> {
-    let content_length = if up.chunked { None } else { up.content_length.map(|n| n.to_string()) };
-    write_head(stream, &up.status_line, &up.headers, content_length.as_deref(), up.chunked, target)?;
+    let content_length = if up.chunked {
+        None
+    } else {
+        up.content_length.map(|n| n.to_string())
+    };
+    write_head(
+        stream,
+        &up.status_line,
+        &up.headers,
+        content_length.as_deref(),
+        up.chunked,
+        target,
+    )?;
     if up.chunked {
-        let mut dec = ChunkDecoder { reader: &mut up.reader };
+        let mut dec = ChunkDecoder {
+            reader: &mut up.reader,
+        };
         while let Some(chunk) = dec.next_chunk()? {
             write_chunk(stream, &chunk)?;
         }
@@ -1526,7 +1833,10 @@ fn raw_response(stream: &mut TcpStream, up: &mut Upstream, target: Option<&str>)
             left -= n;
         }
         if up.content_length.is_some() && left > 0 {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the router closed mid-body"));
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the router closed mid-body",
+            ));
         }
     }
     stream.flush()
@@ -1569,7 +1879,8 @@ fn write_head(
 }
 
 fn write_json(stream: &mut TcpStream, status: u16, value: &Value) -> io::Result<()> {
-    let body = serde_json::to_vec(value).unwrap_or_else(|_| br#"{"error":{"message":"serialization"}}"#.to_vec());
+    let body = serde_json::to_vec(value)
+        .unwrap_or_else(|_| br#"{"error":{"message":"serialization"}}"#.to_vec());
     let head = format!(
         "HTTP/1.1 {status} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
         reason(status),
@@ -1612,15 +1923,18 @@ impl<R: BufRead> ChunkDecoder<'_, R> {
         // DURING the read, the same rule the request side keeps -- an
         // upstream that never sends a newline cannot grow the buffer without
         // bound.
-        let n = (&mut *self.reader).take(MAX_LINE as u64 + 1).read_line(&mut size_line)?;
+        let n = (&mut *self.reader)
+            .take(MAX_LINE as u64 + 1)
+            .read_line(&mut size_line)?;
         if n == 0 {
             return Ok(None);
         }
         if size_line.len() > MAX_LINE {
             return Err(bad_request("chunk size line too large"));
         }
-        let size = usize::from_str_radix(size_line.trim().split(';').next().unwrap_or("").trim(), 16)
-            .map_err(|_| bad_request("bad chunk size"))?;
+        let size =
+            usize::from_str_radix(size_line.trim().split(';').next().unwrap_or("").trim(), 16)
+                .map_err(|_| bad_request("bad chunk size"))?;
         if size == 0 {
             return Ok(None);
         }
@@ -1656,9 +1970,16 @@ fn write_chunk_end(stream: &mut TcpStream) -> io::Result<()> {
 /// payload is a JSON object gets obj.model = alias; "[DONE]" and every other
 /// line pass through untouched. The usage object, when the stream carries one,
 /// is the last one seen -- the request log's token figure.
-fn sse_rewrite(stream: &mut TcpStream, up: &mut Upstream, alias: &str, target: Option<&str>) -> io::Result<Option<Usage>> {
+fn sse_rewrite(
+    stream: &mut TcpStream,
+    up: &mut Upstream,
+    alias: &str,
+    target: Option<&str>,
+) -> io::Result<Option<Usage>> {
     write_head(stream, &up.status_line, &up.headers, None, true, target)?;
-    let mut dec = ChunkDecoder { reader: &mut up.reader };
+    let mut dec = ChunkDecoder {
+        reader: &mut up.reader,
+    };
     let mut line_buf = String::new();
     let mut usage = None;
     while let Some(chunk) = dec.next_chunk()? {
@@ -1699,5 +2020,8 @@ fn rewrite_sse_line(line: &str, alias: &str, usage: &mut Option<Usage>) -> Strin
         *usage = Some(u);
     }
     obj["model"] = json!(alias);
-    format!("data: {}\n", serde_json::to_string(&obj).unwrap_or_else(|_| payload.to_string()))
+    format!(
+        "data: {}\n",
+        serde_json::to_string(&obj).unwrap_or_else(|_| payload.to_string())
+    )
 }

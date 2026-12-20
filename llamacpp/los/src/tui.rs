@@ -44,7 +44,9 @@ const TTS_ID: &str = "kokoro";
 // label yet -- a pane running another agent (opencode, pi) never loses its
 // label to los.
 fn claim_resources_agent() {
-    let Ok(pane) = std::env::var("HERDR_PANE_ID") else { return };
+    let Ok(pane) = std::env::var("HERDR_PANE_ID") else {
+        return;
+    };
     if pane.is_empty() {
         return;
     }
@@ -170,7 +172,9 @@ impl App {
     /// row follows the same rules with its single slot. Within a group the id
     /// breaks ties, case-insensitive.
     fn rows(&self) -> Vec<Row> {
-        let Some(snap) = &self.snap else { return Vec::new() };
+        let Some(snap) = &self.snap else {
+            return Vec::new();
+        };
         let filter = self.filter.to_lowercase();
         let mut rows: Vec<Row> = Vec::new();
         for m in &snap.models {
@@ -182,13 +186,29 @@ impl App {
             } else {
                 m.state.clone()
             };
-            rows.push(Row { id: m.id.clone(), is_tts: false, state, model: Some(m.clone()) });
+            rows.push(Row {
+                id: m.id.clone(),
+                is_tts: false,
+                state,
+                model: Some(m.clone()),
+            });
         }
         if let Some(t) = &snap.tts
             && (filter.is_empty() || TTS_ID.contains(&filter))
         {
-            let state = if t.busy > 0 { "busy" } else if t.loaded { "loaded" } else { "unloaded" };
-            rows.push(Row { id: TTS_ID.into(), is_tts: true, state: state.to_string(), model: None });
+            let state = if t.busy > 0 {
+                "busy"
+            } else if t.loaded {
+                "loaded"
+            } else {
+                "unloaded"
+            };
+            rows.push(Row {
+                id: TTS_ID.into(),
+                is_tts: true,
+                state: state.to_string(),
+                model: None,
+            });
         }
         let measured = &snap.measured;
         let tts = snap.tts.as_ref();
@@ -208,7 +228,9 @@ impl App {
             // (busy, total) for the seat: the loaded model's slot probe, or
             // Kokoro's single slot while it is resident.
             let (busy, total) = match &r.model {
-                Some(m) if m.state == "loaded" => m.slots.map(|s| (s.busy, s.total)).unwrap_or((0, 0)),
+                Some(m) if m.state == "loaded" => {
+                    m.slots.map(|s| (s.busy, s.total)).unwrap_or((0, 0))
+                }
                 None if matches!(r.state.as_str(), "loaded" | "busy") => {
                     tts.map(|t| (t.busy.min(1) as usize, 1)).unwrap_or((0, 1))
                 }
@@ -252,7 +274,10 @@ impl App {
 
     fn visible_index(&self) -> usize {
         let rows = self.rows();
-        rows.iter().position(|r| r.id == self.selected).unwrap_or(0).min(rows.len().saturating_sub(1))
+        rows.iter()
+            .position(|r| r.id == self.selected)
+            .unwrap_or(0)
+            .min(rows.len().saturating_sub(1))
     }
 
     fn fetch(&mut self) {
@@ -264,9 +289,15 @@ impl App {
         // the menu labels and the preview stay honest after any edit (by us or
         // by hand).
         self.overrides = overrides::read();
-        match api::call(&config::socket_path(), json!({"op": "status"}), Duration::from_secs(2)) {
+        match api::call(
+            &config::socket_path(),
+            json!({"op": "status"}),
+            Duration::from_secs(2),
+        ) {
             Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
-                if let Ok(s) = serde_json::from_value(v.get("snapshot").cloned().unwrap_or_default()) {
+                if let Ok(s) =
+                    serde_json::from_value(v.get("snapshot").cloned().unwrap_or_default())
+                {
                     self.snap = Some(s);
                     self.daemon_up = true;
                 }
@@ -310,14 +341,28 @@ impl App {
         let snap = self.snap.clone();
         for (id, is_tts) in &ids {
             let resident = if *is_tts {
-                snap.as_ref().and_then(|s| s.tts.as_ref()).map(|t| t.loaded).unwrap_or(false)
+                snap.as_ref()
+                    .and_then(|s| s.tts.as_ref())
+                    .map(|t| t.loaded)
+                    .unwrap_or(false)
             } else {
                 snap.as_ref()
-                    .and_then(|s| s.models.iter().find(|m| &m.id == id).map(|m| matches!(m.state.as_str(), "loaded" | "sleeping")))
+                    .and_then(|s| {
+                        s.models
+                            .iter()
+                            .find(|m| &m.id == id)
+                            .map(|m| matches!(m.state.as_str(), "loaded" | "sleeping"))
+                    })
                     .unwrap_or(false)
             };
             if *is_tts {
-                ops.push(Op::Tts { action: if resident { "unload".into() } else { "load".into() } });
+                ops.push(Op::Tts {
+                    action: if resident {
+                        "unload".into()
+                    } else {
+                        "load".into()
+                    },
+                });
             } else if resident {
                 ops.push(Op::Unload { id: id.clone() });
             } else {
@@ -345,7 +390,8 @@ impl App {
         std::thread::spawn(move || {
             let socket = config::socket_path();
             let url = config::router_url();
-            let via_daemon = api::call(&socket, json!({"op": "ping"}), Duration::from_secs(1)).is_ok();
+            let via_daemon =
+                api::call(&socket, json!({"op": "ping"}), Duration::from_secs(1)).is_ok();
 
             // Unloads and kokoro first, one at a time; then loads in rounds of
             // LOS_LOAD_PARALLEL. A failed load stops the batch: the cause is
@@ -397,11 +443,21 @@ impl App {
     /// entry and its label hang off this.
     fn resident_of(&self, id: &str, is_tts: bool) -> bool {
         if is_tts {
-            return self.snap.as_ref().and_then(|s| s.tts.as_ref()).map(|t| t.loaded).unwrap_or(false);
+            return self
+                .snap
+                .as_ref()
+                .and_then(|s| s.tts.as_ref())
+                .map(|t| t.loaded)
+                .unwrap_or(false);
         }
         self.snap
             .as_ref()
-            .and_then(|s| s.models.iter().find(|m| m.id == id).map(|m| matches!(m.state.as_str(), "loaded" | "sleeping")))
+            .and_then(|s| {
+                s.models
+                    .iter()
+                    .find(|m| m.id == id)
+                    .map(|m| matches!(m.state.as_str(), "loaded" | "sleeping"))
+            })
             .unwrap_or(false)
     }
 
@@ -412,9 +468,15 @@ impl App {
             return;
         }
         let rows = self.rows();
-        let Some(row) = rows.get(self.visible_index()) else { return };
+        let Some(row) = rows.get(self.visible_index()) else {
+            return;
+        };
         let resident = self.resident_of(&row.id, row.is_tts);
-        let mut options = vec![if resident { Action::Unload } else { Action::Load }];
+        let mut options = vec![if resident {
+            Action::Unload
+        } else {
+            Action::Load
+        }];
         if !row.is_tts {
             options.push(Action::SetDefault);
             options.push(Action::ToggleAutoload);
@@ -425,7 +487,11 @@ impl App {
             options.push(Action::Delete);
         }
         self.show_help = false;
-        self.menu = Some(Menu { id: row.id.clone(), options, sel: 0 });
+        self.menu = Some(Menu {
+            id: row.id.clone(),
+            options,
+            sel: 0,
+        });
     }
 
     /// One menu entry's label, reflecting the current override state. The
@@ -500,17 +566,32 @@ impl App {
             Action::Delete => {
                 // The busy check here, not at run time: the confirmation would
                 // otherwise promise a delete the daemon refuses mid-generation.
-                let model = self.snap.as_ref().and_then(|s| s.models.iter().find(|m| m.id == menu.id));
-                if model.map(|m| m.state == "loaded" && m.slots.map(|s| s.busy > 0).unwrap_or(false)).unwrap_or(false) {
-                    self.status = format!("{} is generating -- wait for the request to finish", menu.id);
+                let model = self
+                    .snap
+                    .as_ref()
+                    .and_then(|s| s.models.iter().find(|m| m.id == menu.id));
+                if model
+                    .map(|m| m.state == "loaded" && m.slots.map(|s| s.busy > 0).unwrap_or(false))
+                    .unwrap_or(false)
+                {
+                    self.status = format!(
+                        "{} is generating -- wait for the request to finish",
+                        menu.id
+                    );
                     return;
                 }
                 let path = model
                     .and_then(|m| router::arg(&m.args, "--model"))
                     .unwrap_or("(path unknown)")
                     .to_string();
-                let bytes = model.map(|m| router::model_files_bytes(&m.args, &menu.id)).unwrap_or(0);
-                self.confirm = Some(Confirm { id: menu.id, path, bytes });
+                let bytes = model
+                    .map(|m| router::model_files_bytes(&m.args, &menu.id))
+                    .unwrap_or(0);
+                self.confirm = Some(Confirm {
+                    id: menu.id,
+                    path,
+                    bytes,
+                });
             }
             _ => {
                 let mut ov = overrides::read();
@@ -521,7 +602,10 @@ impl App {
                             format!("{} is no longer the auto default", menu.id)
                         } else {
                             ov.default = Some(menu.id.clone());
-                            format!("{} is now the auto default -- auto loads and prefers it", menu.id)
+                            format!(
+                                "{} is now the auto default -- auto loads and prefers it",
+                                menu.id
+                            )
                         }
                     }
                     Action::ToggleAutoload => {
@@ -530,7 +614,10 @@ impl App {
                             format!("auto-load enabled for {}", menu.id)
                         } else {
                             ov.excluded.push(menu.id.clone());
-                            format!("auto-load disabled for {} -- auto will not pick it", menu.id)
+                            format!(
+                                "auto-load disabled for {} -- auto will not pick it",
+                                menu.id
+                            )
                         }
                     }
                     Action::ToggleFavorite => {
@@ -557,7 +644,9 @@ impl App {
                         self.overrides = ov;
                         self.status = msg;
                     }
-                    Err(e) => self.status = format!("could not write the autorouter overrides: {e}"),
+                    Err(e) => {
+                        self.status = format!("could not write the autorouter overrides: {e}")
+                    }
                 }
             }
         }
@@ -578,8 +667,13 @@ impl App {
         let id = c.id.clone();
         std::thread::spawn(move || {
             let socket = config::socket_path();
-            let done = if api::call(&socket, json!({"op": "ping"}), Duration::from_secs(1)).is_ok() {
-                match api::call(&socket, json!({"op": "delete", "model": id}), Duration::from_secs(180)) {
+            let done = if api::call(&socket, json!({"op": "ping"}), Duration::from_secs(1)).is_ok()
+            {
+                match api::call(
+                    &socket,
+                    json!({"op": "delete", "model": id}),
+                    Duration::from_secs(180),
+                ) {
                     Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
                         let freed = v.get("freed").and_then(|n| n.as_u64()).unwrap_or(0);
                         if freed > 0 {
@@ -588,13 +682,18 @@ impl App {
                             format!("deleted {id} (nothing left on disk)")
                         }
                     }
-                    Ok(v) => format!("delete {id}: {}", v.get("error").and_then(|e| e.as_str()).unwrap_or("failed")),
+                    Ok(v) => format!(
+                        "delete {id}: {}",
+                        v.get("error").and_then(|e| e.as_str()).unwrap_or("failed")
+                    ),
                     Err(e) => format!("delete {id}: {e}"),
                 }
             } else {
                 // No daemon: drive the router directly, the way load/unload do.
                 match router::delete_model(&config::router_url(), &id, true) {
-                    Ok(freed) if freed > 0 => format!("deleted {id} -- freed {} of disk", gib(freed)),
+                    Ok(freed) if freed > 0 => {
+                        format!("deleted {id} -- freed {} of disk", gib(freed))
+                    }
                     Ok(_) => format!("deleted {id} (nothing left on disk)"),
                     Err(e) => format!("delete {id}: {e}"),
                 }
@@ -607,14 +706,24 @@ impl App {
 /// One operation, run to completion. Returns false on failure (having already
 /// sent the failure message). Works with or without the daemon: without it, the
 /// router is driven directly.
-fn run_op(op: &Op, tx: &Sender<Msg>, socket: &std::path::Path, url: &str, via_daemon: bool) -> bool {
+fn run_op(
+    op: &Op,
+    tx: &Sender<Msg>,
+    socket: &std::path::Path,
+    url: &str,
+    via_daemon: bool,
+) -> bool {
     match op {
         Op::Unload { id } => {
             let _ = tx.send(Msg::Progress(format!("unloading {id}...")));
             let r = if via_daemon {
-                api::call(socket, json!({"op": "unload", "model": id}), Duration::from_secs(60))
-                    .map(|v| v.get("ok").and_then(|b| b.as_bool()) == Some(true))
-                    .unwrap_or(false)
+                api::call(
+                    socket,
+                    json!({"op": "unload", "model": id}),
+                    Duration::from_secs(60),
+                )
+                .map(|v| v.get("ok").and_then(|b| b.as_bool()) == Some(true))
+                .unwrap_or(false)
             } else {
                 router::unload(url, id, Duration::from_secs(30)).is_ok()
             };
@@ -634,7 +743,11 @@ fn run_op(op: &Op, tx: &Sender<Msg>, socket: &std::path::Path, url: &str, via_da
         Op::Load { id } => {
             let _ = tx.send(Msg::Progress(format!("loading {id}...")));
             let r = if via_daemon {
-                match api::call(socket, json!({"op": "load", "model": id}), Duration::from_secs(660)) {
+                match api::call(
+                    socket,
+                    json!({"op": "load", "model": id}),
+                    Duration::from_secs(660),
+                ) {
                     Ok(v) => v.get("ok").and_then(|b| b.as_bool()) == Some(true),
                     Err(_) => false,
                 }
@@ -753,8 +866,16 @@ fn sparkline(vals: &[f64]) -> String {
 /// nothing is generating. The header shows both when they differ, one when a
 /// single model generates.
 fn slowest_fastest(sessions: &[daemon::SessionSpeed]) -> Option<((String, f64), (String, f64))> {
-    let slow = sessions.iter().min_by(|a, b| a.tok_s.partial_cmp(&b.tok_s).unwrap_or(std::cmp::Ordering::Equal))?;
-    let fast = sessions.iter().max_by(|a, b| a.tok_s.partial_cmp(&b.tok_s).unwrap_or(std::cmp::Ordering::Equal))?;
+    let slow = sessions.iter().min_by(|a, b| {
+        a.tok_s
+            .partial_cmp(&b.tok_s)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    })?;
+    let fast = sessions.iter().max_by(|a, b| {
+        a.tok_s
+            .partial_cmp(&b.tok_s)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    })?;
     Some(((slow.id.clone(), slow.tok_s), (fast.id.clone(), fast.tok_s)))
 }
 
@@ -767,7 +888,10 @@ fn badge_of(r: &Row, ops: &[daemon::OpInfo], now: u64) -> (String, Style) {
     if let Some(o) = ops.iter().find(|o| o.model == r.id) {
         return match o.phase.as_str() {
             "loading" => (format!("loading {}s", now.saturating_sub(o.started)), *YEL),
-            "unloading" => (format!("unloading {}s", now.saturating_sub(o.started)), *YEL),
+            "unloading" => (
+                format!("unloading {}s", now.saturating_sub(o.started)),
+                *YEL,
+            ),
             _ => (o.phase.clone(), *YEL),
         };
     }
@@ -782,7 +906,10 @@ fn badge_of(r: &Row, ops: &[daemon::OpInfo], now: u64) -> (String, Style) {
 
 fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let Some(snap) = &app.snap else {
-        frame.render_widget(Paragraph::new("los: waiting for the first observation..."), area);
+        frame.render_widget(
+            Paragraph::new("los: waiting for the first observation..."),
+            area,
+        );
         return;
     };
     let mut spans: Vec<Span> = Vec::new();
@@ -829,8 +956,20 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         busy += t.busy.min(1) as usize;
     }
     if total > 0 {
-        let style = if busy == 0 { *GRN } else if busy >= total { *RED } else { *YEL };
-        spans.push(Span::styled(format!("  ·  {} {busy}/{total} slots", slot_bar(busy, cached, total)), style));
+        let style = if busy == 0 {
+            *GRN
+        } else if busy >= total {
+            *RED
+        } else {
+            *YEL
+        };
+        spans.push(Span::styled(
+            format!(
+                "  ·  {} {busy}/{total} slots",
+                slot_bar(busy, cached, total)
+            ),
+            style,
+        ));
     }
     // The generation speed, from the daemon's metrics sample, with its
     // sparkline: the last samples of the total, scaled to the window's peak.
@@ -862,9 +1001,15 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     // a box serving two models at once shows who is dragging. One generating
     // model shows on its own.
     if let Some((slow, fast)) = slowest_fastest(&snap.sessions) {
-        line2.push(Span::styled(format!("  ·  slow {} {:.1}", fmt::short(&slow.0, 16), slow.1), *YEL));
+        line2.push(Span::styled(
+            format!("  ·  slow {} {:.1}", fmt::short(&slow.0, 16), slow.1),
+            *YEL,
+        ));
         if fast.0 != slow.0 {
-            line2.push(Span::styled(format!("fast {} {:.1}", fmt::short(&fast.0, 16), fast.1), *GRN));
+            line2.push(Span::styled(
+                format!("fast {} {:.1}", fmt::short(&fast.0, 16), fast.1),
+                *GRN,
+            ));
         }
     }
     if let Some(t) = &snap.tts
@@ -876,15 +1021,15 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         line2.push(Span::styled("  ·  restarting the router...", *RED));
     }
     if !snap.router_up {
-        line2.push(Span::styled(format!("  ·  {} unreachable", snap.router_url), *RED));
+        line2.push(Span::styled(
+            format!("  ·  {} unreachable", snap.router_url),
+            *RED,
+        ));
     }
     if !app.daemon_up {
         line2.push(Span::styled("  ·  daemon offline (direct read)", *YEL));
     }
-    let para = Paragraph::new(vec![
-        Line::from(spans),
-        Line::from(line2),
-    ]);
+    let para = Paragraph::new(vec![Line::from(spans), Line::from(line2)]);
     frame.render_widget(para, area);
 }
 
@@ -911,8 +1056,22 @@ fn prefix_of(r: &Row) -> (String, Style) {
     match &r.model {
         Some(m) if m.state == "loaded" => match m.slots {
             Some(s) => {
-                let style = if s.busy == 0 { *GRN } else if s.busy >= s.total { *RED } else { *YEL };
-                (format!("{} {}/{}", slot_bar(s.busy, s.cached, s.total), s.busy, s.total), style)
+                let style = if s.busy == 0 {
+                    *GRN
+                } else if s.busy >= s.total {
+                    *RED
+                } else {
+                    *YEL
+                };
+                (
+                    format!(
+                        "{} {}/{}",
+                        slot_bar(s.busy, s.cached, s.total),
+                        s.busy,
+                        s.total
+                    ),
+                    style,
+                )
             }
             None => ("      ".into(), *DIM),
         },
@@ -960,17 +1119,40 @@ struct ListMetrics {
 fn list_metrics(app: &App) -> ListMetrics {
     let rows = app.rows();
     let any_emoji = rows.iter().any(|r| emoji_of(app, r).is_some());
-    let pw = rows.iter().map(|r| prefix_of(r).0.chars().count()).max().unwrap_or(8);
-    let wid = rows.iter().map(|r| r.id.chars().count()).max().unwrap_or(10).max(10);
+    let pw = rows
+        .iter()
+        .map(|r| prefix_of(r).0.chars().count())
+        .max()
+        .unwrap_or(8);
+    let wid = rows
+        .iter()
+        .map(|r| r.id.chars().count())
+        .max()
+        .unwrap_or(10)
+        .max(10);
     // Ops in flight (from any client: the TUI, `los load` in a shell): a row
     // with one shows the transient phase instead of its steady state. The
     // transient phases are the widest badges ("unloading 30s"), and a fixed
     // width pushed the size column out of alignment whenever one ran.
     let ops = app.snap.as_ref().map(|s| s.ops.clone()).unwrap_or_default();
     let now = unix_secs();
-    let bw = rows.iter().map(|r| badge_of(r, &ops, now).0.chars().count()).max().unwrap_or(8);
-    let size_max = rows.iter().map(|r| size_of(app, r).chars().count()).max().unwrap_or(0);
-    ListMetrics { pw, wid, bw, size_max, emoji_w: if any_emoji { 3 } else { 0 } }
+    let bw = rows
+        .iter()
+        .map(|r| badge_of(r, &ops, now).0.chars().count())
+        .max()
+        .unwrap_or(8);
+    let size_max = rows
+        .iter()
+        .map(|r| size_of(app, r).chars().count())
+        .max()
+        .unwrap_or(0);
+    ListMetrics {
+        pw,
+        wid,
+        bw,
+        size_max,
+        emoji_w: if any_emoji { 3 } else { 0 },
+    }
 }
 
 fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
@@ -1025,7 +1207,9 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
             // their », so the two cues never look alike.
             let mut style = Style::default();
             if selected {
-                style = style.bg(ratatui::style::Color::DarkGray).add_modifier(Modifier::BOLD);
+                style = style
+                    .bg(ratatui::style::Color::DarkGray)
+                    .add_modifier(Modifier::BOLD);
             }
             ListItem::new(line).style(style)
         })
@@ -1055,9 +1239,9 @@ fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
         Some(row) => preview_model(app, row.model.as_ref().unwrap()),
         None => vec![Line::from(Span::styled("nothing to preview", *DIM))],
     };
-    let para = Paragraph::new(text).wrap(Wrap { trim: false }).block(
-        Block::default().borders(Borders::ALL).title(" preview "),
-    );
+    let para = Paragraph::new(text)
+        .wrap(Wrap { trim: false })
+        .block(Block::default().borders(Borders::ALL).title(" preview "));
     frame.render_widget(para, area);
 }
 
@@ -1065,12 +1249,25 @@ fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
 /// event loop gives it every key until Esc closes it.
 fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
     let Some(menu) = &app.menu else { return };
-    let labels: Vec<String> = menu.options.iter().map(|a| app.action_label(*a, &menu.id)).collect();
-    let width = (labels.iter().map(|l| l.chars().count()).max().unwrap_or(20).max(menu.id.chars().count() + 4) + 4) as u16;
+    let labels: Vec<String> = menu
+        .options
+        .iter()
+        .map(|a| app.action_label(*a, &menu.id))
+        .collect();
+    let width = (labels
+        .iter()
+        .map(|l| l.chars().count())
+        .max()
+        .unwrap_or(20)
+        .max(menu.id.chars().count() + 4)
+        + 4) as u16;
     let height = (labels.len() + 4) as u16;
     let popup = centered(area, width.min(area.width), height.min(area.height));
     frame.render_widget(Clear, popup);
-    let items: Vec<ListItem> = labels.into_iter().map(|l| ListItem::new(Line::from(l))).collect();
+    let items: Vec<ListItem> = labels
+        .into_iter()
+        .map(|l| ListItem::new(Line::from(l)))
+        .collect();
     let mut state = ListState::default();
     state.select(Some(menu.sel));
     let list = List::new(items)
@@ -1078,7 +1275,10 @@ fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
             Block::default()
                 .borders(Borders::ALL)
                 .title(format!(" {} ", menu.id))
-                .title_bottom(Line::from(" enter run · esc close ").alignment(ratatui::layout::Alignment::Center)),
+                .title_bottom(
+                    Line::from(" enter run · esc close ")
+                        .alignment(ratatui::layout::Alignment::Center),
+                ),
         )
         .highlight_style((*BOLD).fg(Color::Yellow))
         .highlight_symbol("▶ ");
@@ -1102,7 +1302,8 @@ fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
     ];
     // Two cells for the borders plus the bottom title; centered() clamps to
     // the screen, and Wrap folds the long model path inside it.
-    let width = (lines.iter().map(|l| l.chars().count()).max().unwrap_or(40) as u16 + 4).min(area.width);
+    let width =
+        (lines.iter().map(|l| l.chars().count()).max().unwrap_or(40) as u16 + 4).min(area.width);
     let height = (lines.len() as u16 + 4).min(area.height);
     let popup = centered(area, width, height);
     frame.render_widget(Clear, popup);
@@ -1112,14 +1313,20 @@ fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
             Block::default()
                 .borders(Borders::ALL)
                 .title(format!(" delete {} ", c.id))
-                .title_bottom(Line::from(" enter delete · esc keep ").alignment(ratatui::layout::Alignment::Center)),
+                .title_bottom(
+                    Line::from(" enter delete · esc keep ")
+                        .alignment(ratatui::layout::Alignment::Center),
+                ),
         ),
         popup,
     );
 }
 
 fn dim(lines: Vec<String>) -> Vec<Line<'static>> {
-    lines.into_iter().map(|l| Line::from(Span::styled(l, *DIM))).collect()
+    lines
+        .into_iter()
+        .map(|l| Line::from(Span::styled(l, *DIM)))
+        .collect()
 }
 
 /// "  key       value" -- the preview's detail lines.
@@ -1128,7 +1335,9 @@ fn kv(out: &mut Vec<Line<'static>>, k: &str, v: String) {
 }
 
 fn preview_model(app: &App, m: &router::Model) -> Vec<Line<'static>> {
-    let Some(snap) = &app.snap else { return Vec::new() };
+    let Some(snap) = &app.snap else {
+        return Vec::new();
+    };
     let mut out: Vec<Line> = vec![
         Line::from(Span::styled(m.id.clone(), *BOLD)),
         Line::from(""),
@@ -1155,9 +1364,25 @@ fn preview_model(app: &App, m: &router::Model) -> Vec<Line<'static>> {
         roles.push("auto candidate".into());
     }
     kv(&mut out, "autorouter", roles.join(" · "));
-    kv(&mut out, "weights", format!("{}{}", gib(m.bytes), if m.meta_size.is_some() { "" } else { "  (on disk)" }));
+    kv(
+        &mut out,
+        "weights",
+        format!(
+            "{}{}",
+            gib(m.bytes),
+            if m.meta_size.is_some() {
+                ""
+            } else {
+                "  (on disk)"
+            }
+        ),
+    );
     if m.gtt > 0 {
-        kv(&mut out, "resident", format!("{} pinned as GTT  (weights + KV)", gib(m.gtt)));
+        kv(
+            &mut out,
+            "resident",
+            format!("{} pinned as GTT  (weights + KV)", gib(m.gtt)),
+        );
     }
     // The measured need against what is free -- the verdict that decides whether
     // a load OOMs the box. Measured when last resident, never estimated.
@@ -1168,13 +1393,18 @@ fn preview_model(app: &App, m: &router::Model) -> Vec<Line<'static>> {
         } else if need <= free {
             (format!("  fits -- {} free", gib(free)), *GRN)
         } else {
-            (format!("  does NOT fit -- only {} free, drain first", gib(free)), *RED)
+            (
+                format!("  does NOT fit -- only {} free, drain first", gib(free)),
+                *RED,
+            )
         };
         out.push(Line::from(vec![
             Span::raw(format!("  {:<10} {} to load", "", gib(need))),
             Span::styled(verdict, style),
         ]));
-        out.extend(dim(vec!["             measured when last resident, not estimated".into()]));
+        out.extend(dim(vec![
+            "             measured when last resident, not estimated".into(),
+        ]));
     } else {
         out.extend(dim(vec![
             "  needs      unmeasured -- weights + a KV pool sized by ctx/kv-cache below;".into(),
@@ -1184,22 +1414,39 @@ fn preview_model(app: &App, m: &router::Model) -> Vec<Line<'static>> {
     let ctx = router::arg(&m.args, "--ctx-size")
         .map(|s| s.to_string())
         .or_else(|| m.n_ctx.map(|n| n.to_string()));
-    let par = router::arg(&m.args, "--parallel").unwrap_or("1").to_string();
+    let par = router::arg(&m.args, "--parallel")
+        .unwrap_or("1")
+        .to_string();
     if let Some(ctx) = &ctx {
         let unified = m.args.iter().any(|a| a == "--kv-unified");
         let cap = router::arg(&m.args, "--kv-unified-per-slot");
         if unified {
             if let Some(cap) = cap {
-                kv(&mut out, "kv pool", format!("shared -- one pool of {ctx}, any single chat capped at {cap}"));
+                kv(
+                    &mut out,
+                    "kv pool",
+                    format!("shared -- one pool of {ctx}, any single chat capped at {cap}"),
+                );
             } else {
-                kv(&mut out, "kv pool", format!("shared -- one pool, any single chat can use all {ctx}"));
+                kv(
+                    &mut out,
+                    "kv pool",
+                    format!("shared -- one pool, any single chat can use all {ctx}"),
+                );
             }
         } else {
-            let per = ctx.parse::<i64>().ok().map(|c| c / par.parse::<i64>().unwrap_or(1).max(1));
-            kv(&mut out, "kv pool", match per {
-                Some(p) if p > 0 => format!("split -- {p} tokens per slot, fixed"),
-                _ => "split -- ctx divided evenly per slot".into(),
-            });
+            let per = ctx
+                .parse::<i64>()
+                .ok()
+                .map(|c| c / par.parse::<i64>().unwrap_or(1).max(1));
+            kv(
+                &mut out,
+                "kv pool",
+                match per {
+                    Some(p) if p > 0 => format!("split -- {p} tokens per slot, fixed"),
+                    _ => "split -- ctx divided evenly per slot".into(),
+                },
+            );
         }
     }
     kv(&mut out, "parallel", format!("{par} slot(s)"));
@@ -1207,14 +1454,34 @@ fn preview_model(app: &App, m: &router::Model) -> Vec<Line<'static>> {
     let cv = router::arg(&m.args, "--cache-type-v").unwrap_or("f16");
     kv(&mut out, "kv cache", format!("{ck} / {cv}"));
     if let Some(ngl) = router::arg(&m.args, "--n-gpu-layers") {
-        kv(&mut out, "offload", format!("{ngl} layers{}", if ngl == "999" { " (full GPU)" } else { "" }));
+        kv(
+            &mut out,
+            "offload",
+            format!(
+                "{ngl} layers{}",
+                if ngl == "999" { " (full GPU)" } else { "" }
+            ),
+        );
     }
     if let Some(s) = m.slots {
-        kv(&mut out, "slots", format!("{} total, {} generating, {} holding a cached context", s.total, s.busy, s.cached));
+        kv(
+            &mut out,
+            "slots",
+            format!(
+                "{} total, {} generating, {} holding a cached context",
+                s.total, s.busy, s.cached
+            ),
+        );
         if s.busy > 0 {
-            out.push(Line::from(Span::styled("             IN USE -- unloading kills the request in flight", *YEL)));
+            out.push(Line::from(Span::styled(
+                "             IN USE -- unloading kills the request in flight",
+                *YEL,
+            )));
         } else if s.cached > 0 {
-            out.extend(dim(vec![format!("             idle, but {} cached chat(s) would be discarded", s.cached)]));
+            out.extend(dim(vec![format!(
+                "             idle, but {} cached chat(s) would be discarded",
+                s.cached
+            )]));
         }
     }
     if let Some(path) = router::arg(&m.args, "--model") {
@@ -1224,13 +1491,19 @@ fn preview_model(app: &App, m: &router::Model) -> Vec<Line<'static>> {
     if !m.preset.trim().is_empty() {
         out.push(Line::from(""));
         out.extend(dim(vec!["---- preset section ----".into()]));
-        out.extend(dim(m.preset.trim().lines().map(|l| format!("  {l}")).collect()));
+        out.extend(dim(m
+            .preset
+            .trim()
+            .lines()
+            .map(|l| format!("  {l}"))
+            .collect()));
     }
     if m.state == "sleeping" {
         out.push(Line::from(""));
         out.extend(dim(vec![
             "asleep (sleep-idle-seconds): weights and KV released, the child is still up.".into(),
-            "The first request reloads it (and re-ingests its chats). Enter stops the child.".into(),
+            "The first request reloads it (and re-ingests its chats). Enter stops the child."
+                .into(),
         ]));
     }
     out.push(Line::from(""));
@@ -1243,7 +1516,10 @@ fn preview_model(app: &App, m: &router::Model) -> Vec<Line<'static>> {
 
 fn preview_tts(app: &App) -> Vec<Line<'static>> {
     let Some(t) = app.snap.as_ref().and_then(|s| s.tts.as_ref()) else {
-        return vec![Line::from(Span::styled("no Kokoro daemon on this box", *DIM))];
+        return vec![Line::from(Span::styled(
+            "no Kokoro daemon on this box",
+            *DIM,
+        ))];
     };
     let socket = tts::socket_path();
     let state = if t.busy > 0 {
@@ -1254,11 +1530,21 @@ fn preview_tts(app: &App) -> Vec<Line<'static>> {
         "unloaded".into()
     };
     let mut out: Vec<Line> = vec![
-        Line::from(Span::styled("kokoro (Kokoro-82M text-to-speech, bin/kokoro-serve)", *BOLD)),
+        Line::from(Span::styled(
+            "kokoro (Kokoro-82M text-to-speech, bin/kokoro-serve)",
+            *BOLD,
+        )),
         Line::from(""),
-        Line::from(format!("  {:<10} kokoro-tts.service  (socket {})", "unit", socket.display())),
+        Line::from(format!(
+            "  {:<10} kokoro-tts.service  (socket {})",
+            "unit",
+            socket.display()
+        )),
         Line::from(format!("  {:<10} {state}", "state")),
-        Line::from(format!("  {:<10} {} MiB RSS  (system RAM, not GTT: CPU torch)", "resident", t.rss_mb)),
+        Line::from(format!(
+            "  {:<10} {} MiB RSS  (system RAM, not GTT: CPU torch)",
+            "resident", t.rss_mb
+        )),
         Line::from(format!(
             "  {:<10} {}s{}",
             "idle",
@@ -1271,7 +1557,10 @@ fn preview_tts(app: &App) -> Vec<Line<'static>> {
                 Some(s) => format!("  (unloads itself after {s}s)"),
             }
         )),
-        Line::from(format!("  {:<10} {:.0}s of audio over {} load(s)", "spoken", t.spoken_s, t.loads)),
+        Line::from(format!(
+            "  {:<10} {:.0}s of audio over {} load(s)",
+            "spoken", t.spoken_s, t.loads
+        )),
     ];
     if let Some(load_s) = t.load_s {
         out.push(Line::from(format!("  {:<10} {:.1}s", "last load", load_s)));
@@ -1285,10 +1574,16 @@ fn preview_tts(app: &App) -> Vec<Line<'static>> {
     ]));
     if t.busy > 0 {
         out.push(Line::from(""));
-        out.push(Line::from(Span::styled("IN USE -- unload is refused until the sentence ends", *YEL)));
+        out.push(Line::from(Span::styled(
+            "IN USE -- unload is refused until the sentence ends",
+            *YEL,
+        )));
     }
     out.push(Line::from(""));
-    out.push(Line::from(vec![Span::styled("[enter] ", *BOLD), Span::raw("actions for kokoro (load / unload)")]));
+    out.push(Line::from(vec![
+        Span::styled("[enter] ", *BOLD),
+        Span::raw("actions for kokoro (load / unload)"),
+    ]));
     out
 }
 
@@ -1297,7 +1592,11 @@ fn preview_tts(app: &App) -> Vec<Line<'static>> {
 /// planned -- specs/los.md "Warnings". The panel reserves its space either
 /// way and says "none" when nothing fired.
 fn draw_warnings(frame: &mut Frame, area: Rect, app: &App) {
-    let warnings: Vec<String> = app.snap.as_ref().map(|s| s.warnings.clone()).unwrap_or_default();
+    let warnings: Vec<String> = app
+        .snap
+        .as_ref()
+        .map(|s| s.warnings.clone())
+        .unwrap_or_default();
     let block = Block::default().borders(Borders::TOP).title(" warnings ");
     let para = if warnings.is_empty() {
         Paragraph::new(Line::from(Span::styled(" none", *DIM))).block(block)
@@ -1321,20 +1620,24 @@ fn newest_source_secs() -> u64 {
     let mut newest: u64 = 0;
     let mut stack = vec![root.join("src")];
     while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for e in rd.flatten() {
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
                 stack.push(e.path());
             } else if let Ok(t) = e.metadata().and_then(|m| m.modified())
-                && let Ok(s) = t.duration_since(std::time::UNIX_EPOCH) {
+                && let Ok(s) = t.duration_since(std::time::UNIX_EPOCH)
+            {
                 newest = newest.max(s.as_secs());
             }
         }
     }
     for f in ["Cargo.toml", "Cargo.lock", "build.rs"] {
         if let Ok(t) = root.join(f).metadata().and_then(|m| m.modified())
-            && let Ok(s) = t.duration_since(std::time::UNIX_EPOCH) {
+            && let Ok(s) = t.duration_since(std::time::UNIX_EPOCH)
+        {
             newest = newest.max(s.as_secs());
         }
     }
@@ -1370,16 +1673,28 @@ fn skew(app: &App) -> Option<(String, Style)> {
         return None;
     }
     let Some(dv) = &app.daemon_version else {
-        return Some((" daemon runs an older build (no version stamp) -- ^u restarts it".to_string(), *YEL));
+        return Some((
+            " daemon runs an older build (no version stamp) -- ^u restarts it".to_string(),
+            *YEL,
+        ));
     };
     if dv == crate::VERSION {
         return None;
     }
-    let older = app.daemon_build_secs.map(|s| s < crate::build_secs()).unwrap_or(true);
+    let older = app
+        .daemon_build_secs
+        .map(|s| s < crate::build_secs())
+        .unwrap_or(true);
     if older {
-        Some((format!(" daemon runs an older build ({dv}) -- ^u restarts it"), *YEL))
+        Some((
+            format!(" daemon runs an older build ({dv}) -- ^u restarts it"),
+            *YEL,
+        ))
     } else {
-        Some((format!(" daemon runs a different build ({dv}) -- ^u restarts it"), *YEL))
+        Some((
+            format!(" daemon runs a different build ({dv}) -- ^u restarts it"),
+            *YEL,
+        ))
     }
 }
 
@@ -1393,7 +1708,8 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         .constraints([Constraint::Min(0), Constraint::Length(9)])
         .split(area);
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(" F1 help ", *DIM))).alignment(ratatui::layout::Alignment::Right),
+        Paragraph::new(Line::from(Span::styled(" F1 help ", *DIM)))
+            .alignment(ratatui::layout::Alignment::Right),
         cols[1],
     );
 
@@ -1441,9 +1757,15 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             // esc clears the marks before it quits, so the hint says what esc
             // actually does in this state instead of promising a quit that
             // would only unmark.
-            let esc = if !app.marked.is_empty() { "esc unmark" } else { "esc quit" };
+            let esc = if !app.marked.is_empty() {
+                "esc unmark"
+            } else {
+                "esc quit"
+            };
             spans.push(Span::styled(
-                format!(" type to filter · tab mark · enter actions · ^D drain · ^R restart · {esc}"),
+                format!(
+                    " type to filter · tab mark · enter actions · ^D drain · ^R restart · {esc}"
+                ),
                 *DIM,
             ));
         } else {
@@ -1493,11 +1815,26 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
         Line::from("  esc                clear filter/marks, then quit"),
         Line::from("  ctrl-c             quit"),
         Line::from(""),
-        Line::from(Span::styled("  The model actions write the autorouter's overrides file:", *DIM)),
-        Line::from(Span::styled("  \"auto default\" is what auto loads and prefers; auto-load keeps", *DIM)),
-        Line::from(Span::styled("  auto from picking the model; auto-lama is the auto-* tiers.", *DIM)),
-        Line::from(Span::styled("  favorite stars a row (display only; routing never reads it).", *DIM)),
-        Line::from(Span::styled("  In the list: 🏠 the auto default, ⭐ a starred model.", *DIM)),
+        Line::from(Span::styled(
+            "  The model actions write the autorouter's overrides file:",
+            *DIM,
+        )),
+        Line::from(Span::styled(
+            "  \"auto default\" is what auto loads and prefers; auto-load keeps",
+            *DIM,
+        )),
+        Line::from(Span::styled(
+            "  auto from picking the model; auto-lama is the auto-* tiers.",
+            *DIM,
+        )),
+        Line::from(Span::styled(
+            "  favorite stars a row (display only; routing never reads it).",
+            *DIM,
+        )),
+        Line::from(Span::styled(
+            "  In the list: 🏠 the auto default, ⭐ a starred model.",
+            *DIM,
+        )),
         Line::from(Span::styled("  Press F1 or esc to close.", *DIM)),
     ];
     // Size the box to the content: the old fixed 66x20 wrapped the two
@@ -1508,9 +1845,9 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
     let popup = centered(area, width, height);
     frame.render_widget(Clear, popup);
     frame.render_widget(
-        Paragraph::new(text).wrap(Wrap { trim: false }).block(
-            Block::default().borders(Borders::ALL).title(" help "),
-        ),
+        Paragraph::new(text)
+            .wrap(Wrap { trim: false })
+            .block(Block::default().borders(Borders::ALL).title(" help ")),
         popup,
     );
 }
@@ -1621,10 +1958,22 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                     app.busy = Some("draining idle...".into());
                     std::thread::spawn(move || {
                         let socket = config::socket_path();
-                        let done = match api::call(&socket, json!({"op": "drain-idle"}), Duration::from_secs(120)) {
-                            Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => "drain idle: done".to_string(),
-                            Ok(v) => format!("drain idle: {}", v.get("error").and_then(|e| e.as_str()).unwrap_or("failed")),
-                            Err(_) => "drain idle needs the daemon: systemctl --user start los.service".to_string(),
+                        let done = match api::call(
+                            &socket,
+                            json!({"op": "drain-idle"}),
+                            Duration::from_secs(120),
+                        ) {
+                            Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                                "drain idle: done".to_string()
+                            }
+                            Ok(v) => format!(
+                                "drain idle: {}",
+                                v.get("error").and_then(|e| e.as_str()).unwrap_or("failed")
+                            ),
+                            Err(_) => {
+                                "drain idle needs the daemon: systemctl --user start los.service"
+                                    .to_string()
+                            }
                         };
                         let _ = tx.send(Msg::Done(done));
                     });
@@ -1635,9 +1984,18 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                     app.busy = Some("restarting the router...".into());
                     std::thread::spawn(move || {
                         let socket = config::socket_path();
-                        let done = match api::call(&socket, json!({"op": "restart"}), Duration::from_secs(90)) {
-                            Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => "router restarted".to_string(),
-                            Ok(v) => format!("restart: {}", v.get("error").and_then(|e| e.as_str()).unwrap_or("failed")),
+                        let done = match api::call(
+                            &socket,
+                            json!({"op": "restart"}),
+                            Duration::from_secs(90),
+                        ) {
+                            Ok(v) if v.get("ok").and_then(|b| b.as_bool()) == Some(true) => {
+                                "router restarted".to_string()
+                            }
+                            Ok(v) => format!(
+                                "restart: {}",
+                                v.get("error").and_then(|e| e.as_str()).unwrap_or("failed")
+                            ),
                             Err(e) => format!("restart: {e}"),
                         };
                         let _ = tx.send(Msg::Done(done));
@@ -1706,8 +2064,13 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                 // on an empty (or fully filtered-out) list.
                 if !rows.is_empty() {
                     let step = app.view_h.saturating_sub(1).max(1) as isize;
-                    let delta = if key.code == KeyCode::PageDown { step } else { -step };
-                    let target = (app.visible_index() as isize + delta).clamp(0, rows.len() as isize - 1);
+                    let delta = if key.code == KeyCode::PageDown {
+                        step
+                    } else {
+                        -step
+                    };
+                    let target =
+                        (app.visible_index() as isize + delta).clamp(0, rows.len() as isize - 1);
                     app.select_index(target as usize, &rows);
                 }
             }
@@ -1730,8 +2093,11 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                     // batch the user built, and a filter must not silently
                     // drop part of it (the old code cleared the hidden marks
                     // without acting on them).
-                    let mut marked: Vec<(String, bool)> =
-                        app.marked.iter().map(|id| (id.clone(), id == TTS_ID)).collect();
+                    let mut marked: Vec<(String, bool)> = app
+                        .marked
+                        .iter()
+                        .map(|id| (id.clone(), id == TTS_ID))
+                        .collect();
                     marked.sort();
                     app.toggle(marked);
                     app.marked.clear();
@@ -1760,7 +2126,12 @@ mod tests {
     use super::*;
 
     fn row(id: &str, state: &str) -> Row {
-        Row { id: id.into(), is_tts: false, state: state.into(), model: None }
+        Row {
+            id: id.into(),
+            is_tts: false,
+            state: state.into(),
+            model: None,
+        }
     }
 
     #[test]
@@ -1775,7 +2146,11 @@ mod tests {
         router::Model {
             id: id.into(),
             state: "loaded".into(),
-            slots: Some(router::Slots { total, busy, cached: 0 }),
+            slots: Some(router::Slots {
+                total,
+                busy,
+                cached: 0,
+            }),
             ..Default::default()
         }
     }
@@ -1784,7 +2159,10 @@ mod tests {
         let mut app = App::new();
         app.snap = Some(daemon::Snapshot {
             models,
-            tts: Some(tts::Tts { loaded: kokoro_loaded, ..Default::default() }),
+            tts: Some(tts::Tts {
+                loaded: kokoro_loaded,
+                ..Default::default()
+            }),
             ..Default::default()
         });
         app
@@ -1796,7 +2174,10 @@ mod tests {
         // the free-slot count break the tie: a busy model on a big total
         // could sort UNDER an idle model on a small one. Busy-first must not
         // depend on the totals.
-        let app = app_with(vec![loaded_model("idle", 0, 4), loaded_model("busy", 1, 8)], false);
+        let app = app_with(
+            vec![loaded_model("idle", 0, 4), loaded_model("busy", 1, 8)],
+            false,
+        );
         let rows = app.rows();
         let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
         let busy_at = ids.iter().position(|&i| i == "busy").unwrap();
@@ -1820,24 +2201,42 @@ mod tests {
         // The most free slots first, still after every busy model: the busy
         // one leads whatever its total, then the idle ones by free count.
         let app = app_with(
-            vec![loaded_model("few-free", 0, 2), loaded_model("busy", 1, 8), loaded_model("many-free", 0, 8)],
+            vec![
+                loaded_model("few-free", 0, 2),
+                loaded_model("busy", 1, 8),
+                loaded_model("many-free", 0, 8),
+            ],
             false,
         );
         let rows = app.rows();
         let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, vec!["busy", "many-free", "few-free", "kokoro"], "{ids:?}");
+        assert_eq!(
+            ids,
+            vec!["busy", "many-free", "few-free", "kokoro"],
+            "{ids:?}"
+        );
     }
 
     #[test]
     fn generating_models_sort_by_highest_usage_first() {
-        let app = app_with(vec![loaded_model("one-busy", 1, 8), loaded_model("three-busy", 3, 8)], false);
+        let app = app_with(
+            vec![
+                loaded_model("one-busy", 1, 8),
+                loaded_model("three-busy", 3, 8),
+            ],
+            false,
+        );
         let rows = app.rows();
         let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, vec!["three-busy", "one-busy", "kokoro"], "{ids:?}");
     }
 
     fn unloaded_model(id: &str) -> router::Model {
-        router::Model { id: id.into(), state: "unloaded".into(), ..Default::default() }
+        router::Model {
+            id: id.into(),
+            state: "unloaded".into(),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -1859,7 +2258,10 @@ mod tests {
         // The id tiebreak was byte-wise, so the lowercase "kokoro" landed
         // under every uppercase-leading id -- on a real list, between
         // Qwen4-35B-A3B-Q8_0 and qwen2.5-coder -- and read as unsorted.
-        let app = app_with(vec![unloaded_model("Zebra"), unloaded_model("apple")], false);
+        let app = app_with(
+            vec![unloaded_model("Zebra"), unloaded_model("apple")],
+            false,
+        );
         let rows = app.rows();
         let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, vec!["apple", "kokoro", "Zebra"], "{ids:?}");
@@ -1867,8 +2269,8 @@ mod tests {
 
     #[test]
     fn the_preview_sits_beside_when_there_is_room_and_below_when_there_is_not() {
-        use ratatui::backend::TestBackend;
         use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
 
         // Wide: side by side, and the list keeps exactly the width its rows
         // need -- the preview takes the rest and loses width first.
@@ -1879,7 +2281,11 @@ mod tests {
         let m = list_metrics(&app);
         let natural = (3 + m.emoji_w + m.pw + 2 + m.wid + 2 + m.bw + 1 + m.size_max + 2) as u16;
         let col = (10..190u16).find(|&x| buf[(x, 10)].symbol() == "│");
-        assert_eq!(col, Some(natural - 1), "the list's right border sits at its natural width");
+        assert_eq!(
+            col,
+            Some(natural - 1),
+            "the list's right border sits at its natural width"
+        );
 
         // Narrow: no room left for the preview beside the list, so it flows
         // under it -- the list spans the full width and the preview title
@@ -1888,12 +2294,27 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(70, 40)).unwrap();
         term.draw(|f| draw(f, &mut app)).unwrap();
         let buf = term.backend().buffer().clone();
-        assert_eq!(buf[(69u16, 10)].symbol(), "│", "stacked: the list spans the terminal");
-        assert_ne!(buf[(natural, 10)].symbol(), "│", "stacked: no column split at the natural width");
+        assert_eq!(
+            buf[(69u16, 10)].symbol(),
+            "│",
+            "stacked: the list spans the terminal"
+        );
+        assert_ne!(
+            buf[(natural, 10)].symbol(),
+            "│",
+            "stacked: no column split at the natural width"
+        );
         let rows: Vec<String> = (0..40u16)
-            .map(|y| (0..70u16).map(|x| buf[(x, y)].symbol().to_string()).collect())
+            .map(|y| {
+                (0..70u16)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect()
+            })
             .collect();
-        let list_bottom = rows.iter().position(|r| r.starts_with('└')).expect("list bottom border");
+        let list_bottom = rows
+            .iter()
+            .position(|r| r.starts_with('└'))
+            .expect("list bottom border");
         let preview_row = rows[list_bottom + 1..]
             .iter()
             .position(|r| r.contains("preview"))
@@ -1904,12 +2325,20 @@ mod tests {
 
     #[test]
     fn badge_is_the_op_phase_with_elapsed_time() {
-        let ops = vec![daemon::OpInfo { model: "m".into(), phase: "unloading".into(), started: 100 }];
+        let ops = vec![daemon::OpInfo {
+            model: "m".into(),
+            phase: "unloading".into(),
+            started: 100,
+        }];
         assert_eq!(badge_of(&row("m", "loaded"), &ops, 130).0, "unloading 30s");
         // The elapsed time never goes negative, even if the clock is behind.
         assert_eq!(badge_of(&row("m", "loaded"), &ops, 50).0, "unloading 0s");
         // Another model's op does not touch this row.
-        let other = vec![daemon::OpInfo { model: "x".into(), phase: "loading".into(), started: 100 }];
+        let other = vec![daemon::OpInfo {
+            model: "x".into(),
+            phase: "loading".into(),
+            started: 100,
+        }];
         assert_eq!(badge_of(&row("m", "loaded"), &other, 130).0, "loaded");
     }
 }

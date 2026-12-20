@@ -24,7 +24,9 @@ pub fn read_measured() -> BTreeMap<String, u64> {
         return map;
     };
     for line in content.lines() {
-        let Some((k, v)) = line.split_once('\t') else { continue };
+        let Some((k, v)) = line.split_once('\t') else {
+            continue;
+        };
         if let Ok(bytes) = v.trim().parse::<u64>() {
             map.insert(k.to_string(), bytes);
         }

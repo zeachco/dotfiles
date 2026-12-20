@@ -76,11 +76,18 @@ pub fn status() -> Option<Tts> {
 /// load / unload through the daemon; the reply carries ok + error.
 pub fn control(op: &str) -> Result<(), String> {
     let d = rpc(op, Duration::from_secs(120)).ok_or_else(|| {
-        format!("no daemon at {} -- systemctl --user start kokoro-tts.service", socket_path().display())
+        format!(
+            "no daemon at {} -- systemctl --user start kokoro-tts.service",
+            socket_path().display()
+        )
     })?;
     if d.get("ok").and_then(|v| v.as_bool()) == Some(true) {
         Ok(())
     } else {
-        Err(d.get("error").and_then(|v| v.as_str()).unwrap_or("refused").to_string())
+        Err(d
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("refused")
+            .to_string())
     }
 }

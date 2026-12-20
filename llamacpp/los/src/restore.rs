@@ -75,7 +75,10 @@ pub fn plan(
     let mut free = free;
     for id in &want {
         let Some(model) = models.iter().find(|m| &m.id == id) else {
-            steps.push(Step::Skip { id: id.clone(), note: "is not served by this router".into() });
+            steps.push(Step::Skip {
+                id: id.clone(),
+                note: "is not served by this router".into(),
+            });
             continue;
         };
         let on_disk = router::weights_bytes(&model.args);
@@ -97,7 +100,11 @@ pub fn plan(
         }
         steps.push(Step::Load {
             id: id.clone(),
-            note: if need > 0 { format!("~{:.1} GiB", need as f64 / GIB) } else { "size unknown".into() },
+            note: if need > 0 {
+                format!("~{:.1} GiB", need as f64 / GIB)
+            } else {
+                "size unknown".into()
+            },
         });
     }
     steps
@@ -115,7 +122,9 @@ pub fn run(url: &str) -> (Vec<String>, bool) {
     let profile = profile_models();
     let snapshot = state::read_snapshot().unwrap_or_default();
     if profile.is_empty() && snapshot.is_empty() {
-        lines.push("los-restore: neither the snapshot nor the profile exists -- nothing to resume".into());
+        lines.push(
+            "los-restore: neither the snapshot nor the profile exists -- nothing to resume".into(),
+        );
         return (lines, ok);
     }
 
@@ -139,7 +148,9 @@ pub fn run(url: &str) -> (Vec<String>, bool) {
         .filter(|m| router::is_resident(&m.state))
         .collect();
     if !resident.is_empty() {
-        lines.push("los-restore: the router already has models resident -- leaving them alone".into());
+        lines.push(
+            "los-restore: the router already has models resident -- leaving them alone".into(),
+        );
         return (lines, ok);
     }
 

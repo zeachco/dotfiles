@@ -46,7 +46,9 @@ pub fn run(args: &[String]) -> i32 {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(7070);
-    let ncpu = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+    let ncpu = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2);
     let threads = std::env::var("LOS_THREADS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -54,21 +56,34 @@ pub fn run(args: &[String]) -> i32 {
 
     let mut cmd = Command::new(&server);
     cmd.env("LLAMA_CACHE", &cache)
-        .arg("--models-dir").arg(&models_dir)
-        .arg("--models-preset").arg(&ini)
-        .arg("--models-max").arg(if config::is_mac() { "4" } else { "8" })
-        .arg("--host").arg("127.0.0.1")
-        .arg("--port").arg(port.to_string())
-        .arg("-to").arg("3600")
-        .arg("--threads").arg(threads.to_string())
-        .arg("--threads-batch").arg(threads.to_string());
+        .arg("--models-dir")
+        .arg(&models_dir)
+        .arg("--models-preset")
+        .arg(&ini)
+        .arg("--models-max")
+        .arg(if config::is_mac() { "4" } else { "8" })
+        .arg("--host")
+        .arg("127.0.0.1")
+        .arg("--port")
+        .arg(port.to_string())
+        .arg("-to")
+        .arg("3600")
+        .arg("--threads")
+        .arg(threads.to_string())
+        .arg("--threads-batch")
+        .arg(threads.to_string());
     if !config::is_mac() {
         // The daemon's shape on Linux: nothing loads until asked.
         cmd.arg("--no-models-autoload");
     }
     cmd.args(args);
 
-    eprintln!("los serve: {} (:{}), preset {}", server.display(), port, ini.display());
+    eprintln!(
+        "los serve: {} (:{}), preset {}",
+        server.display(),
+        port,
+        ini.display()
+    );
     match cmd.status() {
         Ok(status) => status.code().unwrap_or(1),
         Err(e) => {

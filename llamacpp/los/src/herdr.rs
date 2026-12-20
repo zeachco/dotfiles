@@ -47,10 +47,7 @@ fn bin() -> Option<String> {
 
 fn api(args: &[&str]) -> Option<Value> {
     let bin = bin()?;
-    let out = Command::new(bin)
-        .args(args)
-        .output()
-        .ok()?;
+    let out = Command::new(bin).args(args).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -116,7 +113,9 @@ pub fn report(snap: &crate::daemon::Snapshot, interval: Duration) {
         let label = format!("los - {busy}/{total} slots");
         if let Some(arr) = tabs.as_array() {
             for t in arr {
-                let Some(tab_id) = t.get("tab_id").and_then(|v| v.as_str()) else { continue };
+                let Some(tab_id) = t.get("tab_id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
                 let cur = t.get("label").and_then(|v| v.as_str()).unwrap_or("");
                 if cur.split(" - ").next() == Some("los") && cur != label {
                     run(&["tab", "rename", tab_id, &label]);
@@ -131,8 +130,15 @@ pub fn report(snap: &crate::daemon::Snapshot, interval: Duration) {
     };
     let Some(pane) = agents
         .as_array()
-        .and_then(|arr| arr.iter().find(|a| a.get("agent").and_then(|v| v.as_str()) == Some("resources")))
-        .and_then(|a| a.get("pane_id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+        .and_then(|arr| {
+            arr.iter()
+                .find(|a| a.get("agent").and_then(|v| v.as_str()) == Some("resources"))
+        })
+        .and_then(|a| {
+            a.get("pane_id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        })
     else {
         return;
     };
@@ -161,8 +167,17 @@ pub fn report(snap: &crate::daemon::Snapshot, interval: Duration) {
             continue;
         }
         let (tot, b) = m.slots.map(|s| (s.total, s.busy)).unwrap_or((0, 0));
-        let count = if tot > 0 { format!("{b}/{tot}") } else { "\u{2013}".into() };
-        rows.push(format!("{} {} {}", glyph(b, tot), count, fmt::short(&m.id, 24)));
+        let count = if tot > 0 {
+            format!("{b}/{tot}")
+        } else {
+            "\u{2013}".into()
+        };
+        rows.push(format!(
+            "{} {} {}",
+            glyph(b, tot),
+            count,
+            fmt::short(&m.id, 24)
+        ));
     }
     if let Some(t) = &snap.tts
         && t.loaded
@@ -236,10 +251,13 @@ pub fn startup() {
     if exists {
         return;
     }
-    let Some(workspaces) = api(&["workspace", "list"]).and_then(|v| v.get("workspaces").cloned()) else {
+    let Some(workspaces) = api(&["workspace", "list"]).and_then(|v| v.get("workspaces").cloned())
+    else {
         return;
     };
-    let Some(arr) = workspaces.as_array() else { return };
+    let Some(arr) = workspaces.as_array() else {
+        return;
+    };
     if arr.is_empty() {
         return;
     }
@@ -274,7 +292,8 @@ pub fn resources_taken() -> bool {
         .and_then(|v| v.get("agents").cloned())
         .and_then(|arr| {
             arr.as_array().map(|arr| {
-                arr.iter().any(|a| a.get("agent").and_then(|v| v.as_str()) == Some("resources"))
+                arr.iter()
+                    .any(|a| a.get("agent").and_then(|v| v.as_str()) == Some("resources"))
             })
         })
         .unwrap_or(false)

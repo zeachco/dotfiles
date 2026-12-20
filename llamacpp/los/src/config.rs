@@ -162,7 +162,9 @@ pub fn autorouter_overrides() -> PathBuf {
 
 /// LOS_RESTORE=0 opts out of the replay entirely (the snapshot still records).
 pub fn restore_enabled() -> bool {
-    std::env::var("LOS_RESTORE").map(|v| v != "0").unwrap_or(true)
+    std::env::var("LOS_RESTORE")
+        .map(|v| v != "0")
+        .unwrap_or(true)
 }
 
 /// GiB of GPU memory kept free for the desktop during a replay (LOS_RESTORE_HEADROOM_GIB).
@@ -261,7 +263,10 @@ pub fn tiers() -> Vec<(String, Vec<String>)> {
         ("auto-small".into(), vec!["gemma-4-E2B-it-GGUF".into()]),
         (
             "auto-fast".into(),
-            vec!["GLM-4.7-Flash-UD-Q4_K_XL".into(), "Qwen4-35B-A3B-Q4_K_M".into()],
+            vec![
+                "GLM-4.7-Flash-UD-Q4_K_XL".into(),
+                "Qwen4-35B-A3B-Q4_K_M".into(),
+            ],
         ),
         (
             "auto-smart".into(),
@@ -273,7 +278,9 @@ pub fn tiers() -> Vec<(String, Vec<String>)> {
         ),
     ];
     for (key, value) in std::env::vars() {
-        let Some(name) = key.strip_prefix("AUTOROUTER_TIER_") else { continue };
+        let Some(name) = key.strip_prefix("AUTOROUTER_TIER_") else {
+            continue;
+        };
         if name.is_empty() {
             continue;
         }
@@ -340,7 +347,11 @@ pub fn los_unit() -> &'static str {
 }
 
 pub fn launchd_target(unit: &str) -> String {
-    format!("gui/{}/com.zeachco.{}", uid(), unit.trim_end_matches(".service"))
+    format!(
+        "gui/{}/com.zeachco.{}",
+        uid(),
+        unit.trim_end_matches(".service")
+    )
 }
 
 /// Restart a service unit: the systemd user unit on Linux, the launchd target
@@ -406,7 +417,10 @@ mod tests {
         // section, so the surgery never touches it.
         assert!(after.contains("[*]"), "{after}");
         assert!(after.contains("[kept-model]"), "{after}");
-        assert!(after.contains("; comment introducing the kept section"), "{after}");
+        assert!(
+            after.contains("; comment introducing the kept section"),
+            "{after}"
+        );
         assert!(after.contains("c = 8192"), "{after}");
         // An id with no section: unchanged, and not an error.
         assert!(!remove_preset_section_in(&path, "absent").unwrap());

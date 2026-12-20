@@ -25,7 +25,9 @@ fn setup() -> (Fake, Router) {
 /// closes the connection (it forces Connection: close on every answer).
 fn raw_request(port: u16, req: Vec<u8>) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-    stream.set_read_timeout(Some(Duration::from_secs(5))).expect("read timeout");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
     stream.write_all(&req).expect("write request");
     stream.flush().expect("flush");
     let mut buf = Vec::new();
@@ -52,8 +54,18 @@ fn a_header_line_past_the_cap_is_refused_with_431() {
     let (_fake, router) = setup();
     // 32 KiB in one header line: past the 16 KiB per-line cap.
     let big = "x".repeat(32 * 1024);
-    let out = raw_request(router.port, cat(&[&head(&format!("x-big: {big}\r\ncontent-length: 2\r\n")), b"{}"]));
-    assert!(out.starts_with("HTTP/1.1 431 "), "{}", &out[..out.len().min(120)]);
+    let out = raw_request(
+        router.port,
+        cat(&[
+            &head(&format!("x-big: {big}\r\ncontent-length: 2\r\n")),
+            b"{}",
+        ]),
+    );
+    assert!(
+        out.starts_with("HTTP/1.1 431 "),
+        "{}",
+        &out[..out.len().min(120)]
+    );
     assert!(out.contains("head_too_large"));
 }
 
@@ -63,15 +75,26 @@ fn a_content_length_over_the_ceiling_is_refused_with_413_without_reading_the_bod
     // The ceiling is checked before the body is read: the declared length
     // alone is enough, so no 256 MiB ever travels.
     let out = raw_request(router.port, head("content-length: 999999999\r\n"));
-    assert!(out.starts_with("HTTP/1.1 413 "), "{}", &out[..out.len().min(120)]);
+    assert!(
+        out.starts_with("HTTP/1.1 413 "),
+        "{}",
+        &out[..out.len().min(120)]
+    );
     assert!(out.contains("request body too large"));
 }
 
 #[test]
 fn a_chunk_size_that_is_not_hex_is_refused_with_400() {
     let (_fake, router) = setup();
-    let out = raw_request(router.port, cat(&[&head("transfer-encoding: chunked\r\n"), b"ZZ\r\n"]));
-    assert!(out.starts_with("HTTP/1.1 400 "), "{}", &out[..out.len().min(120)]);
+    let out = raw_request(
+        router.port,
+        cat(&[&head("transfer-encoding: chunked\r\n"), b"ZZ\r\n"]),
+    );
+    assert!(
+        out.starts_with("HTTP/1.1 400 "),
+        "{}",
+        &out[..out.len().min(120)]
+    );
     assert!(out.contains("bad chunk size"));
 }
 
@@ -83,9 +106,17 @@ fn a_chunk_size_near_usize_max_is_refused_with_413_not_a_reset() {
     // which dropped the connection instead of answering.
     let out = raw_request(
         router.port,
-        cat(&[&head("transfer-encoding: chunked\r\n"), b"5\r\nhello\r\n", b"FFFFFFFFFFFFFFFF\r\n"]),
+        cat(&[
+            &head("transfer-encoding: chunked\r\n"),
+            b"5\r\nhello\r\n",
+            b"FFFFFFFFFFFFFFFF\r\n",
+        ]),
     );
-    assert!(out.starts_with("HTTP/1.1 413 "), "{}", &out[..out.len().min(120)]);
+    assert!(
+        out.starts_with("HTTP/1.1 413 "),
+        "{}",
+        &out[..out.len().min(120)]
+    );
     assert!(out.contains("request body too large"));
 }
 
@@ -96,7 +127,11 @@ fn a_newline_free_head_flood_is_refused_with_431_instead_of_hanging() {
     // never ends; the cap must bind DURING the read. The refusal drains the
     // bytes still in flight and closes cleanly, so the answer arrives.
     let out = raw_request(router.port, "x".repeat(64 * 1024).into_bytes());
-    assert!(out.starts_with("HTTP/1.1 431 "), "{}", &out[..out.len().min(120)]);
+    assert!(
+        out.starts_with("HTTP/1.1 431 "),
+        "{}",
+        &out[..out.len().min(120)]
+    );
 }
 
 #[test]
@@ -108,9 +143,16 @@ fn a_newline_free_chunk_size_flood_is_refused_with_400_not_a_grown_buffer() {
     // bound; the refusal answers and drains like every other refusal.
     let out = raw_request(
         router.port,
-        cat(&[&head("transfer-encoding: chunked\r\n"), &"x".repeat(64 * 1024).into_bytes()]),
+        cat(&[
+            &head("transfer-encoding: chunked\r\n"),
+            &"x".repeat(64 * 1024).into_bytes(),
+        ]),
     );
-    assert!(out.starts_with("HTTP/1.1 400 "), "{}", &out[..out.len().min(120)]);
+    assert!(
+        out.starts_with("HTTP/1.1 400 "),
+        "{}",
+        &out[..out.len().min(120)]
+    );
     assert!(out.contains("chunk size line too large"));
 }
 
@@ -120,8 +162,16 @@ fn a_normal_request_still_works_after_the_refusals() {
     // The refusals above must not have taken the listener down: any HTTP
     // answer proves it is still there.
     let out = raw_request(router.port, cat(&[&head("content-length: 2\r\n"), b"{}"]));
-    assert!(out.starts_with("HTTP/1.1 "), "{}", &out[..out.len().min(120)]);
-    let status: u16 = out.split_whitespace().nth(1).and_then(|c| c.parse().ok()).expect("status code");
+    assert!(
+        out.starts_with("HTTP/1.1 "),
+        "{}",
+        &out[..out.len().min(120)]
+    );
+    let status: u16 = out
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .expect("status code");
     assert!((100..600).contains(&status));
 }
 
@@ -161,7 +211,10 @@ fn a_response_head_past_the_cap_fails_the_request_not_the_daemon() {
     // The 32 KiB header line trips the per-line cap before any body is read: the
     // request fails instead of storing the flood as a header and answering 200
     // with a body that never comes.
-    assert!(chat.is_err() || chat.expect("chat").status >= 400, "a malformed head is not a success");
+    assert!(
+        chat.is_err() || chat.expect("chat").status >= 400,
+        "a malformed head is not a success"
+    );
     daemon_still_answers(&router);
 }
 
@@ -172,7 +225,10 @@ fn a_response_body_over_the_ceiling_fails_the_request_not_the_daemon() {
     let chat = http_post(router.port, "/v1/chat/completions", CHAT);
     // The ceiling is checked before the allocation: the old shape would have
     // allocated usize::MAX on the spot and aborted the process with it.
-    assert!(chat.is_err() || chat.expect("chat").status >= 400, "an over-ceiling body is not a success");
+    assert!(
+        chat.is_err() || chat.expect("chat").status >= 400,
+        "an over-ceiling body is not a success"
+    );
     daemon_still_answers(&router);
 }
 

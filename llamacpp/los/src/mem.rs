@@ -81,7 +81,10 @@ fn parse_sysctl(text: &str) -> Option<Swap> {
         let (_, rest) = text.split_once(key)?;
         // The value carries its unit ("2048.00M" = MiB): take the number.
         let token = rest.split_whitespace().next()?;
-        let num: String = token.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect();
+        let num: String = token
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+            .collect();
         let mib: f64 = num.parse().ok()?;
         Some((mib * (1 << 20) as f64) as u64)
     }
@@ -103,7 +106,10 @@ fn parse_kib(v: &str) -> Option<u64> {
 /// there are fewer than two samples in the window, or the rise is small or
 /// negative (swap going back to RAM is not a warning).
 pub fn rising_warning(samples: &VecDeque<Sample>, now: u64) -> Option<String> {
-    let in_window: Vec<&Sample> = samples.iter().filter(|(t, _, _)| now.saturating_sub(*t) <= WINDOW_SECS).collect();
+    let in_window: Vec<&Sample> = samples
+        .iter()
+        .filter(|(t, _, _)| now.saturating_sub(*t) <= WINDOW_SECS)
+        .collect();
     if in_window.len() < 2 {
         return None;
     }
@@ -132,7 +138,13 @@ mod tests {
 
     #[test]
     fn warns_on_a_rise_over_the_threshold() {
-        let rise = q(&[(100, 1 << 30, 8 << 30), (160, (1 << 30) + (300 << 20), 8 << 30)], 160);
+        let rise = q(
+            &[
+                (100, 1 << 30, 8 << 30),
+                (160, (1 << 30) + (300 << 20), 8 << 30),
+            ],
+            160,
+        );
         let w = rise.expect("a 300 MiB rise in 60 s must warn");
         assert!(w.starts_with("swap rising: +0.3 GiB in 60s"), "{w}");
         assert!(w.contains("1.3 GiB used of 8.0 GiB"), "{w}");
@@ -142,11 +154,26 @@ mod tests {
     fn stays_quiet_on_a_small_rise_a_fall_and_a_static_footprint() {
         // Exactly the threshold (256 MiB) in the window: quiet -- the warning
         // is for rises OVER it.
-        assert!(q(&[(100, 1 << 30, 8 << 30), (165, (1 << 30) + (256 << 20), 8 << 30)], 165).is_none());
+        assert!(
+            q(
+                &[
+                    (100, 1 << 30, 8 << 30),
+                    (165, (1 << 30) + (256 << 20), 8 << 30)
+                ],
+                165
+            )
+            .is_none()
+        );
         // Swap going back to RAM: never a warning.
         assert!(q(&[(100, 2 << 30, 8 << 30), (160, 1 << 30, 8 << 30)], 160).is_none());
         // A large footprint that does not move: the static case, no warning.
-        assert!(q(&[(100, 17 << 30, 133 << 30), (160, 17 << 30, 133 << 30)], 160).is_none());
+        assert!(
+            q(
+                &[(100, 17 << 30, 133 << 30), (160, 17 << 30, 133 << 30)],
+                160
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -157,7 +184,10 @@ mod tests {
         // The old sample (ts 0) is outside the 60 s window: its 900 MiB rise
         // must not count (it would warn if the window were ignored), and one
         // sample in the window is no comparison.
-        let samples = [(0, 1 << 30, 8 << 30), (155, (1 << 30) + (900 << 20), 8 << 30)];
+        let samples = [
+            (0, 1 << 30, 8 << 30),
+            (155, (1 << 30) + (900 << 20), 8 << 30),
+        ];
         assert!(q(&samples, 160).is_none());
     }
 

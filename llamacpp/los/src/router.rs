@@ -89,9 +89,17 @@ pub fn models(url: &str, timeout: Duration) -> Option<Vec<Model>> {
         let args = st
             .get("args")
             .and_then(|a| a.as_array())
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default();
-        let preset = st.get("preset").and_then(|p| p.as_str()).unwrap_or("").to_string();
+        let preset = st
+            .get("preset")
+            .and_then(|p| p.as_str())
+            .unwrap_or("")
+            .to_string();
         let meta = entry.get("meta");
         out.push(Model {
             id: id.to_string(),
@@ -116,7 +124,13 @@ pub fn models(url: &str, timeout: Duration) -> Option<Vec<Model>> {
 /// a 91 GiB load triggered by merely opening the TUI.
 pub fn probe_slots(url: &str, model_id: &str, timeout: Duration) -> Option<Slots> {
     let q = urlencode(model_id);
-    let resp = http::request("GET", &format!("{url}/slots?model={q}&autoload=false"), None, timeout).ok()?;
+    let resp = http::request(
+        "GET",
+        &format!("{url}/slots?model={q}&autoload=false"),
+        None,
+        timeout,
+    )
+    .ok()?;
     if !resp.ok() {
         return None;
     }
@@ -124,8 +138,19 @@ pub fn probe_slots(url: &str, model_id: &str, timeout: Duration) -> Option<Slots
     let arr = data.as_array()?;
     Some(Slots {
         total: arr.len(),
-        busy: arr.iter().filter(|s| s.get("is_processing").and_then(|v| v.as_bool()) == Some(true)).count(),
-        cached: arr.iter().filter(|s| s.get("n_prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0) > 0).count(),
+        busy: arr
+            .iter()
+            .filter(|s| s.get("is_processing").and_then(|v| v.as_bool()) == Some(true))
+            .count(),
+        cached: arr
+            .iter()
+            .filter(|s| {
+                s.get("n_prompt_tokens")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0)
+                    > 0
+            })
+            .count(),
     })
 }
 
@@ -133,7 +158,9 @@ pub(crate) fn urlencode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -156,12 +183,21 @@ pub fn load(url: &str, model_id: &str, timeout: Duration) -> Result<(), String> 
 /// POST /models/unload. Unlike load, this one reports its verdict in the status.
 pub fn unload(url: &str, model_id: &str, timeout: Duration) -> Result<(), String> {
     let body = format!(r#"{{"model":{}}}"#, escape(model_id));
-    let resp = http::request("POST", &format!("{url}/models/unload"), Some(&body), timeout)
-        .map_err(|e| format!("{url} did not answer: {e}"))?;
+    let resp = http::request(
+        "POST",
+        &format!("{url}/models/unload"),
+        Some(&body),
+        timeout,
+    )
+    .map_err(|e| format!("{url} did not answer: {e}"))?;
     if resp.ok() {
         Ok(())
     } else {
-        Err(format!("router refused unload (HTTP {}): {}", resp.status, resp.body.trim()))
+        Err(format!(
+            "router refused unload (HTTP {}): {}",
+            resp.status,
+            resp.body.trim()
+        ))
     }
 }
 
@@ -193,7 +229,9 @@ pub fn wait_loaded(url: &str, model_id: &str, timeout: Duration) -> Result<Strin
         // failed/unloaded only end the wait after a few polls: a load that has not
         // started yet can report either, and the verdict must not be a race.
         if (last == "failed" || last == "unloaded") && tries > 3 {
-            return Err(format!("status '{last}' -- see: journalctl --user -u llama-router.service -n 50"));
+            return Err(format!(
+                "status '{last}' -- see: journalctl --user -u llama-router.service -n 50"
+            ));
         }
         std::thread::sleep(Duration::from_secs(5));
     }
@@ -211,7 +249,11 @@ pub fn wait_loaded(url: &str, model_id: &str, timeout: Duration) -> Result<Strin
 fn shard_stem(name: &str) -> &str {
     let before = name.split("-of-").next().unwrap_or("");
     match before.rsplit_once('-') {
-        Some((stem, idx)) if idx.len() == 5 && idx.chars().all(|c| c.is_ascii_digit()) && !stem.is_empty() => stem,
+        Some((stem, idx))
+            if idx.len() == 5 && idx.chars().all(|c| c.is_ascii_digit()) && !stem.is_empty() =>
+        {
+            stem
+        }
         _ => before,
     }
 }
@@ -223,12 +265,18 @@ pub fn weights_bytes(args: &[String]) -> u64 {
     let Some(pos) = args.iter().position(|a| a == "--model") else {
         return 0;
     };
-    let Some(path) = args.get(pos + 1) else { return 0 };
+    let Some(path) = args.get(pos + 1) else {
+        return 0;
+    };
     let p = std::path::Path::new(path);
     if !p.exists() {
         return 0;
     }
-    let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let name = p
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
     if !name.contains("-of-") {
         return std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
     }
@@ -262,13 +310,22 @@ pub fn weights_bytes(args: &[String]) -> u64 {
 ///
 /// Empty when the args carry no --model or the path is gone. Entries sorted.
 pub fn model_files(args: &[String], id: &str) -> Vec<std::path::PathBuf> {
-    let Some(path) = arg(args, "--model") else { return Vec::new() };
+    let Some(path) = arg(args, "--model") else {
+        return Vec::new();
+    };
     let p = std::path::Path::new(path);
     if !p.exists() {
         return Vec::new();
     }
-    let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name.as_str());
+    let name = p
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let stem = name
+        .rsplit_once('.')
+        .map(|(s, _)| s)
+        .unwrap_or(name.as_str());
     if stem == id {
         return vec![p.to_path_buf()];
     }
@@ -296,7 +353,11 @@ pub fn model_files(args: &[String], id: &str) -> Vec<std::path::PathBuf> {
                 rd.flatten()
                     .map(|e| e.path())
                     .filter(|f| {
-                        let n = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        let n = f
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned();
                         n.starts_with(stem) && n.contains("-of-") && n.ends_with(".gguf")
                     })
                     .collect()
@@ -336,7 +397,8 @@ pub fn delete_model_files(args: &[String], id: &str) -> Result<u64, String> {
             continue;
         }
         let len = std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
-        std::fs::remove_file(f).map_err(|e| format!("{}: {e} ({freed} bytes already freed)", f.display()))?;
+        std::fs::remove_file(f)
+            .map_err(|e| format!("{}: {e} ({freed} bytes already freed)", f.display()))?;
         freed += len;
     }
     Ok(freed)
@@ -352,19 +414,24 @@ pub fn delete_model_files(args: &[String], id: &str) -> Result<u64, String> {
 /// the id stays served. Only the local router's delete sets it -- an override
 /// URL names a remote box whose ini is not this box's.
 pub fn delete_model(url: &str, id: &str, with_preset: bool) -> Result<u64, String> {
-    let ms = models(url, Duration::from_secs(5)).ok_or_else(|| format!("{url} did not answer /v1/models"))?;
-    let m = ms.iter().find(|m| m.id == id).ok_or_else(|| format!("the router does not serve {id}"))?;
+    let ms = models(url, Duration::from_secs(5))
+        .ok_or_else(|| format!("{url} did not answer /v1/models"))?;
+    let m = ms
+        .iter()
+        .find(|m| m.id == id)
+        .ok_or_else(|| format!("the router does not serve {id}"))?;
     if is_resident(&m.state) {
         // Deleting a file under a running child would leave the router holding
         // a deleted inode, so the child goes first.
-        unload(url, id, Duration::from_secs(30)).map_err(|e| format!("unload failed ({e}) -- nothing deleted"))?;
+        unload(url, id, Duration::from_secs(30))
+            .map_err(|e| format!("unload failed ({e}) -- nothing deleted"))?;
     }
     let freed = delete_model_files(&m.args, id)?;
-    if with_preset
-        && let Err(e) = crate::config::remove_preset_section(id)
-    {
+    if with_preset && let Err(e) = crate::config::remove_preset_section(id) {
         // The files are gone but the section would keep the id served: say so.
-        return Err(format!("{freed} bytes freed, but the preset ini edit failed: {e}"));
+        return Err(format!(
+            "{freed} bytes freed, but the preset ini edit failed: {e}"
+        ));
     }
     // Best effort: the router drops the id on the rescan; a failure here
     // leaves a stale card until the next rescan or restart.
@@ -380,7 +447,11 @@ pub fn reload(url: &str, timeout: Duration) -> Result<(), String> {
     if resp.ok() {
         Ok(())
     } else {
-        Err(format!("the reload was refused (HTTP {}): {}", resp.status, resp.body.trim()))
+        Err(format!(
+            "the reload was refused (HTTP {}): {}",
+            resp.status,
+            resp.body.trim()
+        ))
     }
 }
 
@@ -395,7 +466,9 @@ pub fn arg<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 /// llamacpp-discover) all agree on.
 pub fn arg_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     let prefix = format!("{flag}=");
-    let pos = args.iter().position(|a| a == flag || a.starts_with(&prefix))?;
+    let pos = args
+        .iter()
+        .position(|a| a == flag || a.starts_with(&prefix))?;
     let a = &args[pos];
     // `--flag=value`: the part after the first "="; `--flag value`: the next arg.
     match a.strip_prefix(&prefix) {
@@ -430,7 +503,9 @@ pub fn per_slot_context(args: &[String]) -> Option<i64> {
 /// not a chat target). A card without the field -- or without the modalities
 /// list inside it -- is NOT a chat card.
 pub fn is_chat_card(m: &Model) -> bool {
-    let Some(arch) = &m.architecture else { return false };
+    let Some(arch) = &m.architecture else {
+        return false;
+    };
     match arch.get("output_modalities").and_then(|v| v.as_array()) {
         Some(modalities) => !modalities.iter().any(|x| x.as_str() == Some("decisions")),
         None => false,
@@ -453,7 +528,8 @@ mod tests {
 
     /// A throwaway tree the model_files tests build and take down.
     fn tree(name: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("los-model-files-{name}-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("los-model-files-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         root
@@ -468,24 +544,43 @@ mod tests {
         let root = tree("resolve");
         // A single top-level file: the id is the stem, the file is the model.
         std::fs::write(root.join("single.gguf"), b"x").unwrap();
-        assert_eq!(model_files(&args_for(&root.join("single.gguf")), "single"), vec![root.join("single.gguf")]);
+        assert_eq!(
+            model_files(&args_for(&root.join("single.gguf")), "single"),
+            vec![root.join("single.gguf")]
+        );
         // A sharded file flat in the dir: every sibling with the stem.
         std::fs::write(root.join("flat-00001-of-00002.gguf"), b"x").unwrap();
         std::fs::write(root.join("flat-00002-of-00002.gguf"), b"x").unwrap();
         std::fs::write(root.join("other-00003-of-00009.gguf"), b"x").unwrap(); // other family, stays
         let mut shards = model_files(&args_for(&root.join("flat-00001-of-00002.gguf")), "flat");
         shards.sort();
-        assert_eq!(shards, vec![root.join("flat-00001-of-00002.gguf"), root.join("flat-00002-of-00002.gguf")]);
+        assert_eq!(
+            shards,
+            vec![
+                root.join("flat-00001-of-00002.gguf"),
+                root.join("flat-00002-of-00002.gguf")
+            ]
+        );
         // A directory model: everything inside, the directory itself last.
         std::fs::create_dir_all(root.join("dirmodel")).unwrap();
         std::fs::write(root.join("dirmodel/main.gguf"), b"xx").unwrap();
         std::fs::write(root.join("dirmodel/mmproj.gguf"), b"yyy").unwrap();
         let files = model_files(&args_for(&root.join("dirmodel/main.gguf")), "dirmodel");
-        assert_eq!(files, vec![root.join("dirmodel/main.gguf"), root.join("dirmodel/mmproj.gguf"), root.join("dirmodel")]);
+        assert_eq!(
+            files,
+            vec![
+                root.join("dirmodel/main.gguf"),
+                root.join("dirmodel/mmproj.gguf"),
+                root.join("dirmodel")
+            ]
+        );
         // The stem rule runs first: an id equal to the file's stem deletes the
         // file, never a parent directory that happens to carry the same name.
         std::fs::write(root.join("llama.gguf"), b"x").unwrap();
-        assert_eq!(model_files(&args_for(&root.join("llama.gguf")), "llama"), vec![root.join("llama.gguf")]);
+        assert_eq!(
+            model_files(&args_for(&root.join("llama.gguf")), "llama"),
+            vec![root.join("llama.gguf")]
+        );
         // No --model, or a gone path: nothing to delete.
         assert!(model_files(&[], "single").is_empty());
         assert!(model_files(&args_for(&root.join("gone.gguf")), "gone").is_empty());
@@ -494,7 +589,10 @@ mod tests {
 
     #[test]
     fn shard_stem_drops_the_five_digit_index() {
-        assert_eq!(shard_stem("Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf"), "Qwen4-35B-A3B-Q4_K_M");
+        assert_eq!(
+            shard_stem("Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf"),
+            "Qwen4-35B-A3B-Q4_K_M"
+        );
         assert_eq!(shard_stem("flat-00002-of-00002.gguf"), "flat");
         // A stem that itself ends in digits keeps them: only the shard index goes.
         assert_eq!(shard_stem("foo-12345-00001-of-00002.gguf"), "foo-12345");
@@ -510,7 +608,12 @@ mod tests {
         std::fs::write(root.join("fam-00001-of-00002.gguf"), vec![0u8; 100]).unwrap();
         std::fs::write(root.join("fam-00002-of-00002.gguf"), vec![0u8; 250]).unwrap();
         std::fs::write(root.join("other-00001-of-00002.gguf"), vec![0u8; 999]).unwrap();
-        let args = vec!["--model".into(), root.join("fam-00001-of-00002.gguf").to_string_lossy().into_owned()];
+        let args = vec![
+            "--model".into(),
+            root.join("fam-00001-of-00002.gguf")
+                .to_string_lossy()
+                .into_owned(),
+        ];
         assert_eq!(weights_bytes(&args), 350);
         std::fs::remove_dir_all(&root).ok();
     }
@@ -526,18 +629,18 @@ mod tests {
         std::fs::create_dir_all(root.join("dirmodel")).unwrap();
         std::fs::write(root.join("dirmodel/main.gguf"), vec![0u8; 4]).unwrap();
         std::fs::write(root.join("dirmodel/mmproj.gguf"), vec![0u8; 6]).unwrap();
-        let freed = delete_model_files(&args_for(&root.join("dirmodel/main.gguf")), "dirmodel").unwrap();
+        let freed =
+            delete_model_files(&args_for(&root.join("dirmodel/main.gguf")), "dirmodel").unwrap();
         assert_eq!(freed, 10);
         assert!(!root.join("dirmodel").exists());
 
         // Nothing to delete is Ok(0), not an error: the files may be gone
         // already (a retried delete), and the caller's preset cleanup still
         // has work.
-        assert_eq!(delete_model_files(&args_for(&root.join("gone.gguf")), "gone").unwrap(), 0);
+        assert_eq!(
+            delete_model_files(&args_for(&root.join("gone.gguf")), "gone").unwrap(),
+            0
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 }
-
-
-
-

@@ -7,7 +7,7 @@
 use std::io::Write;
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::{api, config, daemon, fmt, gpu, router, tts};
 
@@ -30,7 +30,10 @@ fn is_ok(v: &Value) -> bool {
 }
 
 fn err_of(v: &Value) -> String {
-    v.get("error").and_then(|e| e.as_str()).unwrap_or("failed").to_string()
+    v.get("error")
+        .and_then(|e| e.as_str())
+        .unwrap_or("failed")
+        .to_string()
 }
 
 /// LOS_URL (or AI_LLAMA_URL) set means "that router, not this box's daemon": the
@@ -89,7 +92,11 @@ pub fn line(snap: &daemon::Snapshot) -> String {
             continue;
         }
         if let Some(s) = m.slots {
-            bits.push(format!("{} {}", fmt::short(&m.id, 18), count(s.busy, s.total)));
+            bits.push(format!(
+                "{} {}",
+                fmt::short(&m.id, 18),
+                count(s.busy, s.total)
+            ));
         }
     }
     if let Some(t) = &snap.tts
@@ -114,9 +121,20 @@ fn render(snap: &daemon::Snapshot) {
     {
         bits.push(format!("mem: {}%", 100 * used / total));
     }
-    let mut out = format!("{}resources{}\n{}{}{}\n", BOLD, OFF, DIM, bits.join("  "), OFF);
+    let mut out = format!(
+        "{}resources{}\n{}{}{}\n",
+        BOLD,
+        OFF,
+        DIM,
+        bits.join("  "),
+        OFF
+    );
     let loaded: Vec<&router::Model> = snap.models.iter().filter(|m| m.state == "loaded").collect();
-    let slotw = loaded.iter().map(|m| m.slots.map(|s| count(s.busy, s.total).len()).unwrap_or(3)).max().unwrap_or(3);
+    let slotw = loaded
+        .iter()
+        .map(|m| m.slots.map(|s| count(s.busy, s.total).len()).unwrap_or(3))
+        .max()
+        .unwrap_or(3);
     for m in &loaded {
         let (busy, total) = m.slots.map(|s| (s.busy, s.total)).unwrap_or((0, 0));
         out.push_str(&format!(
@@ -243,7 +261,8 @@ pub fn models(args: &[String]) -> i32 {
     } else if let Ok(v) = call(json!({"op": "status"}), Duration::from_secs(5)) {
         if is_ok(&v) {
             let snap: daemon::Snapshot =
-                serde_json::from_value(v.get("snapshot").cloned().unwrap_or_default()).unwrap_or_default();
+                serde_json::from_value(v.get("snapshot").cloned().unwrap_or_default())
+                    .unwrap_or_default();
             if !snap.router_up {
                 eprintln!("los models: {} did not answer /v1/models", snap.router_url);
                 return 2;
@@ -251,7 +270,10 @@ pub fn models(args: &[String]) -> i32 {
             snap.models
         } else {
             router::models(&config::router_url(), Duration::from_secs(5)).unwrap_or_else(|| {
-                eprintln!("los models: {} did not answer /v1/models", config::router_url());
+                eprintln!(
+                    "los models: {} did not answer /v1/models",
+                    config::router_url()
+                );
                 std::process::exit(2);
             })
         }
@@ -259,7 +281,10 @@ pub fn models(args: &[String]) -> i32 {
         match router::models(&config::router_url(), Duration::from_secs(5)) {
             Some(ms) => ms,
             None => {
-                eprintln!("los models: {} did not answer /v1/models", config::router_url());
+                eprintln!(
+                    "los models: {} did not answer /v1/models",
+                    config::router_url()
+                );
                 return 2;
             }
         }
@@ -314,7 +339,11 @@ pub fn load(args: &[String]) -> i32 {
         }
     } else {
         match call(json!({"op": "load", "model": id}), Duration::from_secs(660)) {
-            Ok(v) if is_ok(&v) => Ok(v.get("state").and_then(|s| s.as_str()).unwrap_or("loaded").to_string()),
+            Ok(v) if is_ok(&v) => Ok(v
+                .get("state")
+                .and_then(|s| s.as_str())
+                .unwrap_or("loaded")
+                .to_string()),
             Ok(v) => Err(err_of(&v)),
             Err(_) => {
                 // Daemon not there: do it directly, the way los-load always did.
@@ -351,7 +380,10 @@ pub fn unload(args: &[String]) -> i32 {
     let result = if let Some(url) = override_url() {
         router::unload(&url, id, Duration::from_secs(30))
     } else {
-        match call(json!({"op": "unload", "model": id}), Duration::from_secs(60)) {
+        match call(
+            json!({"op": "unload", "model": id}),
+            Duration::from_secs(60),
+        ) {
             Ok(v) if is_ok(&v) => Ok(()),
             Ok(v) => Err(err_of(&v)),
             Err(_) => router::unload(&config::router_url(), id, Duration::from_secs(30)),
@@ -386,7 +418,10 @@ pub fn delete(args: &[String]) -> i32 {
         // preset ini is not this box's, so no section cleanup here.
         router::delete_model(&url, id, false)
     } else {
-        match call(json!({"op": "delete", "model": id}), Duration::from_secs(180)) {
+        match call(
+            json!({"op": "delete", "model": id}),
+            Duration::from_secs(180),
+        ) {
             Ok(v) if is_ok(&v) => Ok(v.get("freed").and_then(|n| n.as_u64()).unwrap_or(0)),
             Ok(v) => Err(err_of(&v)),
             Err(_) => router::delete_model(&config::router_url(), id, true),
@@ -448,14 +483,19 @@ pub fn drain(args: &[String]) -> i32 {
 /// daemon here is not part of it.
 fn direct_drain(idle: bool, url: &str, with_tts: bool) -> Result<Value, String> {
     let mode = if idle { "loaded" } else { "resident" };
-    let ms = router::models(url, Duration::from_secs(5)).ok_or_else(|| format!("{url} unreachable"))?;
+    let ms =
+        router::models(url, Duration::from_secs(5)).ok_or_else(|| format!("{url} unreachable"))?;
     let mut errors = Vec::new();
     let mut drained = 0usize;
     for m in ms.iter().filter(|m| {
-        (mode == "resident" && router::is_resident(&m.state)) || (mode == "loaded" && m.state == "loaded")
+        (mode == "resident" && router::is_resident(&m.state))
+            || (mode == "loaded" && m.state == "loaded")
     }) {
         if idle {
-            match m.slots.or_else(|| router::probe_slots(url, &m.id, Duration::from_secs(5))) {
+            match m
+                .slots
+                .or_else(|| router::probe_slots(url, &m.id, Duration::from_secs(5)))
+            {
                 Some(s) if s.busy > 0 => {
                     eprintln!("skip {} ({} slot(s) generating)", m.id, s.busy);
                     continue;
@@ -536,12 +576,23 @@ pub fn restart(_args: &[String]) -> i32 {
 pub fn snapshot(_args: &[String]) -> i32 {
     match call(json!({"op": "snapshot"}), Duration::from_secs(15)) {
         Ok(v) if is_ok(&v) => {
-            let ids = v.get("resident").and_then(|r| r.as_array()).cloned().unwrap_or_default();
-            let ids: Vec<String> = ids.iter().filter_map(|v| v.as_str().map(String::from)).collect();
+            let ids = v
+                .get("resident")
+                .and_then(|r| r.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let ids: Vec<String> = ids
+                .iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect();
             println!(
                 "snapshot: {} -> {}",
                 config::state_file().display(),
-                if ids.is_empty() { "nothing".to_string() } else { ids.join(", ") }
+                if ids.is_empty() {
+                    "nothing".to_string()
+                } else {
+                    ids.join(", ")
+                }
             );
             0
         }
@@ -562,12 +613,19 @@ pub fn snapshot(_args: &[String]) -> i32 {
                     println!(
                         "snapshot: {} -> {}",
                         config::state_file().display(),
-                        if ids.is_empty() { "nothing".to_string() } else { ids.join(", ") }
+                        if ids.is_empty() {
+                            "nothing".to_string()
+                        } else {
+                            ids.join(", ")
+                        }
                     );
                     0
                 }
                 None => {
-                    eprintln!("los snapshot: {} did not answer /v1/models", config::router_url());
+                    eprintln!(
+                        "los snapshot: {} did not answer /v1/models",
+                        config::router_url()
+                    );
                     1
                 }
             }
@@ -585,17 +643,32 @@ pub fn check(_args: &[String]) -> i32 {
             let ids: Vec<String> = router::models(&config::router_url(), Duration::from_secs(5))
                 .map(|ms| ms.into_iter().map(|m| m.id).collect())
                 .unwrap_or_default();
-            let dead: Vec<String> = sections.iter().filter(|s| !ids.contains(s)).cloned().collect();
-            let sectionless: Vec<String> = ids.iter().filter(|i| !sections.contains(i)).cloned().collect();
+            let dead: Vec<String> = sections
+                .iter()
+                .filter(|s| !ids.contains(s))
+                .cloned()
+                .collect();
+            let sectionless: Vec<String> = ids
+                .iter()
+                .filter(|i| !sections.contains(i))
+                .cloned()
+                .collect();
             return report_check(&dead, &sectionless, &ini);
         }
     };
     if let Some(obj) = v.get("dead").and_then(|d| d.as_array()) {
-        let dead: Vec<String> = obj.iter().filter_map(|v| v.as_str().map(String::from)).collect();
+        let dead: Vec<String> = obj
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect();
         let sectionless: Vec<String> = v
             .get("sectionless")
             .and_then(|s| s.as_array())
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default();
         report_check(&dead, &sectionless, &ini)
     } else {
@@ -606,7 +679,10 @@ pub fn check(_args: &[String]) -> i32 {
 
 fn report_check(dead: &[String], sectionless: &[String], ini: &std::path::Path) -> i32 {
     if dead.is_empty() && sectionless.is_empty() {
-        println!("los check: the sections in {} match the router's model ids", ini.display());
+        println!(
+            "los check: the sections in {} match the router's model ids",
+            ini.display()
+        );
         return 0;
     }
     let mut rc = 0;
@@ -619,7 +695,10 @@ fn report_check(dead: &[String], sectionless: &[String], ini: &std::path::Path) 
         rc = 1;
     }
     if !sectionless.is_empty() {
-        println!("los check: served models with no section in {} (running on [*] defaults):", ini.display());
+        println!(
+            "los check: served models with no section in {} (running on [*] defaults):",
+            ini.display()
+        );
         for s in sectionless {
             println!("  {s}");
         }
@@ -638,7 +717,9 @@ pub fn tts_cmd(args: &[String]) -> i32 {
                 Err(_) => match op {
                     "status" => match tts::status() {
                         Some(t) => json!({"ok": true, "tts": t}),
-                        None => json!({"ok": false, "error": format!("no daemon at {}", tts::socket_path().display())}),
+                        None => {
+                            json!({"ok": false, "error": format!("no daemon at {}", tts::socket_path().display())})
+                        }
                     },
                     a => match tts::control(a) {
                         Ok(()) => json!({"ok": true}),
@@ -702,8 +783,12 @@ pub fn tts_cmd(args: &[String]) -> i32 {
             }
         }
         "-h" | "--help" => {
-            println!("los tts [status|load|unload|speak TEXT]   the resident Kokoro TTS (kokoro-tts.service)");
-            println!("                                      (unloaded = silent: plain 'say' will not load it)");
+            println!(
+                "los tts [status|load|unload|speak TEXT]   the resident Kokoro TTS (kokoro-tts.service)"
+            );
+            println!(
+                "                                      (unloaded = silent: plain 'say' will not load it)"
+            );
             0
         }
         _ => {

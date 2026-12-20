@@ -28,7 +28,10 @@ pub fn probe() -> Gpu {
         if let Ok(hwmons) = fs::read_dir("/sys/class/hwmon") {
             for h in hwmons.flatten() {
                 let name_path = h.path().join("name");
-                if fs::read_to_string(&name_path).map(|s| s.trim() == "amdgpu").unwrap_or(false) {
+                if fs::read_to_string(&name_path)
+                    .map(|s| s.trim() == "amdgpu")
+                    .unwrap_or(false)
+                {
                     if let Some(t) = sysfs_u64(&h.path().join("temp1_input").to_string_lossy()) {
                         g.temp_c = Some((t / 1000) as u32);
                     }
@@ -42,7 +45,8 @@ pub fn probe() -> Gpu {
             cards.sort_by_key(|e| e.file_name());
             for c in cards {
                 let dev = c.path().join("device");
-                let Some(total) = sysfs_u64(&dev.join("mem_info_gtt_total").to_string_lossy()) else {
+                let Some(total) = sysfs_u64(&dev.join("mem_info_gtt_total").to_string_lossy())
+                else {
                     continue;
                 };
                 if total == 0 {
@@ -50,7 +54,8 @@ pub fn probe() -> Gpu {
                 }
                 g.gtt_total = Some(total);
                 g.gtt_used = sysfs_u64(&dev.join("mem_info_gtt_used").to_string_lossy());
-                g.busy_pct = sysfs_u64(&dev.join("gpu_busy_percent").to_string_lossy()).map(|v| v as u32);
+                g.busy_pct =
+                    sysfs_u64(&dev.join("gpu_busy_percent").to_string_lossy()).map(|v| v as u32);
                 break;
             }
         }
@@ -74,26 +79,48 @@ pub fn resident_gtt_map() -> HashMap<String, u64> {
         return map;
     };
     for pid in procs.flatten() {
-        let Ok(cmd) = fs::read(pid.path().join("cmdline")) else { continue };
-        let parts: Vec<Vec<u8>> = cmd.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| p.to_vec()).collect();
+        let Ok(cmd) = fs::read(pid.path().join("cmdline")) else {
+            continue;
+        };
+        let parts: Vec<Vec<u8>> = cmd
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| p.to_vec())
+            .collect();
         let Some(pos) = parts.iter().position(|p| *p == b"--alias") else {
             continue;
         };
-        let Some(id_bytes) = parts.get(pos + 1) else { continue };
-        let Ok(id) = String::from_utf8(id_bytes.clone()) else { continue };
+        let Some(id_bytes) = parts.get(pos + 1) else {
+            continue;
+        };
+        let Ok(id) = String::from_utf8(id_bytes.clone()) else {
+            continue;
+        };
         let fd_dir = pid.path().join("fdinfo");
-        let Ok(fds) = fs::read_dir(&fd_dir) else { continue };
+        let Ok(fds) = fs::read_dir(&fd_dir) else {
+            continue;
+        };
         let mut best: u64 = 0;
         for fd in fds.flatten() {
-            let Ok(content) = fs::read_to_string(fd.path()) else { continue };
+            let Ok(content) = fs::read_to_string(fd.path()) else {
+                continue;
+            };
             for line in content.lines() {
                 if let Some(v) = line.strip_prefix("drm-resident-gtt:") {
                     // The kernel appends the unit: "49009592 KiB". The first token
                     // is the number; MiB (if it ever shows up) scales by 1024^2.
                     let mut it = v.split_whitespace();
-                    let (Some(num), unit) = (it.next(), it.next()) else { continue };
-                    let Ok(kib) = num.parse::<u64>() else { continue };
-                    let bytes = if unit == Some("MiB") { kib * 1024 * 1024 } else { kib * 1024 };
+                    let (Some(num), unit) = (it.next(), it.next()) else {
+                        continue;
+                    };
+                    let Ok(kib) = num.parse::<u64>() else {
+                        continue;
+                    };
+                    let bytes = if unit == Some("MiB") {
+                        kib * 1024 * 1024
+                    } else {
+                        kib * 1024
+                    };
                     best = best.max(bytes);
                 }
             }
@@ -120,15 +147,25 @@ pub fn resident_gtt_map() -> HashMap<String, u64> {
 pub fn router_generation() -> Option<u64> {
     let procs = fs::read_dir("/proc").ok()?;
     for pid in procs.flatten() {
-        let Ok(cmd) = fs::read(pid.path().join("cmdline")) else { continue };
-        let parts: Vec<Vec<u8>> = cmd.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| p.to_vec()).collect();
+        let Ok(cmd) = fs::read(pid.path().join("cmdline")) else {
+            continue;
+        };
+        let parts: Vec<Vec<u8>> = cmd
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| p.to_vec())
+            .collect();
         if !parts.iter().any(|p| *p == b"--models-dir") {
             continue;
         }
         // /proc/<pid>/stat: field 22 (starttime) after the last ')' -- comm can
         // contain spaces and parentheses.
-        let Ok(stat) = fs::read_to_string(pid.path().join("stat")) else { continue };
-        let Some(after) = stat.rsplit_once(')') else { continue };
+        let Ok(stat) = fs::read_to_string(pid.path().join("stat")) else {
+            continue;
+        };
+        let Some(after) = stat.rsplit_once(')') else {
+            continue;
+        };
         let fields: Vec<&str> = after.1.split_whitespace().collect();
         // fields[0] is field 3 (state), so field 22 is index 22 - 3 = 19.
         if let Some(starttime) = fields.get(19).and_then(|v| v.parse::<u64>().ok()) {
@@ -172,6 +209,9 @@ mod tests {
     fn scan_finds_resident_gtt() {
         let map = resident_gtt_map();
         println!("{map:?}");
-        assert!(!map.is_empty(), "no --alias process with drm-resident-gtt found");
+        assert!(
+            !map.is_empty(),
+            "no --alias process with drm-resident-gtt found"
+        );
     }
 }

@@ -81,7 +81,9 @@ impl Fake {
         let stop = Arc::new(AtomicBool::new(false));
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake upstream");
         let port = listener.local_addr().expect("fake upstream port").port();
-        listener.set_nonblocking(true).expect("nonblocking listener");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
         let (st, sp) = (state.clone(), stop.clone());
         let thread = thread::spawn(move || {
             while !sp.load(Ordering::Relaxed) {
@@ -98,7 +100,12 @@ impl Fake {
                 }
             }
         });
-        Fake { port, state, stop, thread: Some(thread) }
+        Fake {
+            port,
+            state,
+            stop,
+            thread: Some(thread),
+        }
     }
 
     pub fn set_models(&self, models: Vec<Value>) {
@@ -126,7 +133,13 @@ fn handle_conn(sock: &mut TcpStream, state: &Arc<Mutex<FakeState>>) {
     let method = parts.next().unwrap_or("").to_string();
     // The path without its query string: the daemon polls /slots?model=... and
     // the routes below match on the bare path.
-    let path = parts.next().unwrap_or("/").split('?').next().unwrap_or("/").to_string();
+    let path = parts
+        .next()
+        .unwrap_or("/")
+        .split('?')
+        .next()
+        .unwrap_or("/")
+        .to_string();
     let mut content_length = 0usize;
     loop {
         line.clear();
@@ -172,9 +185,16 @@ fn handle_conn(sock: &mut TcpStream, state: &Arc<Mutex<FakeState>>) {
                     return bad_answer(sock, &mode);
                 }
                 if st.sse {
-                    return sse_answer(sock, parsed.get("model").and_then(|m| m.as_str()).unwrap_or(""));
+                    return sse_answer(
+                        sock,
+                        parsed.get("model").and_then(|m| m.as_str()).unwrap_or(""),
+                    );
                 }
-                let model = parsed.get("model").and_then(|m| m.as_str()).unwrap_or("").to_string();
+                let model = parsed
+                    .get("model")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 return write_json(
                     sock,
                     200,
@@ -189,7 +209,11 @@ fn handle_conn(sock: &mut TcpStream, state: &Arc<Mutex<FakeState>>) {
             _ => {}
         }
     }
-    write_json(sock, 404, &json!({ "error": format!("fake upstream: no route {method} {path}") }));
+    write_json(
+        sock,
+        404,
+        &json!({ "error": format!("fake upstream: no route {method} {path}") }),
+    );
 }
 
 fn write_json(sock: &mut TcpStream, status: u16, body: &Value) {
@@ -233,7 +257,11 @@ fn sse_answer(sock: &mut TcpStream, model: &str) {
 /// it open, and the caps are pinned by the daemon's log line either way.
 fn bad_answer(sock: &mut TcpStream, mode: &str) {
     if mode == "head" {
-        let _ = write!(sock, "HTTP/1.1 200 OK\r\nx-big: {}\r\ncontent-length: 2\r\n\r\n{{}}", "x".repeat(32 * 1024));
+        let _ = write!(
+            sock,
+            "HTTP/1.1 200 OK\r\nx-big: {}\r\ncontent-length: 2\r\n\r\n{{}}",
+            "x".repeat(32 * 1024)
+        );
     } else if mode == "length" {
         let _ = write!(
             sock,
@@ -330,13 +358,19 @@ pub fn start_router(upstream_port: u16, extra_env: &[(&str, &str)]) -> Router {
         thread::spawn(move || {
             let mut buf = Vec::new();
             let _ = pipe.read_to_end(&mut buf);
-            output.lock().unwrap().push_str(&String::from_utf8_lossy(&buf));
+            output
+                .lock()
+                .unwrap()
+                .push_str(&String::from_utf8_lossy(&buf));
         });
     }
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         if let Some(code) = child.try_wait().expect("try_wait") {
-            panic!("los daemon exited early (code {code:?}):\n{}", output.lock().unwrap());
+            panic!(
+                "los daemon exited early (code {code:?}):\n{}",
+                output.lock().unwrap()
+            );
         }
         if let Ok(r) = http_get(port, "/health")
             && r.status == 200
@@ -345,11 +379,19 @@ pub fn start_router(upstream_port: u16, extra_env: &[(&str, &str)]) -> Router {
         }
         if Instant::now() > deadline {
             let _ = child.kill();
-            panic!("los daemon did not become healthy:\n{}", output.lock().unwrap());
+            panic!(
+                "los daemon did not become healthy:\n{}",
+                output.lock().unwrap()
+            );
         }
         thread::sleep(Duration::from_millis(100));
     }
-    Router { port, child, tmp, output }
+    Router {
+        port,
+        child,
+        tmp,
+        output,
+    }
 }
 
 // ---- the test-side HTTP client ----------------------------------------------------
@@ -362,7 +404,10 @@ pub struct Resp {
 
 impl Resp {
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+        self.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
     pub fn json(&self) -> Value {
         serde_json::from_str(&self.body).unwrap_or(Value::Null)
@@ -396,21 +441,31 @@ fn request(port: u16, method: &str, path: &str, body: Option<&str>) -> std::io::
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .map(|i| i + 4)
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "malformed http response"))?;
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "malformed http response")
+        })?;
     let head = String::from_utf8_lossy(&raw[..split]).into_owned();
     let payload = String::from_utf8_lossy(&raw[split..]).into_owned();
     let mut status = 0u16;
     let mut headers = Vec::new();
     for (i, line) in head.lines().enumerate() {
         if i == 0 {
-            status = line.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+            status = line
+                .split_whitespace()
+                .nth(1)
+                .and_then(|c| c.parse().ok())
+                .unwrap_or(0);
             continue;
         }
         if let Some((k, v)) = line.split_once(':') {
             headers.push((k.trim().to_lowercase(), v.trim().to_string()));
         }
     }
-    Ok(Resp { status, headers, body: payload })
+    Ok(Resp {
+        status,
+        headers,
+        body: payload,
+    })
 }
 
 /// Poll GET /v1/slots until pred(view); the router caches upstream state ~3 s.
@@ -421,7 +476,10 @@ pub fn wait_for_view(port: u16, pred: impl Fn(&Value) -> bool) -> Value {
         if pred(&view) {
             return view;
         }
-        assert!(Instant::now() < deadline, "slot view did not settle: {view}");
+        assert!(
+            Instant::now() < deadline,
+            "slot view did not settle: {view}"
+        );
         thread::sleep(Duration::from_millis(200));
     }
 }

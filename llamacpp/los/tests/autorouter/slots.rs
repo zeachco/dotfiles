@@ -60,7 +60,10 @@ fn the_view_reports_capacity_headroom_and_free_slots() {
 #[test]
 fn a_claim_grants_a_lease_and_shows_the_holder() {
     let (_fake, router) = setup();
-    let out = claim(&router, json!({ "client": "pane-1", "kind": "worker", "pane": "w1", "ttl": 30_000 }));
+    let out = claim(
+        &router,
+        json!({ "client": "pane-1", "kind": "worker", "pane": "w1", "ttl": 30_000 }),
+    );
     assert_eq!(out["renewed"], false);
     let token = out["lease"]["token"].as_str().expect("token");
     assert!(is_uuid(token), "token is not a uuid: {token}");
@@ -96,11 +99,21 @@ fn headroom_caps_the_leases_the_fourth_claim_is_refused_with_409() {
     for i in 0..3 {
         claim(&router, json!({ "client": format!("pane-{}", i + 1) }));
     }
-    let r = http_post(router.port, "/v1/slots/claim", &json!({ "client": "pane-4" }).to_string()).expect("claim");
+    let r = http_post(
+        router.port,
+        "/v1/slots/claim",
+        &json!({ "client": "pane-4" }).to_string(),
+    )
+    .expect("claim");
     assert_eq!(r.status, 409);
     let body = r.json();
     assert_eq!(body["error"]["code"], "no_free_slot");
-    assert!(body["error"]["message"].as_str().expect("message").contains("no free slot"));
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .expect("message")
+            .contains("no free slot")
+    );
     // The refusal carries the live view so the client can explain itself.
     assert_eq!(body["slots"]["leased"], 3);
     assert_eq!(body["slots"]["free"], 0);
@@ -147,7 +160,12 @@ fn renew_heartbeats_a_batch_and_reports_unknown_tokens_as_gone() {
     assert_eq!(body["gone"], json!(["deadbeef"]));
     assert_eq!(body["view"]["leased"], 2);
     // A single token (not an array) renews too.
-    let single = http_post(router.port, "/v1/slots/renew", &json!({ "token": ta }).to_string()).expect("renew");
+    let single = http_post(
+        router.port,
+        "/v1/slots/renew",
+        &json!({ "token": ta }).to_string(),
+    )
+    .expect("renew");
     assert_eq!(single.json()["renewed"], 1);
     assert_eq!(single.json()["gone"], json!([]));
 }
@@ -169,8 +187,12 @@ fn release_gives_the_slot_back_and_unknown_tokens_are_reported() {
     assert_eq!(body["gone"], json!(["bogusbog"]));
     assert_eq!(body["view"]["leased"], 0);
     assert_eq!(body["view"]["free"], 3);
-    let unknown = http_post(router.port, "/v1/slots/release", &json!({ "token": "nosuchtoken" }).to_string())
-        .expect("release unknown");
+    let unknown = http_post(
+        router.port,
+        "/v1/slots/release",
+        &json!({ "token": "nosuchtoken" }).to_string(),
+    )
+    .expect("release unknown");
     assert_eq!(unknown.status, 404);
     assert_eq!(unknown.json()["error"]["code"], "no_lease");
     assert_eq!(unknown.json()["gone"], json!(["nosuchto"]));
@@ -196,7 +218,12 @@ fn wait_queues_a_client_until_a_slot_frees() {
     thread::sleep(Duration::from_millis(600));
     let mid = http_get(port, "/v1/slots").expect("slots").json();
     assert_eq!(mid["waiters"], 1);
-    http_post(port, "/v1/slots/release", &json!({ "token": tokens[0] }).to_string()).expect("release");
+    http_post(
+        port,
+        "/v1/slots/release",
+        &json!({ "token": tokens[0] }).to_string(),
+    )
+    .expect("release");
     let out = rx.recv().expect("wait answer").expect("wait request");
     assert_eq!(out.status, 200);
     let body = out.json();
@@ -214,13 +241,25 @@ fn wait_times_out_with_408_when_nothing_frees() {
     for i in 0..3 {
         claim(&router, json!({ "client": format!("pane-{}", i + 1) }));
     }
-    let r = http_post(router.port, "/v1/slots/wait", &json!({ "client": "impatient", "deadline_ms": 1000 }).to_string())
-        .expect("wait");
+    let r = http_post(
+        router.port,
+        "/v1/slots/wait",
+        &json!({ "client": "impatient", "deadline_ms": 1000 }).to_string(),
+    )
+    .expect("wait");
     assert_eq!(r.status, 408);
     let body = r.json();
     assert_eq!(body["error"]["code"], "wait_timeout");
-    assert!(body["error"]["message"].as_str().expect("message").contains("no free slot after"));
-    assert!(body.get("slots").is_some(), "the timeout carries the live view");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .expect("message")
+            .contains("no free slot after")
+    );
+    assert!(
+        body.get("slots").is_some(),
+        "the timeout carries the live view"
+    );
 }
 
 #[test]
@@ -235,7 +274,12 @@ fn an_expired_lease_frees_its_slot_and_renew_does_not_revive_it() {
     assert_eq!(view["free"], 3);
     // The slot may have been handed to someone else in the meantime: an expired
     // token comes back in `gone`, it is never revived.
-    let renewed = http_post(router.port, "/v1/slots/renew", &json!({ "token": [token] }).to_string()).expect("renew");
+    let renewed = http_post(
+        router.port,
+        "/v1/slots/renew",
+        &json!({ "token": [token] }).to_string(),
+    )
+    .expect("renew");
     assert_eq!(renewed.json()["renewed"], 0);
     assert_eq!(renewed.json()["gone"], json!([token[..8]]));
     // And the slot is claimable again.
@@ -255,7 +299,12 @@ fn leases_do_not_survive_a_model_switch() {
     let view = wait_for_view(router.port, |v: &Value| v["model"] == FAST);
     assert_eq!(view["leased"], 0);
     assert_eq!(view["free"], 3);
-    let renewed = http_post(router.port, "/v1/slots/renew", &json!({ "token": [token] }).to_string()).expect("renew");
+    let renewed = http_post(
+        router.port,
+        "/v1/slots/renew",
+        &json!({ "token": [token] }).to_string(),
+    )
+    .expect("renew");
     assert_eq!(renewed.json()["gone"], json!([token[..8]]));
     let next = claim(&router, json!({ "client": "pane-2" }));
     assert_eq!(next["lease"]["model"], FAST);
@@ -267,8 +316,18 @@ fn a_claim_against_no_resident_model_is_refused_503_not_serving() {
     fake.set_models(vec![card(MAIN, "unloaded")]);
     let view = wait_for_view(router.port, |v: &Value| v["serving"] == false);
     assert!(view["model"].is_null());
-    let r = http_post(router.port, "/v1/slots/claim", &json!({ "client": "pane-1" }).to_string()).expect("claim");
+    let r = http_post(
+        router.port,
+        "/v1/slots/claim",
+        &json!({ "client": "pane-1" }).to_string(),
+    )
+    .expect("claim");
     assert_eq!(r.status, 503);
     assert_eq!(r.json()["error"]["code"], "not_serving");
-    assert!(r.json()["error"]["message"].as_str().expect("message").contains("no resident chat model"));
+    assert!(
+        r.json()["error"]["message"]
+            .as_str()
+            .expect("message")
+            .contains("no resident chat model")
+    );
 }

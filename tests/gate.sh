@@ -75,12 +75,25 @@ for f in variants/*/profile.sh variants/shared/_*.sh utils.sh; do
 done
 
 # --- rust ----------------------------------------------------------------
-# llamacpp/los (the los daemon/TUI) is Rust. cargo is not on every box this gate
-# runs on, so it is checked when present and noted as skipped when not -- the
-# binary installs from source on the two local-model boxes, which both have it.
+# Two Rust crates ship: llamacpp/los (the daemon/TUI) and
+# framework-ryzen/framework-rgb (the keyboard-LED daemon). cargo is not on
+# every box this gate runs on, so both are checked when it is present and the
+# sweep is noted as skipped when it is not -- los installs from source on the
+# two local-model boxes, which both have it. fmt --check parses only, no
+# build; on failure it prints the diff, the same way the shellcheck sweep
+# prints findings. check builds every target of the crate.
 if command -v cargo >/dev/null 2>&1; then
-  cargo check --quiet --manifest-path llamacpp/los/Cargo.toml --all-targets 2>/dev/null \
-    || { echo "CARGO FAIL: llamacpp/los"; fails=$((fails + 1)); }
+  for crate in llamacpp/los framework-ryzen/framework-rgb; do
+    cargo fmt --check --manifest-path "$crate/Cargo.toml" >/dev/null 2>&1 || {
+      echo "FMT FAIL: $crate"
+      cargo fmt --check --manifest-path "$crate/Cargo.toml" 2>&1 | head -n 20
+      fails=$((fails + 1))
+    }
+    cargo check --quiet --manifest-path "$crate/Cargo.toml" --all-targets 2>/dev/null \
+      || { echo "CARGO FAIL: $crate"; fails=$((fails + 1)); }
+  done
+else
+  echo "SKIP: cargo not found -- the rust fmt/check sweep needs it"
 fi
 
 # --- lua -----------------------------------------------------------------

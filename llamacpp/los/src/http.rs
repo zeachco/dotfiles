@@ -33,14 +33,24 @@ fn parse_url(url: &str) -> Option<(String, u16, String)> {
     Some((host, port, path))
 }
 
-pub fn request(method: &str, url: &str, body: Option<&str>, timeout: Duration) -> std::io::Result<Response> {
+pub fn request(
+    method: &str,
+    url: &str,
+    body: Option<&str>,
+    timeout: Duration,
+) -> std::io::Result<Response> {
     let (host, port, path) = parse_url(url).ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("bad url: {url}"))
     })?;
     let addr = (host.as_str(), port)
         .to_socket_addrs()?
         .next()
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, format!("cannot resolve {host}")))?;
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::AddrNotAvailable,
+                format!("cannot resolve {host}"),
+            )
+        })?;
     let mut stream = TcpStream::connect_timeout(&addr, timeout)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
@@ -62,7 +72,9 @@ pub fn request(method: &str, url: &str, body: Option<&str>, timeout: Duration) -
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .map(|i| i + 4)
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "malformed http response"))?;
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "malformed http response")
+        })?;
     let head = String::from_utf8_lossy(&raw[..split]).into_owned();
     let payload = &raw[split..];
 
@@ -78,8 +90,12 @@ pub fn request(method: &str, url: &str, body: Option<&str>, timeout: Duration) -
             }
             continue;
         }
-        let Some((k, v)) = line.split_once(':') else { continue };
-        if k.trim().eq_ignore_ascii_case("transfer-encoding") && v.trim().eq_ignore_ascii_case("chunked") {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        if k.trim().eq_ignore_ascii_case("transfer-encoding")
+            && v.trim().eq_ignore_ascii_case("chunked")
+        {
             chunked = true;
         }
     }
@@ -96,22 +112,29 @@ pub fn request(method: &str, url: &str, body: Option<&str>, timeout: Duration) -
 /// response headers, and hand back the live stream. No read timeout on the
 /// stream: an idle SSE connection is normal, and a dead one fails on read. The
 /// caller reads frames from the returned BufReader.
-pub fn request_stream(url: &str, accept: &str, timeout: Duration) -> std::io::Result<BufReader<TcpStream>> {
+pub fn request_stream(
+    url: &str,
+    accept: &str,
+    timeout: Duration,
+) -> std::io::Result<BufReader<TcpStream>> {
     let (host, port, path) = parse_url(url).ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("bad url: {url}"))
     })?;
     let addr = (host.as_str(), port)
         .to_socket_addrs()?
         .next()
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, format!("cannot resolve {host}")))?;
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::AddrNotAvailable,
+                format!("cannot resolve {host}"),
+            )
+        })?;
     let mut stream = TcpStream::connect_timeout(&addr, timeout)?;
     // The connect and the request headers are bounded; the response stream is not.
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
 
-    let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: {accept}\r\n\r\n",
-    );
+    let req = format!("GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: {accept}\r\n\r\n",);
     stream.write_all(req.as_bytes())?;
     stream.flush()?;
 
@@ -124,7 +147,10 @@ pub fn request_stream(url: &str, accept: &str, timeout: Duration) -> std::io::Re
         let mut line = Vec::new();
         let n = reader.read_until(b'\n', &mut line)?;
         if n == 0 {
-            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "connection closed before the response headers"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "connection closed before the response headers",
+            ));
         }
         let blank = line == b"\r\n" || line == b"\n";
         head.extend_from_slice(&line);
@@ -132,18 +158,28 @@ pub fn request_stream(url: &str, accept: &str, timeout: Duration) -> std::io::Re
             break;
         }
         if head.len() > 64 * 1024 {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "response headers too large"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "response headers too large",
+            ));
         }
     }
     let head = String::from_utf8_lossy(&head);
     let mut status = 0u16;
-    if let Some(code) = head.lines().next().and_then(|l| l.split_whitespace().nth(1)) {
+    if let Some(code) = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+    {
         status = code.parse().unwrap_or(0);
     }
     if !(200..300).contains(&status) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            format!("the stream endpoint answered HTTP {status}: {}", head.lines().next().unwrap_or("")),
+            format!(
+                "the stream endpoint answered HTTP {status}: {}",
+                head.lines().next().unwrap_or("")
+            ),
         ));
     }
     // Drop the timeout on the inner stream, keeping this same BufReader: bytes
