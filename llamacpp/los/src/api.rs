@@ -12,15 +12,13 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::util;
+
 /// The cap on the one request line: far past any real op (the largest is a
 /// load/unload with a model id), and a bound on what a client that never
 /// sends a newline can grow the read buffer to -- the same rule the request
 /// path's parser keeps (proxy.rs, MAX_LINE).
 const MAX_LINE: usize = 64 * 1024;
-/// How much of a refused request is drained before closing (the request
-/// path's DRAIN_CAP): enough to let the client finish its write, bounded so
-/// a flood cannot tie the thread up.
-const DRAIN_CAP: usize = 1024 * 1024;
 /// A request line that has not arrived within this is a dead client: the
 /// thread goes, not the daemon. Same value the request path gives a
 /// connection (proxy.rs, handle_conn).
@@ -75,7 +73,8 @@ fn handle(
             &mut stream,
             &json!({"ok": false, "error": "request line too large"}),
         );
-        drain_rest(&mut reader);
+        reader.get_mut().set_read_timeout(Some(util::DRAIN_TIMEOUT)).ok();
+        util::drain_rest(&mut reader);
         return Ok(());
     }
     let req: Value = serde_json::from_str(line.trim()).unwrap_or_else(|_| json!({"op": ""}));
@@ -92,25 +91,6 @@ fn write_reply(stream: &mut UnixStream, reply: &Value) -> std::io::Result<()> {
     out.push('\n');
     stream.write_all(out.as_bytes())?;
     stream.flush()
-}
-
-/// A refusal closes the connection while the client may still be writing:
-/// drain what is left, short deadline and capped, so the close is clean and
-/// the answer arrives (the request path's rule, proxy.rs drain_rest).
-fn drain_rest(reader: &mut BufReader<UnixStream>) {
-    reader
-        .get_mut()
-        .set_read_timeout(Some(Duration::from_millis(250)))
-        .ok();
-    let mut sink = [0u8; 8192];
-    let mut total = 0usize;
-    while total < DRAIN_CAP {
-        match reader.read(&mut sink) {
-            // EOF, or the deadline (a client that stopped sending): done.
-            Ok(0) | Err(_) => break,
-            Ok(n) => total += n,
-        }
-    }
 }
 
 #[cfg(unix)]

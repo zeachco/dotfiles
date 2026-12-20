@@ -26,7 +26,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::{config, gpu, http, overrides, router};
+use crate::{config, gpu, http, overrides, router, util};
+use crate::util::log;
 
 /// How long the router's model list is reused (the node autorouter's
 /// MODELS_CACHE_MS): routing decisions and slot views read it per request.
@@ -56,10 +57,6 @@ const WAIT_MIN_MS: u64 = 1_000;
 const WAIT_MAX_MS: u64 = 15 * 60_000;
 /// The upstream request ceiling: the router's own -to is 3600 s.
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(35 * 60);
-
-fn log(line: &str) {
-    println!("{line}");
-}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -613,7 +610,8 @@ fn handle_conn(stream: TcpStream, proxy: &Proxy) -> io::Result<()> {
                 status,
                 &json!({"error": {"message": message, "type": "invalid_request_error"}}),
             );
-            drain_rest(&mut reader);
+            reader.get_mut().set_read_timeout(Some(util::DRAIN_TIMEOUT)).ok();
+            util::drain_rest(&mut reader);
             return Ok(());
         }
     };
@@ -730,30 +728,9 @@ fn reject_head(reader: &mut BufReader<TcpStream>, note: &str) -> io::Result<()> 
         431,
         &json!({"error": {"message": note, "type": "invalid_request_error", "code": "head_too_large"}}),
     );
-    drain_rest(reader);
+    reader.get_mut().set_read_timeout(Some(util::DRAIN_TIMEOUT)).ok();
+    util::drain_rest(reader);
     Ok(())
-}
-
-/// A refusal fires on the first byte that is past its cap, but most HTTP
-/// clients write the WHOLE request in one go: bytes are still in flight when
-/// the answer is sent. Closing a socket with unread bytes in the receive queue
-/// makes the kernel send a RST instead of a FIN, and the client reads the RST
-/// as a dead router instead of the refusal. Drain what is left -- short
-/// deadline, capped -- so the close is clean and the answer arrives.
-const DRAIN_CAP: usize = 1024 * 1024;
-const DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
-
-fn drain_rest(reader: &mut BufReader<TcpStream>) {
-    reader.get_mut().set_read_timeout(Some(DRAIN_TIMEOUT)).ok();
-    let mut sink = [0u8; 8192];
-    let mut total = 0usize;
-    while total < DRAIN_CAP {
-        match reader.read(&mut sink) {
-            // EOF, or the deadline (a client that stopped sending): done.
-            Ok(0) | Err(_) => break,
-            Ok(n) => total += n,
-        }
-    }
 }
 
 /// Route one request to its handler. The Ok value is the log's "what" column

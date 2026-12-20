@@ -5,6 +5,22 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// Read an env var, parse it, or fall back to the default. The pattern every
+/// numeric knob in this file follows; one definition so the parse-and-fallback
+/// shape never drifts.
+fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+/// Read an env var as a Duration in seconds, clamped to a minimum. The two
+/// timing knobs (interval, heartbeat) share this shape.
+fn env_duration(name: &str, default_secs: f64, min_secs: f64) -> Duration {
+    Duration::from_secs_f64(env_or(name, default_secs).max(min_secs))
+}
+
 pub fn home() -> PathBuf {
     std::env::var("HOME")
         .map(PathBuf::from)
@@ -169,19 +185,12 @@ pub fn restore_enabled() -> bool {
 
 /// GiB of GPU memory kept free for the desktop during a replay (LOS_RESTORE_HEADROOM_GIB).
 pub fn headroom_gib() -> f64 {
-    std::env::var("LOS_RESTORE_HEADROOM_GIB")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(16.0)
+    env_or("LOS_RESTORE_HEADROOM_GIB", 16.0)
 }
 
 /// Poll interval of the daemon and the TUI's refresh rate (LOS_STATUS_INTERVAL).
 pub fn interval() -> Duration {
-    let secs: f64 = std::env::var("LOS_STATUS_INTERVAL")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(2.0);
-    Duration::from_secs_f64(secs.max(0.5))
+    env_duration("LOS_STATUS_INTERVAL", 2.0, 0.5)
 }
 
 /// The daemon's full-gather heartbeat. The daemon no longer gathers blindly on
@@ -190,11 +199,7 @@ pub fn interval() -> Duration {
 /// TTS, metrics, the replay and snapshot checks -- runs on a wake, a slot flip,
 /// or this heartbeat (LOS_HEARTBEAT).
 pub fn heartbeat() -> Duration {
-    let secs: f64 = std::env::var("LOS_HEARTBEAT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(10.0);
-    Duration::from_secs_f64(secs.max(2.0))
+    env_duration("LOS_HEARTBEAT", 10.0, 2.0)
 }
 
 /// How many models a marked batch may load at once (LOS_LOAD_PARALLEL). Each model
@@ -224,10 +229,7 @@ pub fn proxy_host() -> String {
 /// The proxy port: AUTOROUTER_PORT, else 7080. 0 turns the request path off
 /// (the daemon then only watches the router, the old shape).
 pub fn proxy_port() -> u16 {
-    std::env::var("AUTOROUTER_PORT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(7080)
+    env_or("AUTOROUTER_PORT", 7080)
 }
 
 /// What `auto` loads when nothing is resident: AUTOROUTER_DEFAULT, else the
@@ -249,10 +251,7 @@ pub fn auto_fast() -> String {
 /// Free-GTT GiB at which `auto` stays on the main model (below it, the fast
 /// sibling): AUTOROUTER_SWITCH_GIB, else 48.
 pub fn switch_gib() -> f64 {
-    std::env::var("AUTOROUTER_SWITCH_GIB")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(48.0)
+    env_or("AUTOROUTER_SWITCH_GIB", 48.0)
 }
 
 /// The auto-* tiers: AUTOROUTER_TIER_<NAME>="a,b,c" (preference order) replaces
@@ -304,10 +303,7 @@ pub fn tiers() -> Vec<(String, Vec<String>)> {
 /// Slot leases: one slot is held back for the session driving the work and for
 /// a human who opens a pane: AUTOROUTER_SLOT_HEADROOM, else 1.
 pub fn slot_headroom() -> usize {
-    std::env::var("AUTOROUTER_SLOT_HEADROOM")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1)
+    env_or("AUTOROUTER_SLOT_HEADROOM", 1)
 }
 
 /// A client-asked lease TTL inside [15 s, 10 min], else the default 90 s:

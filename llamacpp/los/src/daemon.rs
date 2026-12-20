@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use crate::{
     api, config, fmt, gpu, herdr, http, mem, metrics, overrides, proxy, restore, router, state, tts,
 };
+use crate::util::log;
 
 // ---- the snapshot every view renders -----------------------------------------
 
@@ -270,9 +271,6 @@ impl Daemon {
     }
 }
 
-fn log(line: &str) {
-    println!("{line}");
-}
 
 fn resident_ids(snap: &Snapshot) -> Vec<String> {
     snap.models

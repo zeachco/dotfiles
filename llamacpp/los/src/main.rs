@@ -35,6 +35,7 @@ mod serve;
 mod state;
 mod tts;
 mod tui;
+mod util;
 
 /// The version stamp, baked at compile time (build.rs): the crate version and
 /// the git describe of the tree it was built from. The daemon reports it in
