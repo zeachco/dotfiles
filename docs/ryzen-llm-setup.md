@@ -43,7 +43,10 @@ request that both wakes a sleeper and resets the idle timer
 (`task_resets_idle_timer()` in `server-queue.cpp` exempts only `SERVER_TASK_TYPE_METRICS`). So
 `sleep-idle-seconds` is currently dead config on this box. It is left in place: it is what
 keeps the fan-out models honest if that poller ever stops, and `models.ini` now says why
-nothing has slept.
+nothing has slept. (2026-12-20: the RGB daemon is retired -- the keyboard-LED ring is an addon
+of the los daemon, which never probes a sleeper; but the daemon's own 1 s `/slots` poll of the
+loaded models still resets their idle timers, so the config stays dead for the same reason.
+See [specs/los.md](../specs/los.md) "Addons".)
 
 Three things close the gap, cheapest first (table in
 [llamacpp/README.md](../llamacpp/README.md#keeping-a-loaded-model-loaded-arch)):
@@ -260,11 +263,13 @@ restart llama-router.service` when idle.
 
 Two things a port move does NOT update by itself, both bitten on 2026-09-09: `~/.dotfiles_*`
 are *copies* made by `install_profile` (re-run `setup.sh`/`dotfiles_update`, or `cp` the profile,
-then open a new shell — an existing shell keeps the old `AI_LLAMA_URL`); and
-`framework-ryzen/framework-rgb` bakes its default `LLAMACPP_URL` into the binary (`:7070`,
-`llama-router.service` — unchanged by the merge). That daemon also polls `/v1/models` and
-`/slots?model=…&autoload=false` every 2 s (`POLL_SECONDS`) — that is the steady "proxying
-request" line in the router journal, not a client.
+then open a new shell — an existing shell keeps the old `AI_LLAMA_URL`); and the los daemon's
+`LOS_URL` (a port move means editing the unit's env and restarting it). The steady "proxying
+request" lines in the router journal come from the los daemon now: its 1 s `/slots?autoload=false`
+poll of the loaded models and its heartbeat. (The old `framework-rgb@<user>` root daemon baked
+its default `LLAMACPP_URL` (`:7070`) into the binary and polled every 2 s on its own; it was
+retired 2026-12-20 into the los daemon's framework-rgb addon — issue #5,
+[specs/los.md](../specs/los.md) "Addons".)
 
 ## The `los` TUI and daemon
 
@@ -296,7 +301,8 @@ Three details that make it safe to open while the box is busy:
 - **`&autoload=false` on every `/slots` probe.** A model can unload between the `/v1/models`
   snapshot and the liveness probe; without the guard, asking a router for slot state *reloads*
   the model. Opening a view must never trigger a multi-GiB load. Sleeping models are never
-  probed at all. Same guard `framework-rgb` polls with (see "Ports").
+  probed at all. The same guard the los daemon's polls follow everywhere (see "Ports"); the
+  framework-rgb addon inherits it because it reads the daemon's snapshot, never the router.
 - **Footprints are measured, never estimated.** (Since 2026-11-07 the router measures too: `--models-memory-margin`.) Weights-on-disk badly understates what a model
   needs — `qwen3.8` is 15.7 GiB of weights and ~40 GiB resident once its KV pool exists. Real
   GTT is read from the child's fdinfo (amdgpu pins GPU memory outside RSS, so `ps` shows ~42 MiB

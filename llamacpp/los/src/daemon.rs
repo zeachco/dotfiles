@@ -21,7 +21,8 @@ use serde_json::{Value, json};
 
 use crate::util::log;
 use crate::{
-    api, config, fmt, gpu, herdr, http, mem, metrics, overrides, proxy, restore, router, state, tts,
+    addons, api, config, fmt, gpu, herdr, hoststats, http, mem, metrics, overrides, proxy, restore,
+    router, state, tts,
 };
 
 // ---- the snapshot every view renders -----------------------------------------
@@ -66,6 +67,13 @@ pub struct Snapshot {
     /// no sample history and therefore no warnings.
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// The box-level stats (CPU, RAM, disk, network, temperature) the daemon's
+    /// own sampler fills on every full gather -- the raw material the
+    /// hardware-feedback addons render (specs/los.md, "Addons"). Zeros on a
+    /// direct read that skips the sampler (the TUI's fallback, a client's
+    /// gather): only the daemon's tick feeds addons, and it always fills this.
+    #[serde(default)]
+    pub host: hoststats::Host,
 }
 
 /// One generating model and its current speed, for the TUI's slowest/fastest
@@ -128,6 +136,7 @@ pub fn gather(url: &str) -> Snapshot {
         tok_s_history: Vec::new(),
         sessions: Vec::new(),
         warnings: Vec::new(),
+        host: hoststats::Host::default(),
     };
     snap.free_gtt = gpu::free_gtt(&snap.gpu);
 
@@ -228,6 +237,14 @@ pub struct Daemon {
     /// Swap samples for the rising-swap warning: (unix secs, used, total),
     /// pruned to mem::WINDOW_SECS on every gather.
     swap_samples: Mutex<VecDeque<mem::Sample>>,
+    /// The box-level sampler (CPU and the disk/network rates need the previous
+    /// sample): one instance, advanced on every full gather; its result rides
+    /// in the snapshot's `host` field for the addons.
+    host_sampler: Mutex<hoststats::Sampler>,
+    /// The compiled-in hardware-feedback addons (features; empty on a build
+    /// without them). Started once in run(); every gather hands them the
+    /// snapshot.
+    pub addons: Vec<Box<dyn addons::HardwareAddon>>,
     /// The SSE subscription's wake-up: set on every model event (and on every
     /// reconnect, because the router may have restarted while the feed was
     /// down). The main loop drains it; a set flag means "gather now".
@@ -372,6 +389,20 @@ fn tick(d: &Arc<Daemon>) {
     // sample_speed); the snapshot carries the last gather's ops.
     snap.ops = d.ops.lock().unwrap().clone();
 
+    // The box stats (CPU, RAM, disk, network, temperature) and the live speed
+    // ride in the stored snapshot: the addons render them, and `los status`
+    // would re-merge the speed anyway (op_status), so merging here keeps one
+    // set of values for every reader. The sampler diffs against its own
+    // previous sample, so the gather cadence (SSE wake, slot flip, heartbeat)
+    // only changes the window the rates cover.
+    snap.host = d.host_sampler.lock().unwrap().sample();
+    {
+        let speed = d.speed.lock().unwrap();
+        snap.tok_s = speed.total;
+        snap.tok_s_history = speed.history.iter().copied().collect();
+        snap.sessions = speed.sessions.clone();
+    }
+
     // The swap warning (specs/los.md, Warnings #3): keep one minute of swap
     // samples and warn when the box's swap usage is climbing -- a static
     // footprint never fires, only the rise within the window does.
@@ -394,6 +425,14 @@ fn tick(d: &Arc<Daemon>) {
     // quiet box refreshes on the heartbeat alone, and slot flips wake a full
     // gather (and therefore a report) sooner.
     herdr::report(&snap, config::heartbeat());
+
+    // The addons: hardware feedback (keyboard LEDs, LCDs, ...) renders the
+    // same snapshot. Best-effort by contract (src/addons.rs): an addon keeps
+    // its on_tick cheap and gives heavy work to a thread it owns; a panicking
+    // addon is a bug in the addon, not something the daemon can catch.
+    for a in &d.addons {
+        a.on_tick(&snap);
+    }
 }
 
 /// The generation speed sampler, run on EVERY loop iteration (about one
@@ -861,6 +900,20 @@ pub fn run() -> i32 {
         ops: Mutex::new(Vec::new()),
         speed: Mutex::new(Speed::default()),
         swap_samples: Mutex::new(VecDeque::new()),
+        host_sampler: Mutex::new(hoststats::Sampler::default()),
+        addons: {
+            // The compiled-in hardware-feedback addons (features; empty on a
+            // box built without them). A start() failure disables that addon
+            // and is logged: the daemon runs on without it.
+            let addons = addons::registry();
+            for a in &addons {
+                match a.start() {
+                    Ok(()) => log(&format!("addon {} started", a.name())),
+                    Err(e) => log(&format!("addon {} disabled: {e}", a.name())),
+                }
+            }
+            addons
+        },
         sse_wake: Arc::new(AtomicBool::new(false)),
     });
 

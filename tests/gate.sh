@@ -75,23 +75,28 @@ for f in variants/*/profile.sh variants/shared/_*.sh utils.sh; do
 done
 
 # --- rust ----------------------------------------------------------------
-# Two Rust crates ship: llamacpp/los (the daemon/TUI) and
-# framework-ryzen/framework-rgb (the keyboard-LED daemon). cargo is not on
-# every box this gate runs on, so both are checked when it is present and the
-# sweep is noted as skipped when it is not -- los installs from source on the
-# two local-model boxes, which both have it. fmt --check parses only, no
+# One Rust crate ships: llamacpp/los (the daemon/TUI and its addons; the
+# Framework keyboard-LED addon lives in llamacpp/los/addons/ and compiles
+# behind a feature -- see llamacpp/los/addons/README.md). cargo is not on
+# every box this gate runs on, so the crate is checked when it is present and
+# the sweep is noted as skipped when it is not -- los installs from source on
+# the two local-model boxes, which both have it. fmt --check parses only, no
 # build; on failure it prints the diff, the same way the shellcheck sweep
-# prints findings. check builds every target of the crate.
+# prints findings. check builds every target of the crate; the second check
+# turns the addon features on, so a broken addon fails the gate even on a box
+# without the addon's hardware.
 if command -v cargo >/dev/null 2>&1; then
-  for crate in llamacpp/los framework-ryzen/framework-rgb; do
-    cargo fmt --check --manifest-path "$crate/Cargo.toml" >/dev/null 2>&1 || {
-      echo "FMT FAIL: $crate"
-      cargo fmt --check --manifest-path "$crate/Cargo.toml" 2>&1 | head -n 20
-      fails=$((fails + 1))
-    }
-    cargo check --quiet --manifest-path "$crate/Cargo.toml" --all-targets 2>/dev/null \
-      || { echo "CARGO FAIL: $crate"; fails=$((fails + 1)); }
-  done
+  crate="llamacpp/los"
+  cargo fmt --check --manifest-path "$crate/Cargo.toml" >/dev/null 2>&1 || {
+    echo "FMT FAIL: $crate"
+    cargo fmt --check --manifest-path "$crate/Cargo.toml" 2>&1 | head -n 20
+    fails=$((fails + 1))
+  }
+  cargo check --quiet --manifest-path "$crate/Cargo.toml" --all-targets 2>/dev/null \
+    || { echo "CARGO FAIL: $crate"; fails=$((fails + 1)); }
+  cargo check --quiet --manifest-path "$crate/Cargo.toml" --all-targets \
+    --features framework-rgb --features echo 2>/dev/null \
+    || { echo "CARGO FAIL: $crate (addons)"; fails=$((fails + 1)); }
 else
   echo "SKIP: cargo not found -- the rust fmt/check sweep needs it"
 fi
@@ -165,6 +170,13 @@ if [ "${1:-}" = "--tests" ]; then
     cargo test --quiet --manifest-path llamacpp/los/Cargo.toml --test autorouter || fails=$((fails + 1))
   else
     echo "SKIP: cargo not found -- the los request-path suite is Rust and needs it"
+  fi
+  echo "== llamacpp/los unit tests (daemon + addons: the framework-rgb ring pattern and the helper's frame validation; features on, Rust) =="
+  if command -v cargo >/dev/null 2>&1; then
+    cargo test --quiet --manifest-path llamacpp/los/Cargo.toml --bin los --bin los-rgb-helper \
+      --features framework-rgb --features echo || fails=$((fails + 1))
+  else
+    echo "SKIP: cargo not found -- the los unit tests are Rust and need it"
   fi
   echo "== tests/llamacpp-sync (JSONC splice + context maths + both-client sync; fake router, no network) =="
   python3 -B tests/llamacpp-sync/test_sync.py || fails=$((fails + 1))

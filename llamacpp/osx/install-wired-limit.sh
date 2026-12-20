@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 #
 # Install com.zeachco.iogpu-limit, the root LaunchDaemon that raises the Metal
-# wired-memory cap to 42 GiB at boot. Root only -- mirrors
-# framework-ryzen/install-root.sh.
+# wired-memory cap to 42 GiB at boot. Root only.
 #
 # Called by install.sh in this directory via sudo, and only when something actually
 # changed, so a no-op `dotfiles_update` never prompts for a password.

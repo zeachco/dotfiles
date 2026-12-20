@@ -2,7 +2,7 @@
 #
 # Install the llama.cpp router as a launchd USER AGENT.
 #
-# Mirrors framework-ryzen/setup.sh: guard, render the artifact, cmp -s it against
+# The install contract: guard, render the artifact, cmp -s it against
 # what is already installed, and exit 0 BEFORE touching the running service when
 # nothing changed. Re-running on every `dotfiles_update` is a no-op.
 #
@@ -10,7 +10,6 @@
 # `$SHELL <script>` and $SHELL is /bin/zsh here, so the shebang is ignored. Under zsh
 # with `set -u`, ${BASH_SOURCE[0]} is unset: the SCRIPT_DIR idiom below prints a
 # diagnostic and then silently resolves to the CALLER's cwd instead of aborting.
-# (The same latent bug exists in framework-ryzen/setup.sh as called from setup.sh.)
 #
 # macOS ships bash 3.2.57 and there is no Homebrew bash: no `declare -A`, no
 # `mapfile`, no `${var,,}`, no globstar.

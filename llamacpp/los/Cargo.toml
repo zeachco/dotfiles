@@ -3,8 +3,26 @@ name = "los"
 version = "0.3.0"
 edition = "2024"
 
+[features]
+# The hardware-feedback addons (addons/, issue #5). All default OFF: a box
+# without the addon's hardware builds and runs the core unchanged.
+# setup.sh turns framework-rgb on when framework_tool is on PATH;
+# los.sh's rebuild follows the same rule. See addons/README.md.
+framework-rgb = []
+echo = []
+
 [dependencies]
 libc = "0.2.191"
 ratatui = "0.30.2"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+
+[[bin]]
+# The framework-rgb addon's privileged write path: a tiny root-owned helper
+# the daemon invokes through `sudo -n` (a sudoers NOPASSWD rule, installed by
+# setup.sh) to write the keyboard LEDs -- framework_tool needs root and the
+# daemon runs as the user. Plain std, no los code: it compiles with or without
+# the feature and is only installed when the addon is built. See
+# addons/framework-rgb/helper.rs and addons/README.md "Privileges".
+name = "los-rgb-helper"
+path = "addons/framework-rgb/helper.rs"

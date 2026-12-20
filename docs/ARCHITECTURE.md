@@ -20,9 +20,13 @@ setup.sh
 ├─ clean_imports                   (strip old source hooks from the shell rc)
 ├─ install_profile "shared"        (base tools + configs on every OS)
 ├─ install_profile "<variant>"     (osx | nixos | archlinux | rpi3 | termux)
-├─ framework-ryzen/setup.sh        (Linux only, not NixOS: Framework Desktop RGB daemon)
 └─ variants/omarchy/setup.sh       (archlinux only, when `omarchy` is installed)
 ```
+
+The Framework Desktop keyboard-LED ring has no step of its own here: it is an
+addon of the los daemon (`llamacpp/los/addons/framework-rgb`, issue #5), built
+and installed by `llamacpp/los/setup.sh` within the llama.cpp stack (the old
+`framework-ryzen/setup.sh` root-daemon step was retired with it).
 
 **Core files**: `setup.sh` (orchestrator) · `utils.sh` (`install_profile`, `stow_link`,
 `install`, …) · `variants/*/setup.sh` (packages) · `variants/*/profile.sh` (shell state).
@@ -299,9 +303,12 @@ The same "long-running thing" is installed per-platform with the platform's nati
   is launched through `$SHELL -l -i -c` to get the real environment.
 - **Arch (systemd `--user`)**: `~/.config/systemd/user/*.service` with `WantedBy=default.target`
   so units return at login. Router units carry `CPUQuota`/`--threads` caps by default.
-- **Framework Desktop RGB**: the one *system* (root) daemon, `framework-rgb@<user>.service`,
-  installed by `framework-ryzen/install-root.sh`; the Rust source lives in
-  `framework-ryzen/framework-rgb/`. Not installed on NixOS.
+- **Framework Desktop RGB**: no daemon of its own. The keyboard-LED ring is
+  an addon of the los daemon (`llamacpp/los/addons/framework-rgb`, issue #5);
+  the privileged LED write goes through `los-rgb-helper`, a tiny root-owned
+  helper installed with a sudoers NOPASSWD rule by `llamacpp/los/setup.sh`,
+  which also retires the old `framework-rgb@<user>.service` root daemon when
+  it finds it installed.
 
 All installers follow the same contract: render the artifact, compare with what is installed
 (`cmp -s`), and exit before touching the running service when nothing changed — so a no-op

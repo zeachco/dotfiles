@@ -44,7 +44,7 @@ Re-run with `dotfiles_update` to apply changes and remove deprecated configs.
 - **AI agents**: shared skills and configs for Claude Code, Codex, opencode, pi, and herdr
 - **Local LLMs**: llama.cpp model serving (launchd on macOS, systemd on Arch) — see `llamacpp/`
 - **Themes**: per-app themes switched with `bin/theme-switch`
-- **Framework Desktop**: Rust RGB dashboard daemon — see `framework-ryzen/`
+- **Framework Desktop**: the keyboard-LED ring is an addon of the los daemon — see `llamacpp/los/addons/`
 
 ## How it works
 

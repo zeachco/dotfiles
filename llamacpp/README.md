@@ -10,7 +10,7 @@ Local model serving. Only two machines in this repo run local models — an Appl
 | Path              | What it is                                                                                                                                                                      |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `shared/`         | Cross-OS helpers: `_fetch-lib.sh` (HuggingFace download helper), `verify-models.sh` (GGUF integrity vs HF SHA-256 sidecar), `clone.sh` (clones `~/dev/llama.cpp`, starts initial downloads), `_hw-gate.sh`, `_cap.sh` (the resource cap) |
-| `los/`            | The los daemon + TUI in Rust (the `los` binary): watches the router, keeps the resident snapshot + measured footprints, replays them when the router comes up empty, feeds herdr, serves the control API and the request path on :7080 (the `auto` alias, the slot leases, the request log — see [The request path](#the-request-path-7080)), and is the whole control surface (`los`, `los load`, `los drain`, …). Spec: [specs/los.md](../specs/los.md) |
+| `los/`            | The los daemon + TUI in Rust (the `los` binary): watches the router, keeps the resident snapshot + measured footprints, replays them when the router comes up empty, feeds herdr, serves the control API and the request path on :7080 (the `auto` alias, the slot leases, the request log — see [The request path](#the-request-path-7080)), and is the whole control surface (`los`, `los load`, `los drain`, …). Its `addons/` folder carries the hardware-feedback addons (the Framework keyboard-LED ring, issue #5). Spec: [specs/los.md](../specs/los.md), addons: `los/addons/README.md` |
 | `osx/`            | `setup.sh` (brew install + launchd user agent + wired-memory cap daemon), `osx.ini` presets, `install*.sh` + plist templates, `fetch-models-osx.sh` (opt-in via `LOS_FETCH_MODELS=1`), `update.sh` (build sync) |
 | `archlinux/`      | `setup.sh` (installs the router unit), `llama-router.service` template, `models.ini` presets, `startup-profile.ini` (the thinking / classifier / summary baseline loaded on every router start), `fetch-models.sh`, `install.sh` (also retires the pre-2026-11-06 tier units and migrates `~/models/{light,heavy,cheap}` into `~/models/llama`), `update.sh` (checkout + Vulkan build sync, gated to the Strix Halo box) |
 
@@ -161,10 +161,14 @@ Three preset-only keys are not CLI args: `load-on-startup`, `stop-timeout`, `ded
 Two ordinary CLI args do most of the work of sharing one GPU between agents, and both are set
 per model in `models.ini` (2026-10-11): `sleep-idle-seconds` makes an idle child release its
 weights and KV and reload on the next request (so idle fan-out models stop pinning GTT; the
-router reports such a model as `sleeping`, which `los` and `framework-rgb` must never probe
-with `/slots`, because that both wakes it and resets the idle timer — which is why nothing has
-actually slept on this box in 30 days of journal while `framework-rgb@<user>` polls every 2 s),
-and `kv-unified-per-slot` caps what one chat can take out of a shared KV pool (so one long
+router reports such a model as `sleeping`, which must never be probed with `/slots`, because
+that both wakes it and resets the idle timer — the los daemon obeys this: it probes only
+models reporting `loaded`, and the framework-rgb addon inherits the rule because it reads the
+daemon's snapshot, never the router; the old `framework-rgb@<user>` root daemon that polled
+every 2 s regardless was retired into the addon, issue #5). The daemon's own 1 s `/slots`
+poll of the loaded models still resets their idle timers, though — so on this box nothing has
+actually slept in 30 days of journal; the models.ini comment carries the full story), and
+`kv-unified-per-slot` caps what one chat can take out of a shared KV pool (so one long
 conversation cannot starve the other slots). `models.ini`'s comments carry the measured load and
 re-ingest costs behind the values.
 

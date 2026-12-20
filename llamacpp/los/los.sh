@@ -46,11 +46,12 @@ if [ -d "$SRC/src" ]; then
     # exact failure this knob must not cause. los.bin stays the fallback for a
     # box without a source tree.
     if [ -z "${LOS_NO_REBUILD:-}" ]; then
-        # Anything that feeds a rebuild and is newer than the binary: the sources,
-        # the manifest, the build script, the lockfile. find's -newer is the
-        # portable comparison (test -nt is not POSIX).
+        # Anything that feeds a rebuild and is newer than the binary: the
+        # sources, the addons, the manifest, the build script, the lockfile.
+        # find's -newer is the portable comparison (test -nt is not POSIX).
         NEWEST=""
-        if [ ! -x "$BIN" ] || [ -n "$(find "$SRC/src" -newer "$BIN" -print -quit 2>/dev/null)" ]; then
+        if [ ! -x "$BIN" ] || [ -n "$(find "$SRC/src" -newer "$BIN" -print -quit 2>/dev/null)" ] ||
+            { [ -d "$SRC/addons" ] && [ -n "$(find "$SRC/addons" -newer "$BIN" -print -quit 2>/dev/null)" ]; }; then
             NEWEST=1
         else
             for f in "$SRC/Cargo.toml" "$SRC/Cargo.lock" "$SRC/build.rs"; do
@@ -62,8 +63,17 @@ if [ -d "$SRC/src" ]; then
             CARGO="$(find_cargo || true)"
             if [ -n "$CARGO" ]; then
                 echo "los: source changed -- rebuilding (cargo build --release)" >&2
-                (cd "$SRC" && "$CARGO" build --release --quiet) >&2 \
-                    || echo "los: rebuild failed -- running the previous binary" >&2
+                # The same feature rule as setup.sh: the framework-rgb addon
+                # compiles when framework_tool is on PATH, so a rebuild here
+                # must not drop it -- and must not add it where the tool is
+                # absent (the addon would fail to find its hardware).
+                if command -v framework_tool >/dev/null 2>&1; then
+                    (cd "$SRC" && "$CARGO" build --release --features framework-rgb --quiet) >&2 \
+                        || echo "los: rebuild failed -- running the previous binary" >&2
+                else
+                    (cd "$SRC" && "$CARGO" build --release --quiet) >&2 \
+                        || echo "los: rebuild failed -- running the previous binary" >&2
+                fi
             fi
         fi
     fi

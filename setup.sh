@@ -82,12 +82,11 @@ else
   echo -e "${WARN}no OS-specific profile; shared profile only${NORM}"
 fi
 
-# Install the Framework Desktop RGB monitor as the privileged
-# framework-rgb@<user> system daemon. Not on NixOS: ryzen / Framework utilities
-# are intentionally not installed there.
-if [[ "$unameOut" == Linux* ]] && ! is_nixos && [[ "$minimal_variant" == 0 ]]; then
-  "$SHELL" "$DOT_DIR/framework-ryzen/setup.sh"
-fi
+# The Framework Desktop keyboard-LED ring is an addon of the los daemon now
+# (llamacpp/los/addons/framework-rgb, issue #5): its build, the root helper
+# install and the retirement of the old framework-rgb@<user> system daemon all
+# live in llamacpp/los/setup.sh, which the llama.cpp stack runs on the
+# local-model boxes. There is no separate root daemon to install here.
 
 # Omarchy is an Arch overlay with setup-only configuration (no shell profile).
 # Apply it after the Arch profile so Hyprland overrides, including the numpad

@@ -14,6 +14,10 @@ when the router restarts, and shows the whole picture.
 llamacpp/los/
   Cargo.toml
   build.rs       the version stamp: crate version + git describe + build time
+  addons/        the hardware-feedback addons (feature-gated, issue #5):
+                 README.md is the contributor guide; one folder per addon
+                 (framework-rgb/, echo/), each compiled into the daemon
+                 behind its feature -- see "Addons" below
   src/
     main.rs      CLI dispatch + the version constants
     config.rs    every knob and path, one decision each
@@ -26,6 +30,8 @@ llamacpp/los/
                  counters behind the TUI's tok/s readout
     mem.rs       system RAM swap (/proc/meminfo, `sysctl vm.swapusage`) --
                  the data source behind the swap warning
+    hoststats.rs the box stats the addons render: CPU, RAM, disk, network,
+                 temperature (/proc, /sys), one Sampler the tick advances
     gpu.rs       amdgpu sysfs (GTT, temp, busy %), per-model resident GTT via
                  fdinfo, the router process's start time, ini sections
     tts.rs       the Kokoro TTS daemon over its unix socket
@@ -33,6 +39,7 @@ llamacpp/los/
     restore.rs   startup-profile parse + the greedy replay planner
     api.rs       the control API: unix socket, one JSON request/reply per line
     herdr.rs     herdr CLI: tab label, sidebar tokens, agent registration
+    addons.rs    the HardwareAddon trait + the registry (feature-gated)
     daemon.rs    the event loop and every background job; the dispatch table
     proxy.rs     the request path (:7080): `auto` + the tiers, the slot leases,
                  the request log -- the old node autorouter, in the daemon
@@ -168,6 +175,55 @@ A marked batch may load `LOS_LOAD_PARALLEL` (default 4) models at once. Each
 model is its own llama-server child, so the router parallelizes loads whether we
 do or not; the gate only bounds how many tens-of-GiB pulls race each other for
 RAM and disk. Loads requested through the API wait on the gate; unloads do not.
+
+## Addons
+
+Hardware feedback -- the Framework keyboard-LED ring today -- is an **addon**:
+a feature-gated module inside the los crate, in its own folder
+(`llamacpp/los/addons/<name>/`), registered in `src/addons.rs`. The daemon
+calls `start()` once before its loop, then `on_tick(&snapshot)` after every
+full gather; the addon renders the box from that snapshot and never polls the
+router itself. One daemon polls the router; the hardware output reads stats
+already collected in-process (issue #5, which absorbed the old
+`framework-rgb@<user>` root daemon -- see "What it replaced").
+
+- **Compilation strategy (the open decision in issue #5, resolved):**
+  feature-gated modules inside the los crate, not subprocess crates. Each
+  addon's code lives in `addons/<name>/` and is included via `#[path]` behind
+  `#[cfg(feature = ...)]`. The core builds with zero addon dependencies; a box
+  without the addon's hardware never compiles the code -- `setup.sh` turns the
+  feature on only when the hardware tool is on PATH, and `los.sh`'s rebuild
+  follows the same rule. The alternative (addon crates spawned as subprocesses
+  fed by a socket) would reintroduce the second process and the second poller
+  this layer exists to remove.
+- **The snapshot is the contract.** `on_tick` receives the daemon's own
+  `Snapshot` (documented field by field in `addons/README.md`), extended with
+  `host` -- the box stats (CPU, RAM, disk, network, temperature) the daemon's
+  sampler (`src/hoststats.rs`, ported from the old root daemon) fills on every
+  gather. The rules the snapshot carries are inherited, not reimplemented:
+  `/slots` only for loaded models, **a sleeping model never probed** (a probe
+  would RELOAD its weights). The old root daemon polled every 2 s regardless
+  and kept every model awake for 30 days of journal; the addon path cannot.
+- **Privileges:** the daemon runs as the user; the keyboard-LED write needs
+  root. The addon writes through `los-rgb-helper`, a tiny root-owned binary
+  (stdin: validated `0xRRGGBB` colors; one exec of `framework_tool`, then
+  exit) invoked with `sudo -n` under an exact sudoers NOPASSWD rule installed
+  by `setup.sh`. `setup.sh` retires the old root daemon
+  (`framework-rgb@<user>.service`, `/usr/local/bin/framework-rgb`) when it
+  finds it installed. Devices that do NOT need root (serial LCD, I2C, network
+  panel) should write their device file as the user and skip the helper --
+  see `addons/README.md` "Privileges".
+- **Degradation is silent:** router down renders the down state (the ring
+  shows solid red), a missing helper or a failed write is logged at most once
+  a minute, and no addon failure ever takes the daemon down.
+- **Testing without the hardware:** `LOS_RGB_DRY_RUN=1` prints the frames to
+  the journal instead of writing them; the `echo` addon (feature `echo`) logs
+  one snapshot line per change with no device at all. The pattern logic is
+  pure and unit-tested.
+
+`addons/README.md` is the contributor guide: the snapshot field by field, the
+trait, how to register a new addon, the privilege model, and the two worked
+examples (the framework-rgb port and the minimal echo addon).
 
 ## The control API
 
@@ -415,6 +471,11 @@ router itself is unaffected).
 | `LOS_PORT`, `LOS_THREADS` | `7070`, nproc/2 | `los serve` only |
 | `DOT_DIR` | `~/dotfiles` | where the preset ini and the profile live |
 | `KOKORO_SOCKET` | `$XDG_RUNTIME_DIR/kokoro-tts.sock` | the TTS daemon |
+| `LED_COUNT` | `8` | the framework-rgb addon: LEDs in the ring (min 8) |
+| `MAX_TEMPERATURE_C` | `90` | the framework-rgb addon: the red end of the rod gradient |
+| `MAX_DISK_MBPS`, `MAX_NETWORK_MBPS` | `1000` | the framework-rgb addon: the gap colors' full-scale rates |
+| `LOS_RGB_HELPER` | `/usr/local/bin/los-rgb-helper` | the framework-rgb addon: the root write helper |
+| `LOS_RGB_DRY_RUN` | off | the framework-rgb addon: print the frames instead of writing them |
 
 ## Platform notes
 
@@ -436,3 +497,4 @@ router itself is unaffected).
 | `los-load` / `los-drain` / `los-models` / `los-check` / `los-tts` / `los-restart-all` / `los-server` (`_llama.sh`) | the CLI verbs + `los serve` |
 | `_models.sh` (the id/status reader) | `los models` (daemon or direct) |
 | nvtop beside the menu | the GPU header in the TUI |
+| `framework-rgb@<user>.service` (the root daemon, `framework-ryzen/`) | the framework-rgb addon (`addons/framework-rgb/`) + the `los-rgb-helper` root write path (issue #5) |

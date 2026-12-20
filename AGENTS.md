@@ -17,11 +17,10 @@ management. This file keeps only the map and the gotchas.
 | `variants/`         | One dir per OS (+ shared base): `setup.sh` (packages) + `profile.sh` (shell state), partials in `_*.sh`; `nixos/dotfiles.nix` is the declarative root-level half of that variant |
 | `configs/`          | Stow packages, mirroring `$HOME`: `configs/nvim/.config/nvim/…` → `~/.config/nvim/…` |
 | `skills/`           | Agent skills shared by every harness (Claude Code, Codex, opencode, pi), one dir per skill; each `configs/<harness>` package links it in |
-| `llamacpp/`         | Local model serving: the los daemon/TUI in Rust (`los/`, spec [specs/los.md](specs/los.md)), fetch lib, osx (launchd) + archlinux (systemd) — see [llamacpp/README.md](llamacpp/README.md) |
+| `llamacpp/`         | Local model serving: the los daemon/TUI in Rust (`los/`, spec [specs/los.md](specs/los.md)), hardware-feedback addons (`los/addons/`, incl. the Framework keyboard-LED ring), fetch lib, osx (launchd) + archlinux (systemd) — see [llamacpp/README.md](llamacpp/README.md) |
 | `vllm/`             | vLLM serving beside llama.cpp, Apple Silicon Mac only (vllm-metal, launchd agent, one model at a time) — see [vllm/README.md](vllm/README.md) |
 | `bin/`              | Helper scripts, invoked by absolute path — see [bin/README.md](bin/README.md) |
 | `themes/`           | Per-app themes; `themes/current` is machine state (gitignored)       |
-| `framework-ryzen/`  | Rust RGB dashboard for the Framework Desktop, installed as a root systemd daemon (Linux, not NixOS) |
 | `docs/`             | [Architecture](docs/ARCHITECTURE.md) · [Strix Halo LLM runbook](docs/ryzen-llm-setup.md) |
 | `todos/`            | Scratch notes, not part of the system                                |
 

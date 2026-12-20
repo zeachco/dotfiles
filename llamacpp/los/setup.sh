@@ -18,8 +18,10 @@
 # router that used to own that port: llama-autorouter.service /
 # com.zeachco.llama-autorouter, when found installed on this box. It also
 # retires what it replaced earlier: los-snapshot.service, los-snapshot.timer,
-# llama-router-restore.service (the resume pair moved into the daemon), and
-# seeds the measured-footprint cache from the old `los` menu's
+# llama-router-restore.service (the resume pair moved into the daemon),
+# framework-rgb@<user>.service + /usr/local/bin/framework-rgb (the keyboard-LED
+# ring is an addon of this daemon now -- see addons/README.md), and seeds the
+# measured-footprint cache from the old `los` menu's
 # (~/.cache/los-menu/resident.tsv), once, so the replay and the TUI's fit
 # verdicts start with the history instead of from zero.
 #
@@ -50,7 +52,18 @@ if [[ -z "$CARGO_BIN" ]]; then
 fi
 
 echo -e "\033[0;34mcheck \033[0mlos daemon..."
-"$CARGO_BIN" build --release --manifest-path "$SCRIPT_DIR/Cargo.toml" --quiet || {
+# The hardware-feedback addons (addons/): framework-rgb compiles into the
+# daemon when framework_tool is on PATH -- the same graceful skip the old
+# framework-ryzen/setup.sh had. A box without the tool builds the core alone
+# (the default), and the root steps below skip themselves. los.sh's rebuild
+# follows the same rule, so a source edit never drops the addon.
+RGB_FEATURES=""
+if command -v framework_tool >/dev/null 2>&1; then
+  RGB_FEATURES="--features framework-rgb"
+fi
+# shellcheck disable=SC2086  # RGB_FEATURES is one flag or nothing; unquoted
+                              # expansion is the point (empty = no flag).
+"$CARGO_BIN" build --release --manifest-path "$SCRIPT_DIR/Cargo.toml" --quiet $RGB_FEATURES || {
   echo -e "\033[0;31mlos: build failed\033[0m"
   exit 1
 }
@@ -158,6 +171,75 @@ else
     systemctl --user disable --now "$old_ar" 2>/dev/null || true
     rm -f "$HOME/.config/systemd/user/$old_ar"
     echo "los: retired $old_ar (the los daemon serves :7080 now)"
+  fi
+fi
+
+# ---- the Framework RGB addon: root helper + retirement of the old daemon -----
+# The addon (addons/framework-rgb) runs INSIDE the los daemon (user); writing
+# the keyboard LEDs needs root, so the root half is one tiny helper
+# (los-rgb-helper, built from addons/framework-rgb/helper.rs) installed
+# root-owned with a sudoers NOPASSWD rule -- see addons/README.md
+# "Privileges". The old root daemon (framework-rgb@<user>.service +
+# /usr/local/bin/framework-rgb, installed by framework-ryzen/) is retired
+# here: the los daemon is the one process that polls the router now, and the
+# addon inherits its rules (sleeping models never probed).
+#
+# Both steps need sudo. They run only when something actually changed (the
+# helper binary or the sudoers rule) or when the old daemon is still
+# installed, so a no-op dotfiles_update never prompts; when sudo is not
+# available (no tty -- e.g. inside a Herdr workspace) the step prints what to
+# run and skips, and the daemon runs without the LEDs until it is done once
+# from a terminal.
+if [[ "$(uname -s)" == "Linux" ]]; then
+  rgb_helper_src="$SCRIPT_DIR/target/release/los-rgb-helper"
+  rgb_helper_dst="/usr/local/bin/los-rgb-helper"
+  rgb_sudoers="/etc/sudoers.d/los-rgb"
+  rgb_legacy_unit="/etc/systemd/system/framework-rgb@.service"
+  rgb_legacy_bin="/usr/local/bin/framework-rgb"
+
+  rgb_need_helper=0
+  rgb_need_retire=0
+  if [[ -n "$RGB_FEATURES" ]]; then
+    if [[ ! -f "$rgb_helper_dst" ]] ||
+      ! cmp -s "$rgb_helper_src" "$rgb_helper_dst" ||
+      [[ ! -f "$rgb_sudoers" ]]; then
+      rgb_need_helper=1
+    fi
+  fi
+  if [[ -f "$rgb_legacy_unit" || -x "$rgb_legacy_bin" ]]; then
+    rgb_need_retire=1
+  fi
+
+  if [[ "$rgb_need_helper" == 1 || "$rgb_need_retire" == 1 ]]; then
+    if sudo -v 2>/dev/null; then
+      if [[ "$rgb_need_helper" == 1 ]]; then
+        # The rule is exact on purpose (no argument wildcard): root can only
+        # ever run the helper with no arguments; the colors ride on stdin.
+        if sudo install -Dm755 "$rgb_helper_src" "$rgb_helper_dst" &&
+          printf '%s ALL=(root) NOPASSWD: %s\n' "$(id -un)" "$rgb_helper_dst" |
+          sudo tee "$rgb_sudoers" >/dev/null &&
+          sudo chmod 0440 "$rgb_sudoers" &&
+          sudo visudo -cf "$rgb_sudoers" >/dev/null 2>&1; then
+          echo "los: installed $rgb_helper_dst + $rgb_sudoers (Framework RGB addon)"
+        else
+          sudo rm -f "$rgb_sudoers"
+          echo -e "\033[0;31mlos: the Framework RGB helper install failed\033[0m"
+        fi
+      fi
+      if [[ "$rgb_need_retire" == 1 ]]; then
+        # The legacy user unit (framework-rgb.service) predates the template;
+        # the template unit is the system daemon this replaces.
+        systemctl --user disable --now framework-rgb.service 2>/dev/null || true
+        rm -f "$HOME/.config/systemd/user/framework-rgb.service"
+        sudo systemctl disable --now "framework-rgb@$(id -un).service" 2>/dev/null || true
+        sudo rm -f "$rgb_legacy_unit" "$rgb_legacy_bin"
+        sudo systemctl daemon-reload
+        echo "los: retired framework-rgb@<user>.service (the los daemon drives the LEDs now)"
+      fi
+    else
+      echo "los: Framework RGB root steps skipped (sudo unavailable) -- run once from a terminal:"
+      echo "       sudo -v && bash $SCRIPT_DIR/setup.sh"
+    fi
   fi
 fi
 

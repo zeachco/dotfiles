@@ -17,6 +17,7 @@
 //   los serve [...]     run the router in the FOREGROUND (the old los-server)
 //   los herdr startup   the herdr plugin's once-per-session hook
 
+mod addons;
 mod api;
 mod cli;
 mod config;
@@ -24,6 +25,7 @@ mod daemon;
 mod fmt;
 mod gpu;
 mod herdr;
+mod hoststats;
 mod http;
 mod mem;
 mod metrics;
