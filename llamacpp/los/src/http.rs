@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
+#[derive(Debug)]
 pub struct Response {
     pub status: u16,
     pub body: String,
@@ -19,6 +20,14 @@ impl Response {
         (200..300).contains(&self.status)
     }
 }
+
+/// The response ceiling. What the daemon reads through this client is metadata
+/// -- the model list is tens of KiB, metrics and load/unload acks smaller
+/// still -- so the cap is generous; it exists only so a router (or anything
+/// answering in its place) that sends a body past it cannot grow the daemon's
+/// memory without bound. The cap binds DURING the read, the same rule the
+/// request path and the SSE feed follow.
+const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 
 fn parse_url(url: &str) -> Option<(String, u16, String)> {
     let rest = url.strip_prefix("http://")?;
@@ -65,7 +74,17 @@ pub fn request(
     stream.flush()?;
 
     let mut raw = Vec::new();
-    stream.read_to_end(&mut raw)?;
+    // take() stops at the cap, so a response past it is refused below rather
+    // than read whole into memory.
+    (&mut stream)
+        .take(MAX_RESPONSE as u64 + 1)
+        .read_to_end(&mut raw)?;
+    if raw.len() > MAX_RESPONSE {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("the response is over the {MAX_RESPONSE} byte cap"),
+        ));
+    }
 
     // Split headers from body at the first blank line.
     let split = raw
@@ -337,5 +356,46 @@ mod tests {
         assert_eq!(content_length(&h("42")), Some(42));
         assert_eq!(content_length(&h("not-a-number")), None);
         assert_eq!(content_length(&[]), None);
+    }
+
+    /// The response cap: a body past MAX_RESPONSE is refused, not read whole.
+    /// The server streams the body in chunks, so only the client's bounded
+    /// buffer (the cap itself) is ever held in memory.
+    #[test]
+    fn a_response_over_the_cap_is_refused_not_read_whole() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\n\r\n");
+            // Stream past the cap; the client stops reading at the cap and
+            // drops the connection, so later writes fail and are ignored.
+            let chunk = vec![b'x'; 1024 * 1024];
+            let mut sent = 0usize;
+            while sent <= MAX_RESPONSE {
+                if stream.write_all(&chunk).is_err() {
+                    break;
+                }
+                sent += chunk.len();
+            }
+            let _ = stream.flush();
+        });
+
+        let err = request(
+            "GET",
+            &format!("http://{addr}/x"),
+            None,
+            Duration::from_secs(60),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("cap"),
+            "expected the cap refusal, got: {err}"
+        );
     }
 }

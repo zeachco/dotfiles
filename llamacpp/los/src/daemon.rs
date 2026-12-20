@@ -12,7 +12,7 @@
 // (the router process's start time), instead of a systemd Wants= hook.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -939,20 +939,41 @@ fn sse_listen(url: &str, wake: Arc<AtomicBool>) {
     }
 }
 
-/// Read SSE frames off the stream until it ends (router restart, kill): each
-/// frame is "data: <json>" lines up to a blank line; the payload carries
-/// {"model": ..., "event": ...}. The read blocks with no timeout -- silence on
-/// the feed is normal, and nothing else in the daemon waits on this thread.
-fn read_sse(mut reader: std::io::BufReader<std::net::TcpStream>, wake: &AtomicBool) {
+/// The SSE feed's read caps. The router's events are small JSON (a status
+/// change, a memory update, a download-progress line), so these are generous;
+/// but the feed is a network stream -- the router can be a LAN box -- and a
+/// peer that never sends a newline, or a frame that never ends, must not grow
+/// this thread's buffers without bound: an allocation failure aborts the whole
+/// daemon. The cap binds DURING the read (take stops at the cap), the same rule
+/// the request parser and the control socket follow. A line or frame past its
+/// cap ends the stream, and sse_listen reconnects.
+const MAX_SSE_LINE: usize = 64 * 1024;
+const MAX_SSE_FRAME: usize = 1024 * 1024;
+
+/// Read SSE frames off the stream until it ends (router restart, kill, or a
+/// line or frame past its cap): each frame is "data: <json>" lines up to a
+/// blank line; the payload carries {"model": ..., "event": ...}. The read blocks
+/// with no timeout -- silence on the feed is normal, and nothing else in the
+/// daemon waits on this thread. Generic over BufRead so the caps are testable
+/// without a socket.
+fn read_sse<R: BufRead>(mut reader: R, wake: &AtomicBool) {
     let mut frame = String::new();
     loop {
         frame.clear();
         loop {
             let mut line = String::new();
-            match reader.read_line(&mut line) {
+            // The cap binds during the read: read_line alone would grow the
+            // buffer without bound for a line that never ends.
+            match (&mut reader)
+                .take(MAX_SSE_LINE as u64 + 1)
+                .read_line(&mut line)
+            {
                 Ok(0) => return,  // the stream closed: reconnect
                 Err(_) => return, // a read error: reconnect
                 Ok(_) => {}
+            }
+            if line.len() > MAX_SSE_LINE {
+                return; // a line past the cap: a broken peer, reconnect
             }
             if line == "\n" || line == "\r\n" {
                 if !frame.is_empty() {
@@ -961,6 +982,9 @@ fn read_sse(mut reader: std::io::BufReader<std::net::TcpStream>, wake: &AtomicBo
                 break; // the blank line ended the frame; next one starts
             }
             frame.push_str(&line);
+            if frame.len() > MAX_SSE_FRAME {
+                return; // a frame that never ends: a broken peer, reconnect
+            }
         }
     }
 }
@@ -1048,4 +1072,63 @@ fn slots_poll(d: &Arc<Daemon>) -> bool {
         }
     }
     flipped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    /// A well-formed frame wakes the daemon: sse_frame parses the payload and
+    /// sets the flag the loop drains.
+    #[test]
+    fn a_frame_sets_the_wake_flag() {
+        let feed = "data: {\"model\":\"m1\",\"event\":\"status_change\"}\n\n";
+        let mut cursor = Cursor::new(feed.as_bytes().to_vec());
+        let wake = AtomicBool::new(false);
+        read_sse(&mut cursor, &wake);
+        assert!(wake.load(Ordering::Relaxed));
+    }
+
+    /// A line with no newline, far past the cap: the read stops at the cap (the
+    /// take limit) instead of pulling the whole line into memory. The Cursor
+    /// keeps the rest, so its position proves the read was bounded.
+    #[test]
+    fn a_line_past_the_cap_ends_the_read_instead_of_growing_the_buffer() {
+        let payload = vec![b'a'; MAX_SSE_LINE * 4];
+        let mut cursor = Cursor::new(payload);
+        let wake = AtomicBool::new(false);
+        read_sse(&mut cursor, &wake);
+        let read = cursor.position();
+        assert!(
+            read <= MAX_SSE_LINE as u64 + 1,
+            "the read grew past the line cap: {read} bytes"
+        );
+        // An over-cap line is never a frame: nothing was dispatched.
+        assert!(!wake.load(Ordering::Relaxed));
+    }
+
+    /// Lines each under the line cap but a frame that never ends (no blank
+    /// line): the frame cap stops the accumulation instead of letting the frame
+    /// grow without bound.
+    #[test]
+    fn a_frame_past_the_cap_ends_the_read_instead_of_growing_the_buffer() {
+        // 4 KiB data lines, each well under the line cap; together past the frame cap.
+        let line = format!("data: {}\n", "x".repeat(4096 - 8));
+        let feed = line.repeat(512);
+        let total = feed.len();
+        let mut cursor = Cursor::new(feed.into_bytes());
+        let wake = AtomicBool::new(false);
+        read_sse(&mut cursor, &wake);
+        let read = cursor.position();
+        assert!(
+            read < total as u64,
+            "the read consumed the whole feed ({read} of {total}): the frame cap did not fire"
+        );
+        assert!(
+            read >= MAX_SSE_FRAME as u64,
+            "the read stopped before the frame cap: {read} bytes"
+        );
+        assert!(!wake.load(Ordering::Relaxed));
+    }
 }
