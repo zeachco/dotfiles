@@ -191,7 +191,7 @@ impl App {
             if !filter.is_empty() && !m.id.to_lowercase().contains(&filter) {
                 continue;
             }
-            let state = if m.state == "loaded" && m.slots.map(|s| s.busy > 0).unwrap_or(false) {
+            let state = if m.is_generating() {
                 "busy".to_string()
             } else {
                 m.state.clone()
@@ -241,9 +241,9 @@ impl App {
                 Some(m) if m.state == "loaded" => {
                     m.slots.map(|s| (s.busy, s.total)).unwrap_or((0, 0))
                 }
-                None if matches!(r.state.as_str(), "loaded" | "busy") => {
-                    tts.map(|t| (t.busy.min(1) as usize, 1)).unwrap_or((0, 1))
-                }
+                None if matches!(r.state.as_str(), "loaded" | "busy") => tts
+                    .map(|t| (t.slot_busy() as usize, t.slot_total() as usize))
+                    .unwrap_or((0, 1)),
                 _ => (0, 0),
             };
             let seat = |busy: usize, total: usize| -> (u64, u64) {
@@ -612,10 +612,7 @@ impl App {
                     .snap
                     .as_ref()
                     .and_then(|s| s.models.iter().find(|m| m.id == menu.id));
-                if model
-                    .map(|m| m.state == "loaded" && m.slots.map(|s| s.busy > 0).unwrap_or(false))
-                    .unwrap_or(false)
-                {
+                if model.map(|m| m.is_generating()).unwrap_or(false) {
                     self.status = format!(
                         "{} is generating -- wait for the request to finish",
                         menu.id
@@ -1019,8 +1016,8 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     if let Some(t) = &snap.tts
         && t.loaded
     {
-        total += 1;
-        busy += t.busy.min(1) as usize;
+        total += t.slot_total() as usize;
+        busy += t.slot_busy() as usize;
     }
     if total > 0 {
         let style = if busy == 0 {

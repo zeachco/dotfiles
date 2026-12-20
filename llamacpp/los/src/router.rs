@@ -44,6 +44,22 @@ pub struct Model {
     pub context_length: Option<i64>,
 }
 
+impl Model {
+    /// Loaded AND at least one slot busy: a request is in flight. Unknown slots
+    /// count as NOT generating (the views and the delete guard use this: a
+    /// model the router never reported slots for must not block the view).
+    pub fn is_generating(&self) -> bool {
+        self.state == "loaded" && self.slots.map(|s| s.busy > 0).unwrap_or(false)
+    }
+
+    /// The conservative twin of `is_generating`: unknown slots count as BUSY.
+    /// The drain plan uses this, because unloading a model that might still be
+    /// serving costs a request, while keeping one loaded costs only memory.
+    pub fn maybe_generating(&self) -> bool {
+        self.slots.map(|s| s.busy > 0).unwrap_or(true)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
 pub struct Slots {
     pub total: usize,
@@ -66,6 +82,14 @@ pub fn state_value(entry: &serde_json::Value) -> Option<String> {
 /// spelled it out on its own could drift from the file the replay reads.
 pub fn is_resident(state: &str) -> bool {
     matches!(state, "loaded" | "loading" | "sleeping")
+}
+
+/// What can be routed to right now: loaded (running) or sleeping (the first
+/// request wakes it). A `loading` model is resident but not routable yet --
+/// requests sent to it would queue behind the load -- which is why the proxy
+/// spells its own check out instead of reusing `is_resident`.
+pub fn is_routable(state: &str) -> bool {
+    matches!(state, "loaded" | "sleeping")
 }
 
 /// GET /v1/models -> the raw data entries, ids in router order.
@@ -238,7 +262,7 @@ pub fn load_plan(
     // What an unload frees: the GTT pin, else the measured footprint. A model
     // with neither has no figure to promise, and stays out of the set.
     let pin = |m: &Model| m.gtt.max(measured.get(&m.id).copied().unwrap_or(0));
-    let generating = |m: &Model| m.slots.map(|s| s.busy > 0).unwrap_or(true);
+    let generating = Model::maybe_generating;
     // Idle first, biggest pin first; generating models last, same order.
     let mut candidates: Vec<&&Model> = loaded.iter().collect();
     candidates.sort_by(|a, b| {
@@ -639,6 +663,51 @@ mod tests {
         assert!(!is_resident("unloaded"));
         assert!(!is_resident("failed"));
         assert!(!is_resident(""));
+    }
+
+    #[test]
+    fn the_routable_vocabulary() {
+        assert!(is_routable("loaded"));
+        assert!(is_routable("sleeping"));
+        // Resident but not routable yet.
+        assert!(!is_routable("loading"));
+        assert!(!is_routable("unloaded"));
+        assert!(!is_routable("failed"));
+        assert!(!is_routable(""));
+    }
+
+    #[test]
+    fn the_generating_vocabulary() {
+        let slots = |busy: usize| {
+            Some(Slots {
+                total: 4,
+                busy,
+                cached: 0,
+            })
+        };
+        let model = |state: &str, s: Option<Slots>| Model {
+            id: "m".into(),
+            state: state.into(),
+            args: vec![],
+            preset: String::new(),
+            n_ctx: None,
+            meta_size: None,
+            slots: s,
+            gtt: 0,
+            bytes: 0,
+            architecture: None,
+            context_length: None,
+        };
+        // is_generating: loaded + busy slots only; unknown slots do not block.
+        assert!(model("loaded", slots(1)).is_generating());
+        assert!(!model("loaded", slots(0)).is_generating());
+        assert!(!model("loaded", None).is_generating());
+        assert!(!model("sleeping", slots(1)).is_generating());
+        // maybe_generating: unknown slots count as busy (conservative).
+        assert!(model("loaded", slots(1)).maybe_generating());
+        assert!(!model("loaded", slots(0)).maybe_generating());
+        assert!(model("loaded", None).maybe_generating());
+        assert!(model("sleeping", None).maybe_generating());
     }
 
     /// A throwaway tree the model_files tests build and take down.

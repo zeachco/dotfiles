@@ -54,10 +54,6 @@ fn colour(busy: usize, total: usize) -> &'static str {
     }
 }
 
-fn count(busy: usize, total: usize) -> String {
-    fmt::slot_count(busy, total)
-}
-
 /// The plain one-liner for herdr's tab bar: no colour (herdr strips ANSI).
 pub fn line(snap: &daemon::Snapshot) -> String {
     let mut bits: Vec<String> = fmt::gpu_bits(&snap.gpu);
@@ -69,14 +65,14 @@ pub fn line(snap: &daemon::Snapshot) -> String {
             bits.push(format!(
                 "{} {}",
                 fmt::short(&m.id, 18),
-                count(s.busy, s.total)
+                fmt::slot_count(s.busy, s.total)
             ));
         }
     }
     if let Some(t) = &snap.tts
         && t.loaded
     {
-        bits.push(format!("kokoro {}/1", t.busy.min(1)));
+        bits.push(format!("kokoro {}/{}", t.slot_busy(), t.slot_total()));
     }
     bits.join(" \u{b7} ")
 }
@@ -95,7 +91,11 @@ fn render(snap: &daemon::Snapshot) {
     let loaded: Vec<&router::Model> = snap.models.iter().filter(|m| m.state == "loaded").collect();
     let slotw = loaded
         .iter()
-        .map(|m| m.slots.map(|s| count(s.busy, s.total).len()).unwrap_or(3))
+        .map(|m| {
+            m.slots
+                .map(|s| fmt::slot_count(s.busy, s.total).len())
+                .unwrap_or(3)
+        })
         .max()
         .unwrap_or(3);
     for m in &loaded {
@@ -104,7 +104,7 @@ fn render(snap: &daemon::Snapshot) {
             "{}{:<width$} {}{}\n",
             colour(busy, total),
             fmt::short(&m.id, 40),
-            count(busy, total),
+            fmt::slot_count(busy, total),
             OFF,
             width = 40usize.saturating_sub(slotw)
         ));
@@ -113,10 +113,11 @@ fn render(snap: &daemon::Snapshot) {
         && t.loaded
     {
         out.push_str(&format!(
-            "{}{:width$} {}/1{}\n",
+            "{}{:width$} {}/{}{}\n",
             if t.busy > 0 { RED } else { GRN },
             "kokoro",
-            t.busy.min(1),
+            t.slot_busy(),
+            t.slot_total(),
             OFF,
             width = 40usize.saturating_sub(slotw)
         ));

@@ -139,7 +139,7 @@ impl Proxy {
                 router::is_chat_card(m)
                     && !m.id.to_lowercase().starts_with("gemma-4-")
                     && !excluded(&m.id)
-                    && (m.state == "loaded" || m.state == "sleeping")
+                    && router::is_routable(&m.state)
             })
             .cloned()
             .collect();
@@ -147,7 +147,7 @@ impl Proxy {
         // even when it is the resident main.
         let resident = |id: &str| {
             by_id(id)
-                .map(|m| (m.state == "loaded" || m.state == "sleeping") && !excluded(id))
+                .map(|m| router::is_routable(&m.state) && !excluded(id))
                 .unwrap_or(false)
         };
         let main = ov.default.clone().unwrap_or_else(config::auto_main);
@@ -242,20 +242,18 @@ impl Proxy {
             std::thread::sleep(LOAD_POLL);
             let models = self.models(true);
             let card = models.iter().find(|m| m.id == def).cloned();
-            match card.as_ref().map(|m| m.state.as_str()) {
-                Some("loaded") | Some("sleeping") => {
-                    let mut d = self.decide(&models);
-                    d.target = Some(def.clone());
-                    d.card = card;
-                    d.reason = format!("nothing resident; loaded {def}");
-                    return Ok(d);
-                }
-                Some("failed") => {
-                    return Err(format!(
-                        "{def} failed to load on the router; check: los load {def}"
-                    ));
-                }
-                _ => {}
+            let state = card.as_ref().map(|m| m.state.as_str()).unwrap_or("");
+            if router::is_routable(state) {
+                let mut d = self.decide(&models);
+                d.target = Some(def.clone());
+                d.card = card;
+                d.reason = format!("nothing resident; loaded {def}");
+                return Ok(d);
+            }
+            if state == "failed" {
+                return Err(format!(
+                    "{def} failed to load on the router; check: los load {def}"
+                ));
             }
         }
         Err(format!(
@@ -278,7 +276,7 @@ impl Proxy {
         let state = |id: &str| models.iter().find(|m| m.id == id).map(|m| m.state.clone());
         let resident: Vec<String> = members
             .iter()
-            .filter(|id| matches!(state(id).as_deref(), Some("loaded") | Some("sleeping")))
+            .filter(|id| state(id).as_deref().is_some_and(router::is_routable))
             .cloned()
             .collect();
         let target = resident.first().cloned();

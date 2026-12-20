@@ -25,6 +25,19 @@ pub struct Tts {
     pub load_s: Option<f64>,
 }
 
+impl Tts {
+    /// Kokoro holds exactly one slot, and the daemon may report busy > 1 while
+    /// a request is served. Every view clamps through these two, so the "1
+    /// slot" rule lives here and not in six format strings.
+    pub fn slot_busy(&self) -> u64 {
+        self.busy.min(1)
+    }
+
+    pub fn slot_total(&self) -> u64 {
+        1
+    }
+}
+
 pub fn socket_path() -> PathBuf {
     if let Ok(p) = std::env::var("KOKORO_SOCKET") {
         return PathBuf::from(p);

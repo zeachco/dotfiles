@@ -82,8 +82,8 @@ pub fn slot_totals(snap: &crate::daemon::Snapshot) -> (u64, u64) {
     if let Some(t) = &snap.tts
         && t.loaded
     {
-        total += 1;
-        busy += t.busy.min(1);
+        total += t.slot_total();
+        busy += t.slot_busy();
     }
     (busy, total)
 }
@@ -155,11 +155,11 @@ pub fn report(snap: &crate::daemon::Snapshot, interval: Duration) {
         if m.state != "loaded" {
             continue;
         }
-        let (tot, b) = m.slots.map(|s| (s.total, s.busy)).unwrap_or((0, 0));
+        let (busy, total) = m.slots.map(|s| (s.busy, s.total)).unwrap_or((0, 0));
         rows.push(format!(
             "{} {} {}",
-            glyph(b, tot),
-            fmt::slot_count(b, tot),
+            glyph(busy, total),
+            fmt::slot_count(busy, total),
             fmt::short(&m.id, 24)
         ));
     }
@@ -167,7 +167,7 @@ pub fn report(snap: &crate::daemon::Snapshot, interval: Duration) {
         && t.loaded
     {
         let g = if t.busy > 0 { GLYPH_FULL } else { GLYPH_IDLE };
-        rows.push(format!("{g} {}/1 kokoro", t.busy.min(1)));
+        rows.push(format!("{g} {}/{} kokoro", t.slot_busy(), t.slot_total()));
     }
     rows.truncate(MAX_ROWS);
     if rows.is_empty() {

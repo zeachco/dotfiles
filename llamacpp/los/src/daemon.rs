@@ -419,7 +419,7 @@ fn sample_speed(d: &Arc<Daemon>) {
                 .collect(),
             models
                 .iter()
-                .filter(|m| m.state == "loaded" && m.slots.map(|s| s.busy > 0).unwrap_or(false))
+                .filter(|m| m.is_generating())
                 .map(|m| m.id.clone())
                 .collect(),
         )
@@ -597,7 +597,7 @@ fn op_delete(d: &Daemon, req: &Value) -> Value {
         return api::error_reply(format!("the router does not serve {id}"));
     };
     // Generating: the delete would kill the request in flight.
-    if m.state == "loaded" && m.slots.map(|s| s.busy > 0).unwrap_or(false) {
+    if m.is_generating() {
         return api::error_reply(format!(
             "{id} is generating -- wait for the request to finish"
         ));
