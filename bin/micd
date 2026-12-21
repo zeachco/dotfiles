@@ -85,7 +85,7 @@ DEFAULT_CONFIG = {
     # A transcript line is buffered when one of these wake phrases appears in
     # its first few words (case-insensitive). Anything else — noise, video,
     # hallucinations — is transcribed but dropped, never reaching the buffer.
-    "wake_phrases": ["hey bob", "computer", "jarvis", "please tell me"],
+    "wake_phrases": ["hey bob", "computer", "jarvis", "please tell me", "kokoro"],
     "wake_window": 5,   # how many leading words to scan for a wake phrase
     "record": True,
     # Drive the Framework keyboard ring through the los overlay bus while an

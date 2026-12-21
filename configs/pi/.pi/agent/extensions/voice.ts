@@ -15,6 +15,11 @@
  * Off by default, and per pane: every pi pane and every subagent loads this extension,
  * and only the pane where you typed /voice on may answer.
  *
+ * Trigger word: while OFF, a light watcher still reads the wake file and watches for
+ * "kokoro" in an utterance. Saying "kokoro ..." turns voice ON in this pane without
+ * typing anything, and the utterance itself becomes the first message. The usual lock
+ * decides: when another live pane already owns the microphone, the watcher stays quiet.
+ *
  * Lines that arrive close together are one utterance: the message goes out after
  * QUIET_MS without a new line. While the agent works, the message is queued as a
  * follow-up and starts the next turn.
@@ -219,6 +224,10 @@ const LOCK_FILE = process.env.VOICE_LOCK || `${RUN_DIR}/pi-voice.lock`;
 const HEARTBEAT_MS = 5000;
 const LOCK_TTL_MS = 15000;
 
+/** The trigger word: an utterance containing it turns voice on with no typing (see
+ *  watchTick). Word-boundary checked, case-insensitive. */
+const TRIGGER = /\bkokoro\b/i;
+
 /** Kernel start time of a pid (stat field 22), or null when it is gone. */
 function procStart(pid: number): string | null {
 	try {
@@ -299,6 +308,7 @@ export default function (pi: ExtensionAPI) {
 	let lastLineAt = 0;
 	let timer: ReturnType<typeof setInterval> | null = null;
 	let beat: ReturnType<typeof setInterval> | null = null;
+	let watch: ReturnType<typeof setInterval> | null = null;
 	let ctx: Ctx | null = null;
 
 	function fileSize(): number {
@@ -364,25 +374,31 @@ export default function (pi: ExtensionAPI) {
 		c.ui.setStatus(STATUS_KEY, on ? c.ui.theme.fg("accent", "voice:on") : undefined);
 	}
 
-	function start(c: Ctx) {
+	function start(c: Ctx, opts?: { silent?: boolean; preserveOffset?: boolean }) {
 		ctx = c;
 		if (on) return;
 		if (!acquireLock()) {
-			const holder = lockHolder() ?? "another session";
-			c.ui.notify(
-				`voice is already on in pi session ${holder}: only one session may answer ` +
-					`the microphone. Run /voice off there first, or wait for it to die ` +
-					`(the lock reclaims itself after ${LOCK_TTL_MS / 1000} s of silence).`,
-				"warning",
-			);
+			// The trigger path stays quiet: a pane that already owns the microphone
+			// answers the utterance, and a warning in every idle pane is noise.
+			if (!opts?.silent) {
+				const holder = lockHolder() ?? "another session";
+				c.ui.notify(
+					`voice is already on in pi session ${holder}: only one session may answer ` +
+						`the microphone. Run /voice off there first, or wait for it to die ` +
+						`(the lock reclaims itself after ${LOCK_TTL_MS / 1000} s of silence).`,
+					"warning",
+				);
+			}
 			return;
 		}
 		on = true;
-		offset = fileSize(); // only what you say from now on
+		// A manual /voice on skips past everything already said; the trigger path
+		// keeps the offset so the triggering utterance itself is delivered.
+		if (!opts?.preserveOffset) offset = fileSize();
 		partial = "";
 		pending = [];
-		timer = setInterval(tick, POLL_MS);
-		beat = setInterval(() => {
+		timer ??= setInterval(tick, POLL_MS);
+		beat ??= setInterval(() => {
 			try {
 				writeFileSync(LOCK_FILE, `${selfStamp()}\n`);
 			} catch {
@@ -390,6 +406,32 @@ export default function (pi: ExtensionAPI) {
 			}
 		}, HEARTBEAT_MS);
 		mark(c);
+	}
+
+	/** The OFF-state watcher: read new wake-file bytes, but only act on the trigger
+	 *  word. One stat per tick in the common case; the read path is tick()'s. */
+	function watchTick() {
+		if (on || !ctx) return;
+		let chunk = "";
+		try {
+			chunk = readNew();
+		} catch {
+			return; // file vanished between stat and open: try again next tick
+		}
+		if (!chunk) return;
+		const lines = (partial + chunk).split("\n");
+		partial = lines.pop() ?? ""; // a line without its newline yet
+		const seen = lines.map((l) => l.trim()).filter((t) => t && t !== "(erased)");
+		const hit = seen.findIndex((t) => TRIGGER.test(t));
+		if (hit < 0) return;
+		// "kokoro ...": turn on and make this line (and anything right behind it in
+		// the same read) the first message; the normal QUIET_MS window coalesces
+		// further lines.
+		const c = ctx;
+		start(c, { silent: true, preserveOffset: true });
+		if (!on) return; // another pane owns it: stay off, say nothing
+		pending = seen.slice(hit).map(parseLine);
+		lastLineAt = Date.now();
 	}
 
 	function stop(c?: Ctx) {
@@ -401,6 +443,12 @@ export default function (pi: ExtensionAPI) {
 		releaseLock();
 		pending = [];
 		if (c) mark(c);
+	}
+
+	// The watcher lives for the whole session, on or off: it is what lets "kokoro"
+	// switch a pane to voice mode with no typing. Started once, idempotent.
+	function startWatching() {
+		watch ??= setInterval(watchTick, POLL_MS);
 	}
 
 	pi.registerCommand("voice", {
@@ -423,6 +471,11 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
+	pi.on("session_start", async (_event, c) => {
+		ctx = c;
+		startWatching();
+	});
+
 	pi.on("before_agent_start", async (event, c) => {
 		ctx = c;
 		if (!on) return;
@@ -430,5 +483,9 @@ export default function (pi: ExtensionAPI) {
 		(opts.promptGuidelines ??= []).push(GUIDELINE);
 	});
 
-	pi.on("session_shutdown", async () => stop());
+	pi.on("session_shutdown", async () => {
+		stop();
+		if (watch) clearInterval(watch);
+		watch = null;
+	});
 }

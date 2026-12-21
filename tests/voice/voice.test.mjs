@@ -256,3 +256,56 @@ test("voice extension: only one session owns the microphone", async () => {
 		await on.session_shutdown?.();
 	}
 });
+
+test("voice extension: saying kokoro turns voice on with no typing", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "voice-test-"));
+	const wake = join(dir, "wake.txt");
+	const ext = join(dir, "voice.mts");
+	copyFileSync(EXT_SRC, ext);
+	writeFileSync(wake, "");
+	process.env.AUDIO_MODE_WAKE = wake;
+	const { default: voice } = await import(pathToFileURL(ext).href + "?trigger");
+
+	const cmds = {};
+	const on = {};
+	const sent = [];
+	let idle = true;
+	voice({
+		registerCommand: (n, d) => (cmds[n] = d),
+		on: (e, h) => (on[e] = h),
+		sendUserMessage: (m, o) => sent.push([m, o?.deliverAs ?? null]),
+	});
+	const ctx = { isIdle: () => idle, ui: { setStatus() {}, notify() {}, theme: { fg: (_c, t) => t } } };
+
+	try {
+		await on.session_start({}, ctx);
+
+		// Off and silent while the word is absent.
+		appendFileSync(wake, "[04:00:00 #1] just kitchen noise\n");
+		await sleep(1800);
+		assert.equal(sent.length, 0, "no trigger word, nothing happens");
+
+		// The trigger line turns voice on and becomes the first message itself.
+		appendFileSync(wake, "[04:00:05 #2] kokoro what time is it\n");
+		await sleep(1800);
+		assert.deepEqual(sent, [["[voice #2] kokoro what time is it", null]]);
+
+		// Voice stays on: the next utterance needs no /voice on.
+		appendFileSync(wake, "[04:00:09 #3] and remind me later\n");
+		await sleep(1800);
+		assert.deepEqual(sent[1], ["[voice #3] and remind me later", null]);
+
+		// And /voice off still stops answering: without the word, nothing happens.
+		await cmds.voice.handler("off", ctx);
+		appendFileSync(wake, "[04:00:13 #4] kitchen noise again\n");
+		await sleep(1800);
+		assert.equal(sent.length, 2, "off stops answering plain speech");
+
+		// The trigger survives /voice off by design: saying it again turns on.
+		appendFileSync(wake, "[04:00:17 #5] kokoro one more time\n");
+		await sleep(1800);
+		assert.deepEqual(sent[2], ["[voice #5] kokoro one more time", null]);
+	} finally {
+		await on.session_shutdown?.();
+	}
+});

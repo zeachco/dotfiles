@@ -29,7 +29,7 @@ one of the wake phrases in its first few words:
 
 ```json
 {
-  "wake_phrases": ["hey bob", "computer", "jarvis", "please tell me"],
+  "wake_phrases": ["hey bob", "computer", "jarvis", "please tell me", "kokoro"],
   "wake_window": 5
 }
 ```
@@ -119,6 +119,15 @@ spoken, not typed:
 - in pi: the `say` tool (Kokoro via `bin/ai-say`; the model loads on demand so a
   reply is always spoken with Kokoro)
 - outside pi: `bin/ai-say` directly
+
+## The trigger word: "kokoro"
+
+"kokoro" is both a wake phrase and the trigger that turns voice mode on. While a pane
+is OFF, its voice extension still watches the wake file for the word; saying
+"kokoro ..." switches that pane to voice mode without typing, and the utterance itself
+becomes the first message. The single-owner lock decides between panes: when another
+live pane already owns the microphone, the watcher stays quiet and the owner answers.
+A pane that is already ON answers "kokoro ..." like any other wake line.
 
 ## Fast acknowledgement
 
