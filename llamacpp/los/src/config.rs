@@ -1,6 +1,6 @@
 // Where everything lives. One decision per knob, same defaults as the bash layer
-// this replaces (_llama.sh, _los_menu.sh, los-status), so a machine moves over
-// without re-configuring anything.
+// this replaced (the old _llama.sh verbs, _los_menu.sh and los-status), so a machine
+// moves over without re-configuring anything.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

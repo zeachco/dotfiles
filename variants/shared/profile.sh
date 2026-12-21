@@ -118,12 +118,6 @@ alias e="nvim"
 alias v="nvim"
 alias ai-say="$DOT_DIR/bin/ai-say"
 alias speak="$DOT_DIR/bin/ai-say"
-# `say` is deprecated; `ai-say` replaces it. The warning keeps old habits visible
-# while the name still works.
-say() {
-  echo "say is deprecated, use ai-say (forwarding this call)" >&2
-  "$DOT_DIR/bin/ai-say" "$@"
-}
 alias listen="$DOT_DIR/bin/listen"
 alias converse="$DOT_DIR/bin/converse"
 # pii: pi without skills, context files (AGENTS.md/CLAUDE.md), or extensions —
@@ -160,13 +154,7 @@ ai-loop() {
 qa-loop() {
   "$DOT_DIR/bin/qa-loop" "$@"
 }
-# One-shot UX review of a project through opencode: the AI crawls the app
-# with the browse MCP as a new user, judges the screenshots (not the markup),
-# and ends with an improvement plan. No code is changed.
-# Usage: ai-browser [repo_dir] [url_or_directive]
-ai-browser() {
-  "$DOT_DIR/bin/ai-browser" "$@"
-}
+
 # fuzzy-search all systemd services; Enter follows the logs of the selected one (Ctrl+C quits)
 deamons() {
   local svc

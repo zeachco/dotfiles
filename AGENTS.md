@@ -20,6 +20,10 @@ management. This file keeps only the map and the gotchas.
 | `llamacpp/`         | Local model serving: the los daemon/TUI in Rust (`los/`, spec [specs/los.md](specs/los.md)), hardware-feedback addons (`los/addons/`, incl. the Framework keyboard-LED ring), fetch lib, osx (launchd) + archlinux (systemd) — see [llamacpp/README.md](llamacpp/README.md) |
 | `vllm/`             | vLLM serving beside llama.cpp, Apple Silicon Mac only (vllm-metal, launchd agent, one model at a time) — see [vllm/README.md](vllm/README.md) |
 | `bin/`              | Helper scripts, invoked by absolute path — see [bin/README.md](bin/README.md) |
+| `modem/`            | Dead-gateway workaround (`gwshare`): ARP takeover + NAT that shares the box's wifi with a LAN whose gateway has no WAN; runbook, systemd unit, tests in `tests/gwshare/` |
+| `specs/`            | Design specs for the long-lived pieces (`los.md`)                     |
+| `tests/`            | Test suites (one dir per tool), all run by `tests/gate.sh`            |
+| `vendor/`           | Vendored third-party content (`mattpocock-skills` submodule)          |
 | `themes/`           | Per-app themes; `themes/current` is machine state (gitignored)       |
 | `docs/`             | [Architecture](docs/ARCHITECTURE.md) · [Strix Halo LLM runbook](docs/ryzen-llm-setup.md) · [Voice session](docs/voice-session.md) |
 | `todos/`            | Scratch notes, not part of the system                                |

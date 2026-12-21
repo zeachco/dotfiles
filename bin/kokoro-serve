@@ -52,7 +52,7 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 
 def _socket_path():
     """Canonical socket path rule. Every client mirror (bin/ai-say, the los-status
-    plugin, _los_menu.sh, _llama.sh, pi's say.ts) computes the same path; if this
+    plugin, pi's say.ts) computes the same path; if this
     rule ever changes, all mirrors must follow. KOKORO_SOCKET wins; else
     $XDG_RUNTIME_DIR/kokoro-tts.sock; else /tmp/kokoro-tts-<uid>.sock -- the uid
     suffix keeps the /tmp fallback from colliding with another user's daemon

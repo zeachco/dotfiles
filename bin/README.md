@@ -16,7 +16,8 @@ absolute path (`$HOME/dotfiles/bin/…`), and a few are exposed as shell aliases
 | `llamacpp-audit`       | Read-only cross-check of `~/models` vs the INI presets vs the client configs; `--remote` also parses every GGUF and compares it to HF sizes | Cross-platform |
 | `subslots`             | Answers "how many subagents can I start right now?" from the auto router's lease arbiter: total slots, leased, headroom, free, and who holds them (`pi:<pid>`, `work-agent`, `cron`…). A lease is held for as long as an agent lives, so unlike llama.cpp's `/slots` it counts agents, not requests in flight — an idle-between-calls agent still occupies its slot. `--watch` refreshes every 2 s, `--json` for scripts, `AUTOROUTER_URL` for another port. Read-only; needs `jq` | Local-LLM boxes |
 | `listen`               | Streaming speech-to-text to stdout (faster-whisper in a venv; `mock` provider for tests)                                   | Linux (pulse) / macOS |
-| `ai-say`               | Local text-to-speech via Kokoro TTS (`KOKORO_VOICE` knob), through the `kokoro-serve` socket. The shell function `say` still works but prints a deprecation warning. Never loads the model itself: it speaks with the resident model when one is loaded, otherwise falls back to the system TTS (`say` on macOS, `espeak-ng`/`espeak` on Linux; `SAY_TTS` overrides, empty disables the fallback and restores the old exit-3 with `los-tts load`). `KOKORO_ALLOW_LOAD=1` opts in to loading, and also enables the in-process fallback for boxes without the daemon | Linux / macOS   |
+| `micd`                 | **WIP.** Resident microphone daemon: keeps ONE `listen` running, gates the stream behind wake phrases ("hey bob", "jarvis") into a timestamped buffer, and mirrors state in a tray icon (record toggle, quit). `micd query` reads the buffer, `micd status` shows CPU use | Linux (StatusNotifier tray) |
+| `ai-say`               | Local text-to-speech via Kokoro TTS (`KOKORO_VOICE` knob), through the `kokoro-serve` socket. Never loads the model itself: it speaks with the resident model when one is loaded, otherwise falls back to the system TTS (`say` on macOS, `espeak-ng`/`espeak` on Linux; `SAY_TTS` overrides, empty disables the fallback and restores the old exit-3 with `los-tts load`). `KOKORO_ALLOW_LOAD=1` opts in to loading, and also enables the in-process fallback for boxes without the daemon | Linux / macOS   |
 | `kokoro-serve`         | Resident Kokoro daemon behind `$XDG_RUNTIME_DIR/kokoro-tts.sock` (`kokoro-tts.service`, installed by setup). ~1 GiB loaded; unload/reload from `los` (the `kokoro` row, `los-drain`, `los-tts`) without stopping it; `KOKORO_IDLE_SECONDS` for a sleep timer | Linux (systemd) |
 | `converse`             | Push-to-talk voice loop: `listen` → opencode → `ai-say` in one terminal                                                       | Linux / macOS   |
 | `audio-mode`           | Always-on listen + receipt chime: runs `bin/listen` into a transcript and plays a soft two-tone chime on every new line ("the utterance reached the agent"); the agent answers out loud (pi's `say` tool, else `ai-say`). `--detach`, `--stop`, `--status`. Uses the OS default mic, never a hardcoded device | Linux / macOS   |
@@ -41,6 +42,10 @@ python3.11 -m venv ~/.local/share/listen-stt && ~/.local/share/listen-stt/bin/pi
 # ai-say
 python3.11 -m venv ~/.local/share/kokoro-tts && ~/.local/share/kokoro-tts/bin/pip install 'torch==2.5.1+cpu' --index-url https://download.pytorch.org/whl/cpu && ~/.local/share/kokoro-tts/bin/pip install kokoro soundfile 'transformers<4.50'
 ```
+
+`kokoro-speak.py` and `kokoro-tts.service` are `ai-say` internals, not standalone
+tools: `kokoro-speak.py` is the one-shot speaker the `ai-say` venv runs, and
+`kokoro-tts.service` is the systemd unit that starts `kokoro-serve`.
 
 ## Tests
 

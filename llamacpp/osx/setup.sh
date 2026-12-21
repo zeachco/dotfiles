@@ -48,9 +48,9 @@ fi
 # it exists, so on a fresh box the build has to happen first for the router to point
 # at it at all. Self-gating and idempotent: a current build exits in seconds.
 #
-# This also makes the shared launchers work here. llamacpp/shared/_llama.sh hardcodes
-# LLAMA_CPP_BUILD=$HOME/dev/llama.cpp/build, so `los-server` and friends were
-# Arch-only until now.
+# This also makes the shared launchers work here. The shared llama.cpp launchers
+# hardcode LLAMA_CPP_BUILD=$HOME/dev/llama.cpp/build, so `los-server` and friends
+# were Arch-only until now.
 bash "$SCRIPT_DIR/update.sh" ||
   echo -e "${FAIL}llama.cpp update failed${NORM}"
 

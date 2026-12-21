@@ -45,6 +45,7 @@ Re-run with `dotfiles_update` to apply changes and remove deprecated configs.
 - **Local LLMs**: llama.cpp model serving (launchd on macOS, systemd on Arch) — see `llamacpp/`
 - **Themes**: per-app themes switched with `bin/theme-switch`
 - **Framework Desktop**: the keyboard-LED ring is an addon of the los daemon — see `llamacpp/los/addons/`
+- **Dead-gateway workaround**: `modem/` — a runbook, systemd unit and tests that share the box's wifi internet with a LAN whose gateway has no WAN (ARP takeover + NAT); `gwshare`
 
 ## How it works
 
