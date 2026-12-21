@@ -38,10 +38,7 @@ import {
 } from "node:fs";
 import { execFile } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-
-const WAKE_FILE =
-	process.env.AUDIO_MODE_WAKE ||
-	`${process.env.XDG_RUNTIME_DIR || "/tmp"}/audio-mode.wake.txt`;
+import { WAKE_FILE, RUN_DIR, markSpeechEnd, muteMic } from "./voice-common/common.ts";
 const POLL_MS = 300;
 /** Quiet time that ends one utterance. Whisper already splits at ~0.7 s pauses. */
 const QUIET_MS = 1200;
@@ -64,9 +61,6 @@ const STATUS_KEY = "voice";
 // acknowledgement cannot come back through the transcript as a new message.
 const ACK_ROUTER = process.env.LOS_URL || "http://127.0.0.1:7070";
 const AI_SAY = `${process.env.HOME ?? "~"}/dotfiles/bin/ai-say`;
-const RUN_DIR = process.env.XDG_RUNTIME_DIR || "/tmp";
-const MICD_STATE = `${RUN_DIR}/micd.state`;
-const SPOKE_FILE = process.env.AUDIO_MODE_SPOKE || `${RUN_DIR}/audio-mode.spoke`;
 const ACK_PROMPT =
 	"User speaks through voice input, can you reply with just a short acknowledgement of reception " +
 	"and that you will think, do and process it (another model also receives that and is calling " +
@@ -124,40 +118,9 @@ async function ackSentence(model: string, utterance: string): Promise<string | n
 	}
 }
 
-function pactl(args: string[]): Promise<string | null> {
-	return new Promise((resolve) => {
-		execFile("pactl", args, { timeout: 3000 }, (error, stdout) =>
-			resolve(error ? null : stdout.trim()),
-		);
-	});
-}
-
-/** Mute the mic for the playback; returns the undo (a no-op when we did not mute). */
-async function muteForAck(): Promise<() => Promise<void>> {
-	const noop = async () => {};
-	if (!existsCheck(MICD_STATE)) return noop;
-	const before = await pactl(["get-source-mute", "@DEFAULT_SOURCE@"]);
-	// "Mute: yes" means the user muted it: leave that alone.
-	if (before === null || /yes/i.test(before)) return noop;
-	if ((await pactl(["set-source-mute", "@DEFAULT_SOURCE@", "1"])) === null) return noop;
-	return async () => {
-		await new Promise((r) => setTimeout(r, 400));
-		await pactl(["set-source-mute", "@DEFAULT_SOURCE@", "0"]);
-	};
-}
-
-function existsCheck(path: string): boolean {
-	try {
-		statSync(path);
-		return true;
-	} catch {
-		return false;
-	}
-}
-
 /** Speak one ack sentence, mic muted, then open the reply window for the user. */
 async function speakAck(sentence: string): Promise<void> {
-	const unmute = await muteForAck();
+	const unmute = await muteMic();
 	try {
 		await new Promise<void>((resolve) => {
 			execFile(
@@ -169,13 +132,7 @@ async function speakAck(sentence: string): Promise<void> {
 		});
 	} finally {
 		await unmute();
-		if (existsCheck(MICD_STATE)) {
-			try {
-				writeFileSync(SPOKE_FILE, `${Math.floor(Date.now() / 1000)}\n`);
-			} catch {
-				// No reply window this time; the wake words still work.
-			}
-		}
+		markSpeechEnd();
 	}
 }
 
@@ -323,7 +280,7 @@ export default function (pi: ExtensionAPI) {
 
 	function readNew(): string {
 		const size = fileSize();
-		// audio-mode truncates the file when it restarts: start again from the top.
+		// The file can shrink (micd ctl clear): start again from the top.
 		if (size < offset) {
 			offset = 0;
 			partial = "";
@@ -454,7 +411,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.registerCommand("voice", {
-		description: "Voice mode: /voice on | off — speech from bin/audio-mode wakes the agent",
+		description: "Voice mode: /voice on | off — speech from bin/micd wakes the agent",
 		handler: async (args, c) => {
 			const arg = args.trim().toLowerCase();
 			if (arg === "on") {
