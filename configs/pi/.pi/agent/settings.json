@@ -16,6 +16,10 @@
       "llamacpp/gemma-4-E2B-it-GGUF": {
         "reserveTokens": 1024,
         "keepRecentTokens": 2048
+      },
+      "llamacpp/Ministral-3-3B-Instruct-2512-Q4_K_M": {
+        "reserveTokens": 4096,
+        "keepRecentTokens": 8192
       }
     }
   },
