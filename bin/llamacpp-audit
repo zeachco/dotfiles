@@ -64,7 +64,7 @@ def note(msg):
 def read_json_lenient(path):
     """opencode.json is JSONC -- it carries //-prefixed full-line comments."""
     with open(path) as fh:
-        body = "".join(l for l in fh if not l.lstrip().startswith("//"))
+        body = "".join(line for line in fh if not line.lstrip().startswith("//"))
     return json.loads(body)
 
 

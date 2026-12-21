@@ -28,13 +28,16 @@ jobs:
           node-version: 26
 
       # The Lua syntax gate needs luac (ubuntu-latest ships none) and the zsh
-      # gate sweep needs zsh; the shellcheck sweep needs shellcheck. All
-      # installed explicitly rather than trusting the runner image.
-      - name: Install lua (luac), zsh and shellcheck
+      # gate sweep needs zsh; the shellcheck sweep needs shellcheck and the
+      # Python lint sweep needs ruff. All installed explicitly rather than
+      # trusting the runner image. ruff comes from pipx: it is not in apt, and
+      # the system pip refuses installs under PEP 668.
+      - name: Install lua (luac), zsh, shellcheck and ruff
         run: |
           sudo apt-get update
-          sudo apt-get install -y lua5.4 zsh shellcheck
+          sudo apt-get install -y lua5.4 zsh shellcheck pipx
           sudo ln -sf /usr/bin/luac5.4 /usr/local/bin/luac
+          pipx install ruff
 
       # Syntax gate over every language in the repo + every test suite.
       # The script is the same one a human runs locally: tests/gate.sh.

@@ -1,0 +1,19 @@
+# The repo's Python lint bar, run by tests/gate.sh over every tracked Python
+# file (its *.py + python-shebang sweep) and installed by CI the same way.
+#
+# The rule set is ruff's default, spelled out so a ruff upgrade cannot widen
+# it silently: the correctness rules, not the style ones -- undefined names
+# (F821), f-string mistakes (F541), imports and variables that mark a dead
+# branch (F401/F841), and the pycodestyle error families (E4/E7/E9).
+#
+# Style rules stay off on purpose: the bin/ scripts are written to read top to
+# bottom, percent formatting and open()-without-context-manager in tests are
+# not bugs, and a gate buried in style noise fails open. The repo is clean at
+# this level, so a new finding is a new failure -- the same bar the
+# shellcheck sweep in the gate holds.
+#
+# target-version is the floor the scripts run on: the runtime venvs
+# bin/README.md provisions are python 3.11, and the gate itself needs 3.11+
+# (tomllib).
+target-version = "py311"
+select = ["E4", "E7", "E9", "F"]

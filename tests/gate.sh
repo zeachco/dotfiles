@@ -2,10 +2,11 @@
 # The repo's verification gate, in one place.
 #
 # Syntax-checks every language this repo ships (bash AND zsh for the files the
-# login shell sources), lints the shell files with shellcheck, parses the
-# JSON/TOML config files it stows, and optionally runs the test suites. Every complexity pass
-# ran these checks by hand; CI (.github/workflows/ci.yml) calls this script,
-# so local and CI verify the same thing.
+# login shell sources), lints the shell files with shellcheck and the Python
+# files with ruff, parses the JSON/TOML config files it stows, and optionally
+# runs the test suites. Every complexity pass ran these checks by hand;
+# CI (.github/workflows/ci.yml) calls this script, so local and CI verify the
+# same thing.
 #
 # Usage:
 #   bash tests/gate.sh          syntax gate only (a few seconds)
@@ -19,6 +20,12 @@ cd "$(dirname "$0")/.." || exit 1
 for tool in bash luac node python3 shellcheck zsh; do
   command -v "$tool" >/dev/null 2>&1 || { echo "GATE FAIL: $tool not found"; exit 1; }
 done
+# ruff is the Python lint bar (the rule set lives in ruff.toml, repo root).
+# One binary, no toolchain: a box missing it gets the install line.
+command -v ruff >/dev/null 2>&1 || {
+  echo "GATE FAIL: ruff not found -- install: uv tool install ruff, pipx install ruff or brew install ruff"
+  exit 1
+}
 # The TOML sweep needs tomllib (python 3.11+); same fail-closed rule.
 python3 -c 'import tomllib' 2>/dev/null || { echo "GATE FAIL: python3 has no tomllib (need 3.11+)"; exit 1; }
 
@@ -127,18 +134,43 @@ done < <(git ls-files '*.ts')
 # Shebang-based like the shell sweep, not extension-based: bin/ai-say,
 # bin/kokoro-serve and bin/llamacpp-* are Python without a .py suffix, and an
 # extension-only sweep would never see them. *.py files join by extension even
-# without a shebang.
+# without a shebang. One picker feeds both sweeps below so they can never
+# drift apart.
+python_sweep_files() {
+  git ls-files | while IFS= read -r f; do
+    [ -L "$f" ] && continue
+    [ -f "$f" ] || continue
+    case "$f" in
+      *.py) printf '%s\n' "$f" ;;
+      *) head -c 80 "$f" | grep -qE '^#!.*python' && printf '%s\n' "$f" ;;
+    esac
+  done
+}
+
 # py_compile writes a .pyc next to the source by default; point it at one
 # throwaway file so the working tree stays clear (no __pycache__).
 while IFS= read -r f; do
-  [ -L "$f" ] && continue
-  [ -f "$f" ] || continue
-  case "$f" in
-    *.py) ;;
-    *) head -c 80 "$f" | grep -qE '^#!.*python' || continue ;;
-  esac
   python3 -c 'import py_compile, sys; py_compile.compile(sys.argv[1], cfile="/tmp/gate-pyc-check", doraise=True)' "$f" 2>/dev/null || { echo "PY FAIL: $f"; fails=$((fails + 1)); }
-done < <(git ls-files)
+done < <(python_sweep_files)
+
+# --- python lint (ruff) --------------------------------------------------
+# Same sweep as the syntax check above, one level deeper: py_compile catches
+# syntax, ruff catches the mistakes around it -- an undefined name, an f-string
+# with nothing to interpolate, a variable assigned and never read. The rule set
+# is pinned in ruff.toml (repo root): the correctness rules, not the style
+# ones. The repo is clean at this level, so the gate stays green and a new
+# finding is a new failure -- the same bar the shellcheck sweep holds. Ruff
+# discovers ruff.toml by walking up from each file, so the config and the
+# sweep cannot drift apart either.
+py_files=()
+while IFS= read -r f; do py_files+=("$f"); done < <(python_sweep_files)
+if [ "${#py_files[@]}" -gt 0 ]; then
+  ruff check "${py_files[@]}" >/dev/null 2>&1 || {
+    echo "RUFF FAIL:"
+    ruff check "${py_files[@]}" 2>&1 | head -n 20
+    fails=$((fails + 1))
+  }
+fi
 
 # --- json / toml ----------------------------------------------------------
 # The stowed configs are data the apps parse at startup: a syntax error here

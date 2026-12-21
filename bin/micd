@@ -647,11 +647,11 @@ def cmd_query(argv):
     return 0
 
 def cmd_status():
-    w, l = read_state()
-    if not pid_alive(w):
+    watcher_pid, listen_pid = read_state()
+    if not pid_alive(watcher_pid):
         print("micd: not running")
         return 1
-    print(f"micd: running (daemon {w}, listen {l or 'stopped'})")
+    print(f"micd: running (daemon {watcher_pid}, listen {listen_pid or 'stopped'})")
     print(f"buffer: {BUFFER_FILE}")
     print(f"wake:   {WAKE_FILE}")
     try:
@@ -712,9 +712,9 @@ def main(argv):
     if len(argv) > 1 and argv[1] == "ctl":
         return cmd_ctl(argv[2:])
     # daemon
-    w, l = read_state()
-    if pid_alive(w):
-        print(f"micd: already running (pid {w})", file=sys.stderr)
+    watcher_pid, listen_pid = read_state()
+    if pid_alive(watcher_pid):
+        print(f"micd: already running (pid {watcher_pid})", file=sys.stderr)
         return 1
     daemon = MicDaemon()
     signal.signal(signal.SIGTERM, lambda *_: daemon.on_quit())
