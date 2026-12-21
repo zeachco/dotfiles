@@ -17,15 +17,15 @@
  * State is re-probed on session_start and before every run (the socket answers in ~1 ms),
  * so the footer follows `los tts load` / `los drain` without a /reload.
  *
- * Echo guard: while bin/audio-mode runs, the microphone hears this voice and whisper
+ * Echo guard: while bin/micd listens, the microphone hears this voice and whisper
  * writes it back into the transcript. So the tool mutes the default microphone for the
  * playback (plus a short tail for speaker latency), then restores it. A microphone the
- * user had already muted stays muted. No audio-mode, or no pactl (macOS): no muting.
- * The mute is a setting: the audio-mode tray icon toggles it, in
- * ~/.config/audio-mode/mute-while-speaking ("on" / "off"; no file = on).
+ * user had already muted stays muted. No listener running, or no pactl (macOS): no
+ * muting. The mute is a setting: ~/.config/audio-mode/mute-while-speaking ("on" /
+ * "off"; no file = on).
  *
  * Reply window: when the speech ends (mic back on), the tool writes the time to
- * $XDG_RUNTIME_DIR/audio-mode.spoke. bin/audio-mode lets speech that starts within 5 s
+ * $XDG_RUNTIME_DIR/audio-mode.spoke. bin/micd lets speech that starts within 5 s
  * of it through without a wake word: if you answer at once, you answer the agent.
  */
 
@@ -93,10 +93,16 @@ function kokoroState(): Promise<TtsState> {
 	});
 }
 
-/** bin/audio-mode writes this file while it runs (same path rule as the script). */
+/** Echo guard + reply window need to know a listener is running. bin/micd is
+ *  the resident listener now ($XDG_RUNTIME_DIR/micd.state); the old
+ *  bin/audio-mode state file is still honored so an older box keeps working. */
 const RUN_DIR = process.env.XDG_RUNTIME_DIR || "/tmp";
+const MICD_STATE = `${RUN_DIR}/micd.state`;
 const AUDIO_MODE_STATE = `${RUN_DIR}/audio-mode.state`;
-/** Speech-end file read by bin/audio-mode (AUDIO_MODE_SPOKE there). */
+function listenerRunning(): boolean {
+	return existsSync(MICD_STATE) || existsSync(AUDIO_MODE_STATE);
+}
+/** Speech-end file read by bin/micd (the reply window there). */
 const SPOKE_FILE = process.env.AUDIO_MODE_SPOKE || `${RUN_DIR}/audio-mode.spoke`;
 /** The tray toggle; shared with bin/audio-mode-tray. */
 const MUTE_SETTING = `${process.env.XDG_CONFIG_HOME || `${process.env.HOME}/.config`}/audio-mode/mute-while-speaking`;
@@ -125,7 +131,7 @@ function pactl(args: string[]): Promise<string | null> {
  */
 async function muteMicForSpeech(): Promise<() => Promise<void>> {
 	const noop = async () => {};
-	if (!existsSync(AUDIO_MODE_STATE) || !muteWhileSpeaking()) return noop;
+	if (!listenerRunning() || !muteWhileSpeaking()) return noop;
 	const before = await pactl(["get-source-mute", "@DEFAULT_SOURCE@"]);
 	// null = no pactl or no source; "Mute: yes" = the user muted it, leave it alone.
 	if (before === null || /yes/i.test(before)) return noop;
@@ -146,9 +152,9 @@ async function speak(text: string, signal: AbortSignal): Promise<{ ok: boolean; 
 	}
 }
 
-/** Open the reply window: tell bin/audio-mode the speech just ended (mic back on). */
+/** Open the reply window: tell the listener (bin/micd) the speech just ended. */
 function markSpeechEnd() {
-	if (!existsSync(AUDIO_MODE_STATE)) return;
+	if (!listenerRunning()) return;
 	try {
 		writeFileSync(SPOKE_FILE, `${Math.floor(Date.now() / 1000)}\n`);
 	} catch {

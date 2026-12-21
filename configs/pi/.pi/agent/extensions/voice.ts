@@ -1,11 +1,12 @@
 /**
  * voice — your speech wakes the agent, so a voice session needs no typing.
  *
- * bin/audio-mode transcribes the microphone and copies only the lines addressed to the
- * agent (first word "hey", "hello" or "jarvis", plus a short follow-on window) to the
+ * bin/micd transcribes the microphone and copies only the lines addressed to the
+ * agent (a wake phrase like "hey jarvis", plus a short follow-on and reply window) to the
  * wake file. This extension watches that file and sends each new utterance to the agent
- * as a user message. The agent answers with the say tool, which mutes the microphone
- * while it speaks (say.ts), so its own voice does not come back as a new message.
+ * as a user message. The agent answers with the say tool (which runs bin/ai-say), which
+ * mutes the microphone while it speaks (say.ts), so its own voice does not come back as
+ * a new message.
  *
  *   /voice on      start following the wake file (new lines only)
  *   /voice off     stop
@@ -18,7 +19,7 @@
  * QUIET_MS without a new line. While the agent works, the message is queued as a
  * follow-up and starts the next turn.
  *
- * Knob: AUDIO_MODE_WAKE (wake file path, same default as bin/audio-mode).
+ * Knob: AUDIO_MODE_WAKE (wake file path, same default as bin/micd).
  */
 
 import { closeSync, openSync, readSync, statSync } from "node:fs";
@@ -146,8 +147,8 @@ export default function (pi: ExtensionAPI) {
 			if (arg === "on") {
 				start(c);
 				c.ui.notify(
-					`voice on: following ${WAKE_FILE}. Start lines with "hey", "hello" or "jarvis". ` +
-						"Is audio-mode running? (~/dotfiles/bin/audio-mode --detach)",
+					`voice on: following ${WAKE_FILE}. Start lines with a wake phrase ("hey jarvis", "hey bob", ...). ` +
+						"Is micd running? (micd -- check: micd status)",
 					"info",
 				);
 			} else if (arg === "off") {

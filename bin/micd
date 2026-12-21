@@ -11,6 +11,21 @@ Everything else never enters the buffer, so noise and video chatter stay out.
     micd                 run the daemon (tray icon)
     micd query [-n N]    print the buffered (wake-word-gated) lines
     micd status          is the daemon running, plus its CPU use
+    micd ctl <op> [arg]  drive a running daemon (see "Control" below)
+
+Control: `micd ctl` writes a command to $XDG_RUNTIME_DIR/micd.cmd; the daemon
+polls it and answers in $XDG_RUNTIME_DIR/micd.ack. Ops:
+
+    record on|off|toggle   start/stop listening (the tray's Recording toggle)
+    mute on|off|toggle     mute/unmute the microphone at the sound server
+    clear                  drop the buffer and the wake file, reset counters
+    status                 JSON snapshot of the daemon state
+
+Gated lines go to TWO places: the local buffer (~/.local/state/micd/transcript.log,
+for `micd query`) and the wake file ($AUDIO_MODE_WAKE, default
+/tmp/audio-mode.wake.txt) that pi's voice extension tails, so `/voice on` in pi
+wakes the agent on "hey jarvis ...". micd is the ONE listener: do not also run
+bin/audio-mode -- two listeners fight for the microphone.
 
 Tray: the icon reflects listening vs muted; the menu shows state, toggles
 recording, and quits. The settings window, auto-mute timer, volume ducking and
@@ -47,6 +62,19 @@ BUFFER_FILE = os.path.join(STATE_DIR, "transcript.log")
 RUN_DIR = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
 STATE_FILE = os.path.join(RUN_DIR, "micd.state")
 STATS_FILE = os.path.join(RUN_DIR, "micd.stats")
+# The pi voice extension (/voice on) tails this file; gated lines are copied
+# here so one listener feeds both the buffer and the agent.
+WAKE_FILE = os.environ.get("AUDIO_MODE_WAKE") or "/tmp/audio-mode.wake.txt"
+CMD_FILE = os.path.join(RUN_DIR, "micd.cmd")
+ACK_FILE = os.path.join(RUN_DIR, "micd.ack")
+# Conversation windows, same idea as the old bin/audio-mode: whisper splits a
+# sentence at a pause, so a line right behind a passing line also passes (if it
+# has real words), and speech that starts soon after the agent finished talking
+# (the say/speak end stamped in SPOKE_FILE) is an answer, not new noise.
+FOLLOW_S = float(os.environ.get("MICD_FOLLOW_S", "4"))
+REPLY_S = float(os.environ.get("MICD_REPLY_S", "5"))
+MIN_WORDS = int(os.environ.get("MICD_MIN_WORDS", "2"))
+SPOKE_FILE = os.environ.get("AUDIO_MODE_SPOKE") or os.path.join(RUN_DIR, "audio-mode.spoke")
 
 DEFAULT_CONFIG = {
     # A transcript line is buffered when one of these wake phrases appears in
@@ -182,6 +210,7 @@ class MicDaemon:
         self.buffered_count = 0
         self.dropped_count = 0
         self.last_line_ts = None
+        self.last_pass_ts = None         # when the last line passed the gate
         self.cpu = CpuMeter([os.getpid()])
         self.cpu_pct = 0.0
         self.indicator = None
@@ -269,6 +298,37 @@ class MicDaemon:
             for w in self.cfg["wake_phrases"]
         )
 
+    def _passes(self, line):
+        """Wake phrase, or inside a conversation window with real words."""
+        if self._wake_match(line):
+            return True
+        words = len(re.findall(r"[A-Za-z]+", line))
+        if words < MIN_WORDS:
+            return False
+        now = time.time()
+        # Follow-on: whisper split one sentence across lines.
+        if self.last_pass_ts and now - self.last_pass_ts <= FOLLOW_S:
+            return True
+        # Reply window: the user answering right after the agent spoke.
+        started = self._line_start(line) or now
+        try:
+            spoke = os.path.getmtime(SPOKE_FILE)
+        except OSError:
+            spoke = 0
+        return bool(spoke) and spoke <= started <= spoke + REPLY_S
+
+    @staticmethod
+    def _line_start(line):
+        """Wall-clock seconds when the utterance STARTED, from the listen
+        `[HH:MM:SS ...]` stamp, or None when the line carries no stamp."""
+        m = re.match(r"\[(\d{2}):(\d{2}):(\d{2})", line)
+        if not m:
+            return None
+        hh, mm, ss = (int(g) for g in m.groups())
+        import datetime
+        today = datetime.date.today()
+        return datetime.datetime.combine(today, datetime.time(hh, mm, ss)).timestamp()
+
     def _handle_line(self, line):
         if not line.strip():
             return
@@ -282,15 +342,17 @@ class MicDaemon:
         self.last_line_ts = time.time()
         if not self.recording:
             return
-        if self._wake_match(line):
+        if self._passes(line):
             stamped = line if line.startswith("[") else f"[{time.strftime('%H:%M:%S')}] {line}"
             self.lines.append(stamped)
             self.buffered_count += 1
-            try:
-                with open(BUFFER_FILE, "a") as f:
-                    f.write(stamped + "\n")
-            except OSError:
-                pass
+            self.last_pass_ts = time.time()
+            for path in (BUFFER_FILE, WAKE_FILE):
+                try:
+                    with open(path, "a") as f:
+                        f.write(stamped + "\n")
+                except OSError:
+                    pass
             self._refresh()
         else:
             self.dropped_count += 1
@@ -304,16 +366,127 @@ class MicDaemon:
         gate working without opening the tray menu."""
         try:
             with open(STATS_FILE, "w") as f:
-                json.dump({
-                    "buffered": self.buffered_count,
-                    "dropped": self.dropped_count,
-                    "last_line_ts": self.last_line_ts,
-                    "recording": self.recording,
-                    "muted": self.muted,
-                    "cpu_pct": round(self.cpu_pct, 1),
-                }, f)
+                json.dump(self.stats(), f)
         except OSError:
             pass
+
+    def stats(self):
+        return {
+            "buffered": self.buffered_count,
+            "dropped": self.dropped_count,
+            "last_line_ts": self.last_line_ts,
+            "recording": self.recording,
+            "muted": self.muted,
+            "cpu_pct": round(self.cpu_pct, 1),
+            "wake_file": WAKE_FILE,
+        }
+
+    # -- control (`micd ctl <op> [arg]`) ------------------------------------
+
+    def poll_cmd(self):
+        """Read one command from CMD_FILE, run it, answer in ACK_FILE. Wired
+        into the GLib main loop by run(); returns True to stay scheduled.
+        Failures are answers, never crashes: a broken ctl must not take the
+        daemon (and the microphone) down."""
+        try:
+            with open(CMD_FILE) as f:
+                req = json.load(f)
+        except (FileNotFoundError, ValueError):
+            return True
+        try:
+            os.remove(CMD_FILE)
+        except OSError:
+            pass
+        op = str(req.get("op", ""))
+        arg = str(req.get("arg", "")).lower()
+        seq = req.get("seq", 0)
+        try:
+            result = self.run_op(op, arg)
+        except Exception as exc:  # noqa: BLE001 - the answer carries the error
+            result = {"ok": False, "error": str(exc)}
+        result["seq"] = seq
+        try:
+            with open(ACK_FILE, "w") as f:
+                json.dump(result, f)
+        except OSError:
+            pass
+        return True
+
+    def run_op(self, op, arg):
+        if op == "status":
+            return {"ok": True, **self.stats()}
+        if op == "record":
+            on = self._bool_arg(arg, self.recording)
+            if on != self.recording:
+                self.set_recording(on)
+            return {"ok": True, "recording": self.recording}
+        if op == "mute":
+            on = self._bool_arg(arg, not self.muted)
+            ok, err = self.set_muted(on)
+            return {"ok": ok, "muted": self.muted, "error": err} if not ok else {"ok": True, "muted": self.muted}
+        if op == "clear":
+            self.clear()
+            return {"ok": True}
+        return {"ok": False, "error": f"unknown op: {op}"}
+
+    @staticmethod
+    def _bool_arg(arg, current):
+        if arg in ("on", "true", "1", "yes"):
+            return True
+        if arg in ("off", "false", "0", "no"):
+            return False
+        if arg in ("", "toggle"):
+            return not current
+        return current
+
+    def set_recording(self, on):
+        """Start or stop listening. Same effect as the tray's Recording item."""
+        self.recording = on
+        self.muted = not on
+        self.cfg["record"] = on
+        save_config(self.cfg)
+        if on:
+            if not (self.proc and self.proc.poll() is None):
+                self.start_listen()
+        else:
+            self.stop_listen()
+            # A stopped mic must not leave the ring stuck in the listening
+            # state; release any overlay the last utterance left running.
+            self._overlay("clear")
+        self._refresh()
+
+    def set_muted(self, on):
+        """Mute or unmute the microphone at the sound server (pactl). The
+        listener keeps running; nothing reaches it while the source is muted.
+        Returns (ok, error)."""
+        try:
+            r = subprocess.run(
+                ["pactl", "set-source-mute", "@DEFAULT_SOURCE@", "1" if on else "0"],
+                capture_output=True, text=True, timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, str(exc)
+        if r.returncode != 0:
+            return False, (r.stderr or r.stdout).strip() or f"pactl exited {r.returncode}"
+        self.muted = on
+        self._refresh()
+        return True, None
+
+    def clear(self):
+        """Drop the buffered lines and the wake file, reset the counters. The
+        wake file is truncated, which pi's voice extension reads as "start
+        over" (it resets its offset when the file shrinks)."""
+        self.lines.clear()
+        self.buffered_count = 0
+        self.dropped_count = 0
+        self.last_pass_ts = None
+        for path in (BUFFER_FILE, WAKE_FILE):
+            try:
+                open(path, "w").close()
+            except OSError:
+                pass
+        self._overlay("clear")
+        self._refresh()
 
     # -- tray ---------------------------------------------------------------
 
@@ -382,19 +555,7 @@ class MicDaemon:
         self._update_tooltip()
 
     def on_toggle(self, *_):
-        self.recording = not self.recording
-        self.muted = not self.recording
-        self.cfg["record"] = self.recording
-        save_config(self.cfg)
-        if self.recording:
-            if not (self.proc and self.proc.poll() is None):
-                self.start_listen()
-        else:
-            self.stop_listen()
-            # A muted mic must not leave the ring stuck in the listening
-            # state; release any overlay the last utterance left running.
-            self._overlay("clear")
-        self._refresh()
+        self.set_recording(not self.recording)
 
     def on_settings(self, *_):
         # Phase 2: a GTK settings window. For now, point at the config file.
@@ -430,6 +591,9 @@ class MicDaemon:
             return True
 
         self.GLib.timeout_add_seconds(3, cpu_tick)
+        # Control channel: check $RUN_DIR/micd.cmd often enough that `micd ctl`
+        # feels instant, cheap enough to ignore (one stat per poll).
+        self.GLib.timeout_add(250, self.poll_cmd)
         self.Gtk.main()
 
 # ------------------------------------------------------------- clients ------
@@ -458,6 +622,7 @@ def cmd_status():
         return 1
     print(f"micd: running (daemon {w}, listen {l or 'stopped'})")
     print(f"buffer: {BUFFER_FILE}")
+    print(f"wake:   {WAKE_FILE}")
     try:
         with open(STATS_FILE) as f:
             s = json.load(f)
@@ -470,6 +635,42 @@ def cmd_status():
         pass
     return 0
 
+def cmd_ctl(argv):
+    """Client side of the control channel: send one op, wait for the ack.
+    Used by hand and by the los TUI palette (^P voice entries)."""
+    if not argv:
+        print("usage: micd ctl <status|record|mute|clear> [on|off|toggle]", file=sys.stderr)
+        return 2
+    op, arg = argv[0], (argv[1] if len(argv) > 1 else "")
+    w, _ = read_state()
+    if not pid_alive(w):
+        print("micd: not running (start it: micd &)", file=sys.stderr)
+        return 1
+    seq = int(time.time() * 1000)
+    try:
+        with open(CMD_FILE, "w") as f:
+            json.dump({"op": op, "arg": arg, "seq": seq}, f)
+    except OSError as exc:
+        print(f"micd ctl: cannot write {CMD_FILE}: {exc}", file=sys.stderr)
+        return 1
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        try:
+            with open(ACK_FILE) as f:
+                ack = json.load(f)
+        except (FileNotFoundError, ValueError):
+            time.sleep(0.05)
+            continue
+        if ack.get("seq") == seq:
+            if ack.get("ok"):
+                print(json.dumps(ack))
+                return 0
+            print(f"micd ctl {op}: {ack.get('error', 'failed')}", file=sys.stderr)
+            return 1
+        time.sleep(0.05)
+    print(f"micd ctl {op}: no answer within 5s (stale daemon?)", file=sys.stderr)
+    return 1
+
 # ----------------------------------------------------------------- main -----
 
 def main(argv):
@@ -477,6 +678,8 @@ def main(argv):
         return cmd_query(argv[2:])
     if len(argv) > 1 and argv[1] == "status":
         return cmd_status()
+    if len(argv) > 1 and argv[1] == "ctl":
+        return cmd_ctl(argv[2:])
     # daemon
     w, l = read_state()
     if pid_alive(w):

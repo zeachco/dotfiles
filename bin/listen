@@ -250,6 +250,11 @@ try:
         cut = None
         for seg in stamps:
             if len(buffer) - seg["end"] >= tail_samples:
+                # A short utterance can finish inside the first pass that sees
+                # it. Announce `listening` first so the ring goes blue before
+                # the done flash: done-without-listening read as a stray blink.
+                if not speaking:
+                    evt("listening")
                 text = transcribe(buffer[seg["start"]:seg["end"]])
                 if text:
                     emit(text, at(seg["start"]))
@@ -278,11 +283,6 @@ try:
             emit(text, arrived - (len(buffer) - seg["start"]) / SR)
     if speaking:
         evt("done")
-    arrived = time.time()
-    for seg in get_speech_timestamps(buffer, vad_opts, sampling_rate=SR):
-        text = transcribe(buffer[seg["start"]:seg["end"]])
-        if text:
-            emit(text, arrived - (len(buffer) - seg["start"]) / SR)
 except KeyboardInterrupt:
     print("listen: stopped", file=err)
     raise SystemExit(130)

@@ -125,6 +125,30 @@ if [ -f "$PROFILE_TOML" ] && stack_enabled listen && install_python_venv listen-
   fi
 fi
 
+# micd: the ONE resident microphone listener (wake-gated transcript for pi /voice,
+# los ^P voice controls). Same cmp-then-install shape as kokoro-tts above; only on boxes
+# that enabled the listen stack. A hand-started micd would block the unit (it refuses a
+# second daemon), so stop a stray one first.
+if [ -f "$PROFILE_TOML" ] && stack_enabled listen && [[ "$(uname -s)" != Darwin ]] && command -v systemctl >/dev/null 2>&1; then
+  micd_unit="micd.service"
+  micd_tpl="$DOT_DIR/bin/$micd_unit"
+  micd_dst="$HOME/.config/systemd/user/$micd_unit"
+  mkdir -p "$HOME/.config/systemd/user"
+  if [[ -f "$micd_dst" ]] && cmp -s "$micd_tpl" "$micd_dst" && systemctl --user is-active --quiet "$micd_unit"; then
+    print_exists "$micd_unit"
+  else
+    command install -m 644 "$micd_tpl" "$micd_dst"
+    systemctl --user daemon-reload
+    echo -e "${WARN}installed ${NORM}$micd_unit (control: micd ctl ... or los ^P voice entries)"
+  fi
+  if [[ -f "$XDG_RUNTIME_DIR/micd.state" ]] && kill -0 "$(head -n1 "$XDG_RUNTIME_DIR/micd.state")" 2>/dev/null; then
+    kill "$(head -n1 "$XDG_RUNTIME_DIR/micd.state")" 2>/dev/null
+    sleep 1
+  fi
+  systemctl --user enable --now "$micd_unit" >/dev/null 2>&1 ||
+    echo -e "${FAIL}$micd_unit failed to start: journalctl --user -u $micd_unit${NORM}"
+fi
+
 stow_link alacritty
 stow_link tmux
 

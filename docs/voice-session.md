@@ -1,41 +1,94 @@
 # Voice Session
 
-Running a voice conversation: you speak, `bin/audio-mode` transcribes and chimes, and the
+Running a voice conversation: you speak, `bin/micd` transcribes and filters, and the
 agent answers out loud.
 
-## Audio mode
+## micd
 
-`bin/audio-mode` is the one command for the whole loop:
+`bin/micd` is the one resident microphone daemon. It runs `bin/listen` (faster-whisper)
+as a child process for the whole session. It keeps one transcript buffer and a tray
+icon. The icon shows listening vs muted. The menu shows state, buffered and dropped
+counts, and CPU use, and it can toggle recording or quit.
 
 ```sh
-audio-mode             # foreground; Ctrl+C stops
-audio-mode --detach    # background; log in /tmp/audio-mode.log
-audio-mode --status
-audio-mode --stop
+micd                 # run the daemon (tray icon)
+micd query [-n N]    # print the buffered lines (newest N, default 20)
+micd status          # is the daemon running, plus its stats
+micd ctl <op> [on|off|toggle]   # drive a running daemon (see "Control")
 ```
 
-It starts `bin/listen` into a transcript file (default `/tmp/audio-mode.txt`) and plays a
-soft two-tone chime when a new line carries real speech. The chime means "the utterance
-reached the agent". It plays even when the agent is busy, so the speaker never has to guess
-whether the mic was live. Lines that land in the same poll window share one chime.
+The daemon writes its state to `$XDG_RUNTIME_DIR/micd.state` (daemon pid + listen pid)
+and its stats to `$XDG_RUNTIME_DIR/micd.stats`.
 
-Not every line chimes. A line needs `AUDIO_MODE_MIN_WORDS` letter-words (default 2) to fire
-the chime, so noise fragments (". . . .") and single words ("you") stay quiet. This cannot
-tell your voice from a video playing through the speakers, so a phrase like "thanks for
-watching" still chimes; raise `AUDIO_MODE_MIN_WORDS` to filter more, or pause the video.
+`bin/audio-mode` is retired. Do not run both. Two listeners fight for the microphone.
 
 ## Wake words
 
-Only speech addressed to the agent reaches it. A line passes when its first word is
-`hey`, `hello` or `jarvis` (any case, punctuation ignored): "Hey Jarvis, can you tell me
-the time?" and "hey what's the time" pass, "Bob, can you tell me the time" does not.
-Whisper splits a sentence at a pause, so a line within `AUDIO_MODE_FOLLOW_S` seconds
-(default 4) of a passing line also passes, if it has at least `AUDIO_MODE_MIN_WORDS`
-words. `AUDIO_MODE_WAKE_WORDS` changes the list; empty turns the filter off.
+Only speech addressed to the agent reaches the buffer. A line passes when it contains
+one of the wake phrases in its first few words:
 
-The full transcript keeps every line. Passing lines are also copied to the wake file
-(`/tmp/audio-mode.wake.txt`), and only they chime. Check the filter with
-`bin/audio-mode --check-wake < lines.txt`.
+```json
+{
+  "wake_phrases": ["hey bob", "computer", "jarvis", "please tell me"],
+  "wake_window": 5
+}
+```
+
+The config lives at `~/.config/micd/config.json`. Matching is case-insensitive and
+word-boundary based, so "jarvison" does not match "jarvis". `wake_window` is how many
+leading words get scanned (default 5).
+
+Whisper splits a sentence at a pause. Two conversation windows let the rest of the
+sentence through:
+
+- Follow window: a line within `MICD_FOLLOW_S` seconds (default 4) of a passing line
+  also passes, if it has at least `MICD_MIN_WORDS` (default 2) letter-words.
+- Reply window: speech that starts within `MICD_REPLY_S` seconds (default 5) after the
+  agent finished talking passes without a wake phrase. The end of agent speech is
+  stamped in `$XDG_RUNTIME_DIR/audio-mode.spoke` (written by pi's say tool /
+  `bin/ai-say` path).
+
+Passing lines go to two places: the buffer
+(`~/.local/state/micd/transcript.log`, read by `micd query`) and the wake file
+(`$AUDIO_MODE_WAKE`, default `/tmp/audio-mode.wake.txt`). The wake file is what pi's
+voice extension tails, so `/voice on` in pi works with micd running.
+
+Everything else is transcribed but dropped. Kitchen noise, video chatter, and Whisper
+hallucinations never reach the buffer.
+
+## Control
+
+`micd ctl <op> [on|off|toggle]` drives a running daemon. The client writes
+`$XDG_RUNTIME_DIR/micd.cmd`; the daemon polls it and answers in
+`$XDG_RUNTIME_DIR/micd.ack`. The answer comes back as one JSON line.
+
+Ops:
+
+- `status` — JSON snapshot of the daemon state.
+- `record on|off|toggle` — start or stop listening. It starts/stops the listen child
+  and saves the setting to the config.
+- `mute on|off|toggle` — mute or unmute the microphone at the sound server
+  (`pactl set-source-mute @DEFAULT_SOURCE@`). The listener keeps running; nothing
+  reaches it while the source is muted. This is a deliberate mute that stays until
+  you unmute.
+- `clear` — truncate the buffer and the wake file, reset the counters. The voice
+  extension treats a shrunken wake file as "start over".
+
+The los TUI command palette (^P) lists three voice entries that run these exact
+commands: "voice: enable/disable listening (micd)", "voice: mute/unmute the
+microphone", and "voice: clear pending messages (micd)". Use them from the keyboard
+ring, next to the models list.
+
+## Keyboard ring
+
+`bin/listen` can emit `[EVT] listening` and `[EVT] done` events around each
+utterance. micd sets `LISTEN_EVENTS=1` when the config has `"ring": true`. It
+forwards the events as `los overlay listening|done|clear` events. The framework-rgb
+los addon renders blue while listening and two white flashes on done.
+
+A short utterance used to emit done without listening first, so the ring flashed
+instead of staying solid blue while you speak. listen now announces listening before
+done, always.
 
 ## Voice wakes the agent (pi)
 
@@ -43,37 +96,41 @@ In pi, type `/voice on` in one pane. The voice extension
 (`configs/pi/.pi/agent/extensions/voice.ts`) watches the wake file and sends each new
 utterance as a user message, `[voice #3 #4] hey jarvis what time is it`. Lines that
 arrive within 1.2 s of each other are one message. If the agent is busy, the message
-waits as a follow-up. `/voice off` stops it. It is off by default and per pane, so other
-panes and subagents never answer.
+waits as a follow-up. `/voice off` stops it. It is off by default and per pane, so
+other panes and subagents never answer.
 
-Without `/voice on`, the agent is not woken by audio. It reads the new transcript lines
-when the next user message arrives, then answers. In audio mode every reply is spoken,
-not typed:
+Without `/voice on`, the agent is not woken by audio. In voice mode every reply is
+spoken, not typed:
 
-- in pi: the `say` tool (Kokoro, with the system TTS fallback)
-- outside pi: `bin/ai-say`
+- in pi: the `say` tool (Kokoro, with the system TTS fallback), which runs
+  `~/dotfiles/bin/ai-say`
+- outside pi: `bin/ai-say` directly
 
 ## Microphone
 
 Use the OS default source (`pactl get-default-source`). Do not hardcode
-`LISTEN_SOURCE_DEVICE`. `audio-mode` re-checks the default about every 1.5 s and restarts
-the listener when it changes, so switching microphones mid-session is followed
-automatically (verified 2026-12-20 by flipping the default between mics).
+`LISTEN_SOURCE_DEVICE`.
+
+micd does not auto-follow microphone switches. `bin/listen` resolves the default at
+spawn and keeps it. If the default source changes, restart micd.
 
 The MX Brio webcam
-(`alsa_input.usb-046d_MX_Brio_2622LV42HVG8-04.analog-stereo`) is the known-good spare if
-the default ever goes silent.
+(`alsa_input.usb-046d_MX_Brio_2622LV42HVG8-04.analog-stereo`) is the known-good spare
+if the default ever goes silent.
 
-Any mic also picks up media playing from the speakers. Ignore transcript lines that come
-from a video or music, unless they are clearly addressed to the assistant. The chime
-cannot tell the difference; the agent can.
+Any mic also picks up media playing from the speakers. The wake-word filter drops
+video chatter that does not start with a wake phrase, but a line like "hey jarvis
+thanks for watching" would still pass. The agent can tell the difference.
 
 ## Transcript lines
 
-Every line carries a `[HH:MM:SS #N]` prefix (added in `bin/listen`, commit 856e389), so
-utterances can be matched to replies that arrive late. `#N` is a session-wide line id:
-the counter in `${XDG_RUNTIME_DIR:-/tmp}/listen-counter` survives `listen` restarts
-(mic switches respawn it), so ids stay unique.
+Every line carries a `[HH:MM:SS #N]` prefix (added in `bin/listen`). The stamp is when
+the speech started, not when the line was written. `#N` is a session-wide line id:
+the counter in `${XDG_RUNTIME_DIR:-/tmp}/listen-counter` survives listen restarts, so
+ids stay unique.
+
+There is no chime in the micd path. The ring flash and the agent's spoken reply are
+the feedback that an utterance landed.
 
 ## Custom words
 
@@ -88,19 +145,20 @@ and before the line is written. A missing words file means no corrections.
 ## Reply style
 
 - Short mention first, then the answer. Do not rephrase everything the user said.
-- In audio mode the answer is spoken: one or two sentences of plain prose. No markdown,
+- In voice mode the answer is spoken: one or two sentences of plain prose. No markdown,
   no code blocks, no file paths. Do the work first, then say what you did.
 
 ## Echo
 
-- While audio-mode runs, pi's `say` tool mutes the default microphone during playback
-  (plus 0.4 s), then unmutes it. A microphone you muted yourself stays muted. You
-  cannot interrupt the agent while it speaks. If pi dies in the middle of a reply, the
-  microphone can stay muted: `pactl set-source-mute @DEFAULT_SOURCE@ 0`.
+- While micd runs, pi's `say` tool mutes the default microphone during playback
+  (plus 0.4 s tail), then unmutes it. A microphone you muted yourself stays muted.
+  You cannot interrupt the agent while it speaks. If pi dies in the middle of a
+  reply, the microphone can stay muted: `pactl set-source-mute @DEFAULT_SOURCE@ 0`.
 
-- PipeWire `module-echo-cancel` muted the whole microphone on this box (tested 2026-12-20).
-  Do not reuse that recipe. Filter the assistant's own speech at the text level instead:
-  ignore transcript lines that match what the assistant just said, then erase them by
-  id with `bin/audio-mode --erase-id N`. Erasing blanks the line in place
-  (`[HH:MM:SS #N] (erased)`), so the line count stays and the chime watcher does not
-  lose sync.
+- `micd ctl mute` is separate from this. It is a deliberate mute that stays until you
+  unmute.
+
+- PipeWire `module-echo-cancel` muted the whole microphone on this box (tested
+  2026-12-20). Do not reuse that recipe. Filter the assistant's own speech at the
+  text level instead: ignore transcript lines that match what the assistant just
+  said.
