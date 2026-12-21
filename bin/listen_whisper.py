@@ -165,14 +165,24 @@ vad_opts = VadOptions(
 
 buffer = np.array([], dtype=np.float32)
 tail_samples = int(SR * silence_s)
+# Wall-clock seconds of the most recent buffer sample; `at` reads it live.
+arrived = time.time()
+
+
+def at(i):
+    """Wall-clock seconds when buffer sample `i` was captured.
+
+    The mic is real time, so the last sample arrived about `arrived`, and
+    sample `i` sits (len(buffer) - i) / SR seconds before that. `arrived` and
+    `buffer` are read live, so each pass just refreshes `arrived`.
+    """
+    return arrived - (len(buffer) - i) / SR
+
 
 try:
     for raw in audio_stream():
         buffer = np.concatenate([buffer, to_float32(raw)])
-        # The last buffer sample was captured about now (the mic is real time),
-        # so sample i was captured (len - i) / SR seconds ago.
         arrived = time.time()
-        at = lambda i: arrived - (len(buffer) - i) / SR
         stamps = get_speech_timestamps(buffer, vad_opts, sampling_rate=SR)
         cut = None
         for seg in stamps:
@@ -207,7 +217,7 @@ try:
     for seg in get_speech_timestamps(buffer, vad_opts, sampling_rate=SR):
         text = transcribe(buffer[seg["start"]:seg["end"]])
         if text:
-            emit(text, arrived - (len(buffer) - seg["start"]) / SR)
+            emit(text, at(seg["start"]))
     if speaking:
         evt("done")
 except KeyboardInterrupt:

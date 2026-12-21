@@ -16,4 +16,10 @@
 # bin/README.md provisions are python 3.11, and the gate itself needs 3.11+
 # (tomllib).
 target-version = "py311"
+
+# Lint settings live under [lint], ruff's current home for them. The old
+# top-level `select` still works but is deprecated and warns on every run;
+# a future ruff could drop it, which would silently narrow the bar this file
+# pins. Keeping the section current is what lets the gate hold the line.
+[lint]
 select = ["E4", "E7", "E9", "F"]

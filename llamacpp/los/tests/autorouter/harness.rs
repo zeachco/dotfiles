@@ -475,8 +475,15 @@ fn request(port: u16, method: &str, path: &str, body: Option<&str>) -> std::io::
 }
 
 /// Poll GET /v1/slots until pred(view); the router caches upstream state ~3 s.
+/// The deadline has to cover the longest a view change can legitimately take to
+/// surface: the 3 s model cache expiring, then a re-read of the upstream that
+/// the router itself caps at 5 s (proxy.rs MODELS_CACHE + the models() timeout),
+/// plus the poll step and scheduling slack while the whole suite runs in
+/// parallel. 8 s was exactly that worst case with no margin, so a loaded box
+/// could time out on a valid settle and flake. 20 s still bounds a true hang,
+/// but never fails a change that is merely slow to show up.
 pub fn wait_for_view(port: u16, pred: impl Fn(&Value) -> bool) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let view = http_get(port, "/v1/slots").expect("slots view").json();
         if pred(&view) {
