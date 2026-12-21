@@ -24,6 +24,11 @@
  * injected inline; two or more become plan files under specs/todo/ with one
  * spec commit (same rules as the Python original).
  *
+ * VIEW. The footer status line is the summary (run, state, commits, notes).
+ * The widget above the editor is the window into the loop: the tail of
+ * everything logged — loop lines, the child's messages, tool calls and
+ * errors, your notes — plus the tool action in flight while a pass runs.
+ *
  * WORKERS. /ai-loop defaults to pi children, /qa-loop to opencode children
  * (the browse MCP lives in opencode's global config). LOOP_WORKER=pi|opencode
  * overrides. Env knobs keep their old names: AI_LOOP_TIMEOUT, AI_LOOP_PAUSE,
@@ -124,7 +129,6 @@ export default function (pi: ExtensionAPI) {
     } catch {
       /* logging stays memory-only */
     }
-    const stamp = () => new Date().toISOString().slice(11, 19);
     const ring: string[] = [];
     const log = (text: string) => {
       ring.push(text);
@@ -132,6 +136,24 @@ export default function (pi: ExtensionAPI) {
       if (logFile) appendFileSync(logFile, `[${new Date().toISOString().slice(0, 19).replace("T", " ")}] ${text}\n`);
     };
     const error = (text: string) => log("ERROR " + text);
+
+    // The widget above the editor: the tail of the ring (loop lines, child
+    // output, notes) plus the tool action in flight. The status line stays
+    // the summary; this is the content.
+    const WIDGET_TAIL = 6;
+    const SPINNER = ["-", "\\", "|", "/"];
+    let spin = 0;
+    const clip = (text: string) => (text.length > 160 ? text.slice(0, 159) + "…" : text);
+    const renderWidget = () => {
+      if (!ctx.hasUI) return;
+      const lines = ring.slice(-WIDGET_TAIL).map(clip);
+      if (engine.isActive()) {
+        const action = engine.currentAction();
+        const frame = SPINNER[spin++ % SPINNER.length];
+        lines.push(action ? `${frame} ${clip(action)}` : `${frame} thinking…`);
+      }
+      ctx.ui.setWidget("loop", lines);
+    };
 
     const workerOverride = process.env.LOOP_WORKER || undefined;
     const engine = new Engine({
@@ -144,7 +166,7 @@ export default function (pi: ExtensionAPI) {
       log,
       error,
       status: (text) => ctx.ui.setStatus("loop", text),
-      chatLine: (line) => log(line),
+      chatLine: (line) => { log(line); renderWidget(); },
     });
     const maxCommits = knobsFromEnv(profile.name).maxCommits;
 
@@ -153,6 +175,7 @@ export default function (pi: ExtensionAPI) {
       ctx.ui.setStatus("loop",
         `${profile.name} #${engine.runNo} · ${state} · commits ${engine.totalCommits}`
         + `/${maxCommits} · notes ${engine.noteCount()}`);
+      renderWidget();
     };
     const statusTimer = setInterval(refreshStatus, 1000);
     statusTimer.unref?.();
@@ -164,11 +187,13 @@ export default function (pi: ExtensionAPI) {
     engine.run().then((notice) => {
       clearInterval(statusTimer);
       active = null;
+      ctx.ui.setWidget("loop", undefined);
       if (notice) ctx.ui.notify(notice, "error");
       else ctx.ui.notify(`${profile.name} stopped`, "info");
     }).catch((e) => {
       clearInterval(statusTimer);
       active = null;
+      ctx.ui.setWidget("loop", undefined);
       ctx.ui.notify(`${profile.name} crashed: ${String(e)}`, "error");
     });
   };

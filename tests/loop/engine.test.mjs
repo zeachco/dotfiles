@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { Engine, slugify } from "../../configs/pi/.pi/agent/extensions/loop/engine.ts";
 import { parseLoopArgs } from "../../configs/pi/.pi/agent/extensions/loop/index.ts";
+import { handleOpenCodeEvent } from "../../configs/pi/.pi/agent/extensions/loop/workers.ts";
 
 // ------------------------------------------------------------- helpers ----
 
@@ -101,6 +102,25 @@ function harness(repo, { knobs = {}, onSpawn } = {}) {
 test("slugify matches the python behaviour", () => {
   assert.equal(slugify("Fix the BUG! now!!"), "fix-the-bug-now");
   assert.equal(slugify("???"), "note");
+});
+
+test("opencode events become session-content lines", () => {
+  const lines = [];
+  const state = { lastError: "", currentAction: "" };
+  const sink = (l) => lines.push(l);
+  const ev = (type, part) => handleOpenCodeEvent({ type, part }, sink, state);
+  ev("step_start", { type: "step-start" });                      // bookkeeping: dropped
+  ev("text", { type: "text", text: "hello from the worker" });   // content
+  ev("tool_use", { type: "tool", tool: "shell", state: { status: "running" } }); // not finished: dropped
+  ev("tool_use", { type: "tool", tool: "shell", state: { status: "completed", input: { command: "git status" } } });
+  ev("step_finish", { type: "step-finish" });                     // bookkeeping: dropped
+  handleOpenCodeEvent({ type: "error", data: "boom" }, sink, state); // error fields sit at the top level
+  assert.deepEqual(lines, [
+    "assistant: hello from the worker",
+    "tool: shell git status",
+    "ERROR: boom",
+  ]);
+  assert.equal(state.lastError, "boom");
 });
 
 test("parseLoopArgs splits repo / url / model / directive by shape", () => {

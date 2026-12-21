@@ -182,6 +182,11 @@ export class Engine {
     return this.worker;
   }
 
+  /** One-line summary of the child's tool call in flight ("" when idle). */
+  currentAction(): string {
+    return this.activeChild?.currentAction() ?? "";
+  }
+
   /** Queue a user note; it reaches the next pass's prompt (re-read per pass). */
   queueNote(text: string): void {
     this.notes.push(text);

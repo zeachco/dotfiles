@@ -207,15 +207,28 @@ function handlePiEvent(ev: Record<string, unknown>, sink: LineSink, state: { las
 }
 
 /**
- * OpenCode's JSON event shape differs from pi's. Phase 1 keeps this light:
- * surface any error-ish field and progress markers, tail everything else.
+ * OpenCode's JSON event shape differs from pi's. Keep the parts that are
+ * session content -- the assistant's text and its finished tool calls --
+ * and drop the step bookkeeping; an error-ish event sets lastError.
  */
-function handleOpenCodeEvent(ev: Record<string, unknown>, sink: LineSink, state: { lastError: string; currentAction: string }): void {
+export function handleOpenCodeEvent(ev: Record<string, unknown>, sink: LineSink, state: { lastError: string; currentAction: string }): void {
   const type = String(ev.type ?? "");
   if (type.includes("error")) {
     state.lastError = String(ev.data ?? ev.error ?? type).slice(0, 200);
     sink("ERROR: " + state.lastError);
+    return;
   }
-  // Everything else stays as a quiet tail line for the loop log.
-  sink(type || "event");
+  const part = (ev.part ?? {}) as Record<string, unknown>;
+  if (type === "text") {
+    const text = String(part.text ?? "").trim();
+    if (text) sink("assistant: " + text.slice(0, 400));
+    return;
+  }
+  if (type === "tool_use") {
+    const st = (part.state ?? {}) as Record<string, unknown>;
+    const status = String(st.status ?? "");
+    if (status !== "completed" && status !== "error") return; // only the finished call
+    const summary = actionSummary(String(part.tool ?? "?"), (st.input ?? {}) as Record<string, unknown>);
+    sink(status === "error" ? `ERROR: tool ${summary}` : `tool: ${summary}`);
+  }
 }
