@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+"""micd — resident microphone daemon with a tray icon.
+
+Why: bin/listen already streams timestamped speech-to-text, but every consumer
+had to start it themselves, and an always-on mic transcribes everything —
+including kitchen noise and Whisper's hallucinations. micd keeps ONE listen
+running for the whole session and only forwards lines that start with a wake
+phrase ("hey bob", "jarvis", ...) into a timestamped buffer an LLM can query.
+Everything else never enters the buffer, so noise and video chatter stay out.
+
+    micd                 run the daemon (tray icon)
+    micd query [-n N]    print the buffered (wake-word-gated) lines
+    micd status          is the daemon running, plus its CPU use
+
+Tray: the icon reflects listening vs muted; the menu shows state, toggles
+recording, and quits. The settings window, auto-mute timer, volume ducking and
+"play a sound on a new entry" land in the next phase.
+
+Config: ~/.config/micd/config.json   (wake_phrases list; see DEFAULT_CONFIG)
+Buffer: ~/.local/state/micd/transcript.log   (one gated line per row, timestamped)
+State:  $XDG_RUNTIME_DIR/micd.state          (pid + listen pid, for status/stop)
+
+The capture + STT engine is bin/listen, spawned as a child and reused as-is.
+The daemon runs on system python3 (python-gi + AyatanaAppIndicator3 for the
+tray); listen runs in its own faster-whisper venv.
+
+Needs: system python3 with python-gi and AyatanaAppIndicator3, and the
+bin/listen runtime. Tray host: any StatusNotifierWatcher (Omarchy's Quickshell).
+"""
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+
+SELF_DIR = os.path.dirname(os.path.realpath(__file__))
+LISTEN_BIN = os.path.join(SELF_DIR, "listen")
+
+CONFIG_DIR = os.path.expanduser("~/.config/micd")
+CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
+STATE_DIR = os.path.expanduser("~/.local/state/micd")
+BUFFER_FILE = os.path.join(STATE_DIR, "transcript.log")
+RUN_DIR = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+STATE_FILE = os.path.join(RUN_DIR, "micd.state")
+STATS_FILE = os.path.join(RUN_DIR, "micd.stats")
+
+DEFAULT_CONFIG = {
+    # A transcript line is buffered only when it starts with one of these
+    # (case-insensitive). Anything else — noise, video, hallucinations — is
+    # transcribed but dropped, never reaching the LLM-facing buffer.
+    "wake_phrases": ["hey bob", "computer", "jarvis", "please tell me"],
+    "record": True,
+}
+
+# ---------------------------------------------------------------- config ----
+
+def load_config():
+    cfg = dict(DEFAULT_CONFIG)
+    try:
+        with open(CONFIG_FILE) as f:
+            user = json.load(f)
+        if isinstance(user.get("wake_phrases"), list) and user["wake_phrases"]:
+            cfg["wake_phrases"] = [str(p).strip().lower() for p in user["wake_phrases"] if str(p).strip()]
+        if isinstance(user.get("record"), bool):
+            cfg["record"] = user["record"]
+    except (FileNotFoundError, ValueError, OSError):
+        pass
+    return cfg
+
+def save_config(cfg):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    with open(CONFIG_FILE, "w") as f:
+        json.dump(cfg, f, indent=2)
+        f.write("\n")
+
+# ------------------------------------------------------------ state file ----
+
+def write_state(watcher_pid, listen_pid):
+    with open(STATE_FILE, "w") as f:
+        f.write(f"{watcher_pid}\n{listen_pid}\n")
+
+def read_state():
+    try:
+        with open(STATE_FILE) as f:
+            lines = f.read().split()
+        return int(lines[0]), (int(lines[1]) if len(lines) > 1 else 0)
+    except (FileNotFoundError, ValueError, IndexError):
+        return None, None
+
+def pid_alive(pid):
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+# ------------------------------------------------------- cpu accounting -----
+
+CLK_TCK = os.sysconf("SC_CLK_TCK")
+
+def _proc_stat(pid):
+    """Return (ppid, utime+stime in clock ticks) or None."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            stat = f.read()
+        rest = stat[stat.rfind(")") + 2:].split()
+        return int(rest[1]), int(rest[11]) + int(rest[12])
+    except (OSError, IndexError, ValueError):
+        return None
+
+def tree_pids(root):
+    """root plus every descendant pid (walk /proc parent links)."""
+    children = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        st = _proc_stat(int(entry))
+        if st:
+            children.setdefault(st[0], []).append(int(entry))
+    out, stack = [], [root]
+    while stack:
+        p = stack.pop()
+        out.append(p)
+        stack.extend(children.get(p, []))
+    return out
+
+class CpuMeter:
+    """Percent CPU of a process tree between samples (delta ticks / wall time)."""
+    def __init__(self, roots):
+        self.roots = roots
+        self.prev = None
+        self.prev_t = None
+        self.pct = 0.0
+
+    def sample(self):
+        now = time.time()
+        ticks = {}
+        for root in self.roots:
+            if not pid_alive(root):
+                continue
+            for p in tree_pids(root):
+                st = _proc_stat(p)
+                if st:
+                    ticks[p] = st[1]
+        total = sum(ticks.values())
+        if self.prev is not None and now > self.prev_t:
+            delta = total - sum(self.prev.values())
+            # Only count pids present in both samples (avoid new-process spikes).
+            both = set(ticks) & set(self.prev)
+            delta = sum(ticks[p] - self.prev[p] for p in both)
+            self.pct = max(0.0, delta / CLK_TCK / (now - self.prev_t) * 100.0)
+        self.prev = ticks
+        self.prev_t = now
+        return self.pct
+
+# ------------------------------------------------------------- daemon -------
+
+class MicDaemon:
+    def __init__(self):
+        self.cfg = load_config()
+        self.proc = None            # the bin/listen child
+        self.listen_pid = 0
+        self.recording = self.cfg.get("record", True)
+        self.muted = not self.recording
+        self.lines = deque(maxlen=500)   # recent gated lines, for status
+        self.buffered_count = 0
+        self.dropped_count = 0
+        self.last_line_ts = None
+        self.cpu = CpuMeter([os.getpid()])
+        self.cpu_pct = 0.0
+        self.indicator = None
+        self.menu = None
+        self.state_items = {}
+        os.makedirs(STATE_DIR, exist_ok=True)
+
+    # -- listen lifecycle ---------------------------------------------------
+
+    def start_listen(self):
+        os.makedirs(STATE_DIR, exist_ok=True)
+        self.proc = subprocess.Popen(
+            [LISTEN_BIN],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+        )
+        self.listen_pid = self.proc.pid
+        write_state(os.getpid(), self.listen_pid)
+        t = threading.Thread(target=self._read_listen, daemon=True)
+        t.start()
+
+    def stop_listen(self):
+        p = self.proc
+        self.proc = None
+        self.listen_pid = 0
+        if p and p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                p.kill()
+
+    # -- transcript handling ------------------------------------------------
+
+    def _read_listen(self):
+        proc = self.proc
+        if not proc:
+            return
+        for line in proc.stdout:
+            self._handle_line(line.rstrip("\n"))
+        # listen exited on its own
+        self._on_listen_exit()
+
+    def _wake_match(self, line):
+        low = line.lower()
+        # strip a leading "[HH:MM:SS] " that bin/listen prepends
+        if low.startswith("["):
+            end = low.find("]")
+            if end != -1:
+                low = low[end + 1:].lstrip()
+        return any(low.startswith(w) for w in self.cfg["wake_phrases"])
+
+    def _handle_line(self, line):
+        if not line.strip():
+            return
+        self.last_line_ts = time.time()
+        if not self.recording:
+            return
+        if self._wake_match(line):
+            stamped = line if line.startswith("[") else f"[{time.strftime('%H:%M:%S')}] {line}"
+            self.lines.append(stamped)
+            self.buffered_count += 1
+            try:
+                with open(BUFFER_FILE, "a") as f:
+                    f.write(stamped + "\n")
+            except OSError:
+                pass
+            self._refresh()
+        else:
+            self.dropped_count += 1
+
+    def _on_listen_exit(self):
+        # If we did not intend to stop, note it; the tray shows muted/stopped.
+        self._refresh()
+
+    def write_stats(self):
+        """Persist counters so `micd status` (and a stress test) can watch the
+        gate working without opening the tray menu."""
+        try:
+            with open(STATS_FILE, "w") as f:
+                json.dump({
+                    "buffered": self.buffered_count,
+                    "dropped": self.dropped_count,
+                    "last_line_ts": self.last_line_ts,
+                    "recording": self.recording,
+                    "muted": self.muted,
+                    "cpu_pct": round(self.cpu_pct, 1),
+                }, f)
+        except OSError:
+            pass
+
+    # -- tray ---------------------------------------------------------------
+
+    def _icons(self):
+        # Both names exist in the Adwaita theme (verified on this box).
+        return {
+            "listening": "audio-input-microphone-symbolic",
+            "muted": "microphone-sensitivity-muted-symbolic",
+        }
+
+    def build_tray(self):
+        import gi
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("AyatanaAppIndicator3", "0.1")
+        from gi.repository import Gtk, AyatanaAppIndicator3 as AI, GLib
+        self.Gtk = Gtk
+        self.GLib = GLib
+
+        icons = self._icons()
+        self.indicator = AI.Indicator.new(
+            "micd", icons["listening"], AI.IndicatorCategory.APPLICATION_STATUS
+        )
+        self.indicator.set_status(AI.IndicatorStatus.ACTIVE)
+        self.indicator.set_title("micd")
+
+        menu = Gtk.Menu()
+        self.state_items["state"] = Gtk.MenuItem.new_with_label("state: …")
+        self.state_items["state"].set_sensitive(False)
+        self.state_items["cpu"] = Gtk.MenuItem.new_with_label("cpu: …")
+        self.state_items["cpu"].set_sensitive(False)
+        self.state_items["counts"] = Gtk.MenuItem.new_with_label("")
+        self.state_items["counts"].set_sensitive(False)
+        self.item_toggle = Gtk.MenuItem.new_with_label("Recording")
+        self.item_toggle.connect("activate", self.on_toggle)
+        self.item_settings = Gtk.MenuItem.new_with_label("Settings…")
+        self.item_settings.connect("activate", self.on_settings)
+        self.item_quit = Gtk.MenuItem.new_with_label("Quit")
+        self.item_quit.connect("activate", self.on_quit)
+        for it in (self.state_items["state"], self.state_items["cpu"],
+                   self.item_toggle, self.item_settings, self.item_quit,
+                   self.state_items["counts"]):
+            menu.append(it)
+        menu.show_all()
+        self.menu = menu
+        self.indicator.set_menu(menu)
+        self._refresh()
+
+    def _update_tooltip(self):
+        if self.indicator:
+            state = "muted" if self.muted else "listening"
+            self.indicator.set_tooltip_title(
+                f"micd — {state} · cpu {self.cpu_pct:.0f}%"
+            )
+
+    def _refresh(self):
+        if not self.indicator:
+            return
+        icons = self._icons()
+        self.indicator.set_icon(icons["muted"] if self.muted else icons["listening"])
+        state = "muted" if self.muted else "listening"
+        self.state_items["state"].set_label(f"state: {state}")
+        self.item_toggle.set_label("Recording: on" if self.recording else "Recording: off")
+        self.state_items["counts"].set_label(
+            f"buffered {self.buffered_count} · dropped {self.dropped_count}"
+        )
+        self._update_tooltip()
+
+    def on_toggle(self, *_):
+        self.recording = not self.recording
+        self.muted = not self.recording
+        self.cfg["record"] = self.recording
+        save_config(self.cfg)
+        if self.recording:
+            if not (self.proc and self.proc.poll() is None):
+                self.start_listen()
+        else:
+            self.stop_listen()
+        self._refresh()
+
+    def on_settings(self, *_):
+        # Phase 2: a GTK settings window. For now, point at the config file.
+        self.state_items["counts"].set_label(f"settings: edit {CONFIG_FILE}")
+
+    def on_quit(self, *_):
+        self.stop_listen()
+        try:
+            os.remove(STATE_FILE)
+        except OSError:
+            pass
+        self.Gtk.main_quit()
+
+    # -- main loop ----------------------------------------------------------
+
+    def run(self):
+        self.build_tray()
+        if self.recording:
+            self.start_listen()
+        else:
+            write_state(os.getpid(), 0)
+
+        def cpu_tick():
+            self.cpu.roots = [os.getpid()]
+            if self.listen_pid:
+                self.cpu.roots.append(self.listen_pid)
+            self.cpu_pct = self.cpu.sample()
+            self.state_items["cpu"].set_label(f"cpu: {self.cpu_pct:.0f}%")
+            self._update_tooltip()
+            self.write_stats()
+            return True
+
+        self.GLib.timeout_add_seconds(3, cpu_tick)
+        self.Gtk.main()
+
+# ------------------------------------------------------------- clients ------
+
+def cmd_query(argv):
+    n = 20
+    if "-n" in argv:
+        try:
+            n = int(argv[argv.index("-n") + 1])
+        except (ValueError, IndexError):
+            pass
+    try:
+        with open(BUFFER_FILE) as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        print("(buffer empty — no gated lines yet)")
+        return 0
+    for line in lines[-n:]:
+        print(line)
+    return 0
+
+def cmd_status():
+    w, l = read_state()
+    if not pid_alive(w):
+        print("micd: not running")
+        return 1
+    print(f"micd: running (daemon {w}, listen {l or 'stopped'})")
+    print(f"buffer: {BUFFER_FILE}")
+    try:
+        with open(STATS_FILE) as f:
+            s = json.load(f)
+        last = s.get("last_line_ts")
+        ago = f"{int(time.time() - last)}s ago" if last else "never"
+        print(f"state: {'muted' if s.get('muted') else 'listening'} · "
+              f"buffered {s.get('buffered', 0)} · dropped {s.get('dropped', 0)} · "
+              f"cpu {s.get('cpu_pct', 0)}% · last line {ago}")
+    except (OSError, ValueError):
+        pass
+    return 0
+
+# ----------------------------------------------------------------- main -----
+
+def main(argv):
+    if len(argv) > 1 and argv[1] == "query":
+        return cmd_query(argv[2:])
+    if len(argv) > 1 and argv[1] == "status":
+        return cmd_status()
+    # daemon
+    w, l = read_state()
+    if pid_alive(w):
+        print(f"micd: already running (pid {w})", file=sys.stderr)
+        return 1
+    daemon = MicDaemon()
+    signal.signal(signal.SIGTERM, lambda *_: daemon.on_quit())
+    try:
+        daemon.run()
+    except KeyboardInterrupt:
+        daemon.on_quit()
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
