@@ -103,6 +103,13 @@ arrive within 1.2 s of each other are one message. If the agent is busy, the mes
 waits as a follow-up. `/voice off` stops it. It is off by default and per pane, so
 other panes and subagents never answer.
 
+Only ONE session may own the microphone at a time: several panes can load the
+extension, but `/voice on` claims `$XDG_RUNTIME_DIR/pi-voice.lock` first. A second
+pane that asks while a live holder exists is refused with a warning naming the
+holder pid; run `/voice off` there first. The holder refreshes the lock every 5 s;
+a lock whose process died or stopped refreshing goes stale after 15 s and is
+reclaimed automatically. `/voice off` and pane shutdown release it.
+
 Without `/voice on`, the agent is not woken by audio. In voice mode every reply is
 spoken, not typed:
 

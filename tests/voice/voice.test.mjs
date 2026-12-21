@@ -9,8 +9,14 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { appendFileSync, copyFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import {
+	appendFileSync,
+	copyFileSync,
+	mkdtempSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -24,6 +30,9 @@ const NO_SPOKE = join(tmpdir(), "voice-test-no-spoke-file");
 // The extension now fires a fast-model acknowledgement on every flushed
 // utterance. Tests must never reach the router or the sound card: off here.
 process.env.VOICE_ACK = "0";
+// Single-owner lock: give every test run its own lock file so a human pane
+// holding the real one cannot reject them.
+process.env.VOICE_LOCK = join(mkdtempSync(join(tmpdir(), "voice-lock-")), "pi-voice.lock");
 
 /** `[HH:MM:SS #id] text`, stamped `offset` seconds from NOW in local time. */
 function line(offset, id, text) {
@@ -188,6 +197,62 @@ test("voice extension: wake file lines become user messages", async () => {
 		await sleep(1800);
 		assert.equal(sent.length, 3, "off ignores new lines");
 	} finally {
+		await on.session_shutdown?.();
+	}
+});
+
+test("voice extension: only one session owns the microphone", async () => {
+	// A live foreign holder (a real process, recorded with its kernel start
+	// time) blocks /voice on; once it dies the lock is reclaimed.
+	const dir = mkdtempSync(join(tmpdir(), "voice-owner-"));
+	const lock = join(dir, "pi-voice.lock");
+	const wake = join(dir, "wake.txt");
+	writeFileSync(wake, "");
+	const child = spawn("sleep", ["30"], { stdio: "ignore" });
+	const rest = readFileSync(`/proc/${child.pid}/stat`, "utf8").split(") ")[1].split(" ");
+	writeFileSync(lock, `${child.pid} ${rest[19]}\n`);
+
+	process.env.VOICE_LOCK = lock;
+	process.env.AUDIO_MODE_WAKE = wake;
+	const ext2 = join(dir, "voice.mts");
+	copyFileSync(EXT_SRC, ext2);
+	const { default: voice } = await import(pathToFileURL(ext2).href);
+
+	const cmds = {};
+	const on = {};
+	const notes = [];
+	const sent = [];
+	voice({
+		registerCommand: (n, d) => (cmds[n] = d),
+		on: (e, h) => (on[e] = h),
+		sendUserMessage: (m) => sent.push(m),
+	});
+	const ctx = {
+		isIdle: () => true,
+		ui: { setStatus() {}, notify: (m) => notes.push(m), theme: { fg: (_c, t) => t } },
+	};
+	try {
+		await cmds.voice.handler("on", ctx);
+		assert.match(notes.join("\n"), /already on in pi session/i, "refused while owned");
+		appendFileSync(wake, "[03:00:00 #1] hey jarvis hello\n");
+		await sleep(1800);
+		assert.equal(sent.length, 0, "the refused session hears nothing");
+
+		child.kill("SIGKILL");
+		await sleep(50);
+		const notes2 = [];
+		ctx.ui.notify = (m) => notes2.push(m);
+		await cmds.voice.handler("on", ctx);
+		assert.doesNotMatch(
+			notes2.join("\n"),
+			/already on in pi session/i,
+			"reclaimed once the holder died",
+		);
+		appendFileSync(wake, "[03:00:10 #2] hey jarvis again\n");
+		await sleep(1800);
+		assert.deepEqual(sent, ["[voice #2] hey jarvis again"]);
+	} finally {
+		child.kill("SIGKILL");
 		await on.session_shutdown?.();
 	}
 });

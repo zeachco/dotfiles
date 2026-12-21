@@ -22,7 +22,15 @@
  * Knob: AUDIO_MODE_WAKE (wake file path, same default as bin/micd).
  */
 
-import { closeSync, openSync, readSync, statSync, writeFileSync } from "node:fs";
+import {
+	closeSync,
+	openSync,
+	readFileSync,
+	readSync,
+	statSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { execFile } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -198,6 +206,82 @@ function parseLine(line: string): { id: string | null; text: string } {
 	return m ? { id: m[1] ?? null, text: m[2] } : { id: null, text: line };
 }
 
+// ---- single owner ----------------------------------------------------------
+//
+// Several pi panes can load this extension, and only ONE may answer the wake
+// file: two owners would send the same utterance twice and speak over each
+// other. `/voice on` therefore claims $XDG_RUNTIME_DIR/pi-voice.lock first.
+// The lock names the holder (pid + kernel start time, so a reused pid does
+// not look like a live owner) and is refreshed every HEARTBEAT_MS while on;
+// a lock whose holder died or stopped refreshing is stale and gets reclaimed.
+// `/voice off` and session shutdown release it.
+const LOCK_FILE = process.env.VOICE_LOCK || `${RUN_DIR}/pi-voice.lock`;
+const HEARTBEAT_MS = 5000;
+const LOCK_TTL_MS = 15000;
+
+/** Kernel start time of a pid (stat field 22), or null when it is gone. */
+function procStart(pid: number): string | null {
+	try {
+		const rest = readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1].split(" ");
+		return rest[19] ?? null;
+	} catch {
+		return null;
+	}
+}
+
+function selfStamp(): string {
+	return `${process.pid} ${procStart(process.pid) ?? "?"}`;
+}
+
+/** The pid holding the lock now, or null when free or stale. */
+function lockHolder(): string | null {
+	let age = Infinity;
+	let raw = "";
+	try {
+		age = Date.now() - statSync(LOCK_FILE).mtimeMs;
+		raw = readFileSync(LOCK_FILE, "utf8");
+	} catch {
+		return null;
+	}
+	if (age > LOCK_TTL_MS) return null;
+	const [pidS, start] = raw.trim().split(/\s+/);
+	const pid = Number(pidS);
+	if (!Number.isFinite(pid) || pid <= 0 || !start) return null;
+	// Same pid but a different start time = the recorded process is gone.
+	if (procStart(pid) !== start) return null;
+	return pidS;
+}
+
+/** Claim the lock. False when another live session holds it. */
+function acquireLock(): boolean {
+	for (let attempt = 0; attempt < 2; attempt++) {
+		try {
+			closeSync(openSync(LOCK_FILE, "wx"));
+			writeFileSync(LOCK_FILE, `${selfStamp()}\n`);
+			return true;
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+			const holder = lockHolder();
+			if (holder === String(process.pid)) return true; // ours from an earlier on
+			if (holder !== null) return false; // someone else owns it
+			try {
+				unlinkSync(LOCK_FILE); // stale: reclaim
+			} catch {
+				return false;
+			}
+		}
+	}
+	return false;
+}
+
+function releaseLock(): void {
+	try {
+		if (readFileSync(LOCK_FILE, "utf8").startsWith(`${process.pid} `)) unlinkSync(LOCK_FILE);
+	} catch {
+		// Already gone, or never ours: nothing to release.
+	}
+}
+
 type Ctx = {
 	isIdle(): boolean;
 	ui: {
@@ -214,6 +298,7 @@ export default function (pi: ExtensionAPI) {
 	let pending: { id: string | null; text: string }[] = [];
 	let lastLineAt = 0;
 	let timer: ReturnType<typeof setInterval> | null = null;
+	let beat: ReturnType<typeof setInterval> | null = null;
 	let ctx: Ctx | null = null;
 
 	function fileSize(): number {
@@ -282,11 +367,28 @@ export default function (pi: ExtensionAPI) {
 	function start(c: Ctx) {
 		ctx = c;
 		if (on) return;
+		if (!acquireLock()) {
+			const holder = lockHolder() ?? "another session";
+			c.ui.notify(
+				`voice is already on in pi session ${holder}: only one session may answer ` +
+					`the microphone. Run /voice off there first, or wait for it to die ` +
+					`(the lock reclaims itself after ${LOCK_TTL_MS / 1000} s of silence).`,
+				"warning",
+			);
+			return;
+		}
 		on = true;
 		offset = fileSize(); // only what you say from now on
 		partial = "";
 		pending = [];
 		timer = setInterval(tick, POLL_MS);
+		beat = setInterval(() => {
+			try {
+				writeFileSync(LOCK_FILE, `${selfStamp()}\n`);
+			} catch {
+				// Lock vanished mid-flight: the next tick() or stop() deals with it.
+			}
+		}, HEARTBEAT_MS);
 		mark(c);
 	}
 
@@ -294,6 +396,9 @@ export default function (pi: ExtensionAPI) {
 		on = false;
 		if (timer) clearInterval(timer);
 		timer = null;
+		if (beat) clearInterval(beat);
+		beat = null;
+		releaseLock();
 		pending = [];
 		if (c) mark(c);
 	}
