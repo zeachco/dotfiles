@@ -948,3 +948,27 @@ pub fn addon_cmd(args: &[String]) -> i32 {
         }
     }
 }
+
+/// `los overlay <event>`: push one overlay event to the addons -- a request
+/// for a temporary animation (the voice sequence is the first sender). The
+/// daemon forwards it to every enabled addon and each answers or refuses.
+pub fn overlay(args: &[String]) -> i32 {
+    if args.len() != 1 || args[0].is_empty() {
+        eprintln!("usage: los overlay <event>");
+        return 1;
+    }
+    match call(json!({"op": "overlay", "event": args[0]}), Duration::from_secs(5)) {
+        Ok(v) if api::is_ok(&v) => {
+            println!("overlay {} sent", args[0]);
+            0
+        }
+        Ok(v) => {
+            eprintln!("los overlay: {}", api::err_of(&v));
+            1
+        }
+        Err(e) => {
+            eprintln!("los overlay: the daemon is not running ({e})");
+            1
+        }
+    }
+}

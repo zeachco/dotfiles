@@ -22,6 +22,9 @@
 #                       (default ~/.config/listen/words.txt; missing file = no corrections)
 #   LISTEN_WORD_REPLACEMENTS  same corrections inline, `Heard=Correct` pairs split by `;`
 #   LISTEN_COUNTER_FILE line-id counter (default ${XDG_RUNTIME_DIR:-/tmp}/listen-counter)
+#   LISTEN_EVENTS      1 emits voice-overlay events on stdout while speech runs:
+#                      `[EVT] listening` when speech starts and `[EVT] done`
+#                      when the utterance ends (micd drives the keyboard ring)
 # Mock knobs: LISTEN_MAX_WORDS (default 100), LISTEN_CHUNK (words per flush, default 4),
 #             LISTEN_DELAY (seconds between words, default 0.08)
 
@@ -212,6 +215,19 @@ def emit(text, started):
     sys.stdout.write(stamp + apply_replacements(text) + "\n")
     sys.stdout.flush()
 
+# Voice-overlay events (LISTEN_EVENTS=1, consumed by micd -> los overlay):
+# `[EVT] listening` once when speech starts, `[EVT] done` when the utterance
+# ends. Off by default: bare `listen | something` keeps its pure transcript.
+EVENTS = os.environ.get("LISTEN_EVENTS", "") == "1"
+speaking = False
+
+def evt(kind):
+    global speaking
+    speaking = kind == "listening"
+    if EVENTS:
+        sys.stdout.write(f"[EVT] {kind}\n")
+        sys.stdout.flush()
+
 vad_opts = VadOptions(
     threshold=0.65,
     min_speech_duration_ms=300,
@@ -237,16 +253,31 @@ try:
                 text = transcribe(buffer[seg["start"]:seg["end"]])
                 if text:
                     emit(text, at(seg["start"]))
+                evt("done")
                 cut = min(seg["end"] + SR // 10, len(buffer))
                 break
         if cut is not None:
             buffer = buffer[cut:]
-        elif buffer.size > SR * (max_utt_s + 5):
-            mid = buffer.size // 2
-            text = transcribe(buffer[:mid])
-            if text:
-                emit(text, at(0))
-            buffer = buffer[mid:]
+        else:
+            # No finished utterance yet: speech sitting in the buffer means
+            # the user is talking right now -- fire `listening` once.
+            if stamps and not speaking:
+                evt("listening")
+            elif not stamps and speaking:
+                evt("done")
+            if buffer.size > SR * (max_utt_s + 5):
+                mid = buffer.size // 2
+                text = transcribe(buffer[:mid])
+                if text:
+                    emit(text, at(0))
+                buffer = buffer[mid:]
+    arrived = time.time()
+    for seg in get_speech_timestamps(buffer, vad_opts, sampling_rate=SR):
+        text = transcribe(buffer[seg["start"]:seg["end"]])
+        if text:
+            emit(text, arrived - (len(buffer) - seg["start"]) / SR)
+    if speaking:
+        evt("done")
     arrived = time.time()
     for seg in get_speech_timestamps(buffer, vad_opts, sampling_rate=SR):
         text = transcribe(buffer[seg["start"]:seg["end"]])

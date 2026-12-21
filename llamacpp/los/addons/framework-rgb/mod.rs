@@ -42,6 +42,16 @@ use crate::util;
 
 const RED: u32 = 0xFF_00_00;
 const OFF: u32 = 0x00_00_00;
+/// The voice overlay colors: blue while the user talks, white for the
+/// two-shot "done" flash.
+const VOICE_BLUE: u32 = 0x00_00_FF;
+const VOICE_WHITE: u32 = 0xFF_FF_FF;
+/// The listening overlay expires this long after it started, so a crashed
+/// sender can never freeze the ring in blue.
+const VOICE_LISTENING_MAX: Duration = Duration::from_secs(120);
+/// One half of one flash blink; the done sequence is two full blinks.
+const VOICE_FLASH_HALF: Duration = Duration::from_millis(200);
+const VOICE_FLASH_BLINKS: u128 = 2;
 /// The disabled state: white at the lowest intensity the hardware carries
 /// (1/255 per channel), so "the addon is off" reads as a faint white ring
 /// rather than as black -- black would be indistinguishable from a ring with
@@ -113,6 +123,19 @@ struct Inner {
     /// The animation thread while it runs: None when the addon is disabled.
     /// start() spawns and stores, stop() signals, joins and clears.
     running: Mutex<Option<Running>>,
+    /// The temporary voice animation, if any (see on_overlay). The event
+    /// only records intent here; the animation thread renders it.
+    voice: Mutex<Option<VoiceOverlay>>,
+}
+
+/// What the voice overlay is doing right now: solid blue while listening,
+/// or the two-shot white flash after the utterance ended. Both carry their
+/// start instant so expiry and the flash timing come from the clock, not
+/// from a message the sender might never send again.
+#[derive(Clone, Copy)]
+enum VoiceOverlay {
+    Listening(Instant),
+    Flashing(Instant),
 }
 
 struct Running {
@@ -128,6 +151,7 @@ impl RgbAddon {
                 cfg: Config::from_env(),
                 latest: Mutex::new(None),
                 running: Mutex::new(None),
+                voice: Mutex::new(None),
             }),
         }
     }
@@ -168,7 +192,25 @@ impl HardwareAddon for RgbAddon {
         }
     }
 
+    fn on_overlay(&self, event: &str) -> Result<(), String> {
+        let now = Instant::now();
+        let mut voice = self.inner.voice.lock().unwrap_or_else(|e| e.into_inner());
+        match event {
+            // Listening replaces whatever was showing (a new utterance while
+            // still listening restarts the expiry clock).
+            "listening" => *voice = Some(VoiceOverlay::Listening(now)),
+            // Done starts the two-shot flash even if listening never arrived
+            // (the sender's counter failed): the flash is short and ends
+            // itself, so starting it unconditionally is safe.
+            "done" => *voice = Some(VoiceOverlay::Flashing(now)),
+            "clear" => *voice = None,
+            other => return Err(format!("unknown voice overlay event '{other}'")),
+        }
+        Ok(())
+    }
+
     fn stop(&self) -> Result<(), String> {
+        *self.inner.voice.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let running = self
             .inner
             .running
@@ -288,7 +330,7 @@ fn run(inner: Arc<Inner>, stop: Arc<AtomicBool>) {
         // The frame: router down is solid red; up, the pattern rotated.
         let temperature_fraction =
             ((host.temp_c - 30.0) / (cfg.max_temperature_c - 30.0)).clamp(0.0, 1.0);
-        let colors = frame_for(
+        let mut colors = frame_for(
             cfg,
             &FrameState {
                 router_up,
@@ -300,6 +342,33 @@ fn run(inner: Arc<Inner>, stop: Arc<AtomicBool>) {
             },
             rotation,
         );
+
+        // ---- a temporary overlay wins over the default pattern -------------
+        // The event only recorded intent; this is where it renders. An
+        // expired or finished overlay clears itself here, and the ring falls
+        // back to the default pattern on the same tick.
+        let overlay = inner
+            .voice
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|v| match v {
+                VoiceOverlay::Listening(t) => (*t, true),
+                VoiceOverlay::Flashing(t) => (*t, false),
+            });
+        if let Some((started, listening)) = overlay {
+            let state = if listening {
+                VoiceOverlay::Listening(started)
+            } else {
+                VoiceOverlay::Flashing(started)
+            };
+            match voice_color(state, now.saturating_duration_since(started)) {
+                Some(color) => colors = vec![color; cfg.led_count],
+                None => {
+                    *inner.voice.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                }
+            }
+        }
 
         // ---- the journal summary, without the rotation (the old daemon's
         // state string carried the rotation and logged every step; this logs
@@ -338,6 +407,32 @@ fn run(inner: Arc<Inner>, stop: Arc<AtomicBool>) {
                         util::log(&format!("framework-rgb: could not write the ring: {e}"));
                     }
                 }
+            }
+        }
+    }
+}
+
+/// The voice overlay's color RIGHT NOW, or None once it has finished
+/// (the flash ran out) or expired (listening went stale -- a crashed sender
+/// can never freeze the ring in blue). Pure on elapsed time so the tests pin
+/// the whole sequence without waiting for it.
+fn voice_color(state: VoiceOverlay, elapsed: Duration) -> Option<u32> {
+    match state {
+        VoiceOverlay::Listening(_) => {
+            if elapsed >= VOICE_LISTENING_MAX {
+                None
+            } else {
+                Some(VOICE_BLUE)
+            }
+        }
+        VoiceOverlay::Flashing(_) => {
+            // Two blinks = four half-periods: white, off, white, off.
+            let halves = (VOICE_FLASH_BLINKS * 2) as u32;
+            if elapsed >= VOICE_FLASH_HALF * halves {
+                None
+            } else {
+                let half = elapsed.as_millis() / VOICE_FLASH_HALF.as_millis();
+                Some(if half.is_multiple_of(2) { VOICE_WHITE } else { OFF })
             }
         }
     }
@@ -547,6 +642,28 @@ mod tests {
         assert_eq!(frame.len(), RING + 2);
         assert!(frame.iter().all(|c| *c == DIM_WHITE), "{frame:#010x?}");
         assert_eq!(DIM_WHITE, 0x01_01_01);
+    }
+
+    #[test]
+    fn the_voice_overlay_sequence_is_blue_then_two_white_flashes()
+    {
+        use std::time::Duration as D;
+        // Listening: solid blue until the expiry (a crashed sender can never
+        // freeze the ring).
+        let listening = VoiceOverlay::Listening(Instant::now());
+        assert_eq!(voice_color(listening, D::ZERO), Some(VOICE_BLUE));
+        assert_eq!(
+            voice_color(listening, VOICE_LISTENING_MAX - D::from_millis(1)),
+            Some(VOICE_BLUE)
+        );
+        assert_eq!(voice_color(listening, VOICE_LISTENING_MAX), None);
+        // Done: two blinks of white/off, 200 ms each half, then self-clear.
+        let flashing = VoiceOverlay::Flashing(Instant::now());
+        assert_eq!(voice_color(flashing, D::ZERO), Some(VOICE_WHITE));
+        assert_eq!(voice_color(flashing, D::from_millis(200)), Some(OFF));
+        assert_eq!(voice_color(flashing, D::from_millis(400)), Some(VOICE_WHITE));
+        assert_eq!(voice_color(flashing, D::from_millis(600)), Some(OFF));
+        assert_eq!(voice_color(flashing, D::from_millis(800)), None);
     }
 
     #[test]

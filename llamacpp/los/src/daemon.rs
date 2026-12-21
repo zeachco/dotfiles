@@ -565,6 +565,7 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
             "check" => op_check(&d),
             "addons" => op_addons(&d),
             "addon" => op_addon(&d, &req),
+            "overlay" => op_overlay(&d, &req),
             _ => api::error_reply(format!("unknown op: {op}")),
         }
     }
@@ -640,6 +641,44 @@ fn op_addon(d: &Daemon, req: &Value) -> Value {
         "addon {name} {}",
         if enable { "enabled" } else { "disabled" }
     ));
+    json!({"ok": true})
+}
+
+/// Push one overlay event to every compiled-in addon (`los overlay <event>`).
+/// The addons own their own animations; the event only records intent
+/// (see HardwareAddon::on_overlay). An event no addon understands is refused:
+/// every addon's rejection is collected into the reply. The voice sequence is
+/// the first sender -- micd drives `listening` / `done` / `clear`.
+fn op_overlay(d: &Daemon, req: &Value) -> Value {
+    let event = req.get("event").and_then(|v| v.as_str()).unwrap_or("");
+    if event.is_empty() {
+        return api::error_reply("no overlay event given");
+    }
+    let mut refused: Vec<String> = Vec::new();
+    let mut sent: Vec<String> = Vec::new();
+    for a in d.addons.iter() {
+        // Disabled addons are off end to end ("off" means no ticks): an
+        // overlay event must not wake one up or pretend to render.
+        if !d.addon_enabled(a.name()) {
+            continue;
+        }
+        match a.on_overlay(event) {
+            Ok(()) => sent.push(a.name().to_string()),
+            Err(e) => refused.push(format!("{}: {e}", a.name())),
+        }
+    }
+    if sent.is_empty() {
+        if refused.is_empty() {
+            return api::error_reply("no addon is enabled to receive the event");
+        }
+        return api::error_reply(refused.join("; "));
+    }
+    // Partial refusals are logged, not failed -- one addon missing the
+    // event must not hide the others' success.
+    for r in &refused {
+        log(&format!("overlay {event}: refused by {r}"));
+    }
+    log(&format!("overlay {event} -> {}", sent.join(", ")));
     json!({"ok": true})
 }
 

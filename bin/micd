@@ -55,6 +55,10 @@ DEFAULT_CONFIG = {
     "wake_phrases": ["hey bob", "computer", "jarvis", "please tell me"],
     "wake_window": 5,   # how many leading words to scan for a wake phrase
     "record": True,
+    # Drive the Framework keyboard ring through the los overlay bus while an
+    # utterance runs (blue = talking, two white flashes = done). Needs the
+    # framework-rgb addon on; failures are silent -- the ring is feedback.
+    "ring": True,
 }
 
 # ---------------------------------------------------------------- config ----
@@ -68,6 +72,8 @@ def load_config():
             cfg["wake_phrases"] = [str(p).strip().lower() for p in user["wake_phrases"] if str(p).strip()]
         if isinstance(user.get("record"), bool):
             cfg["record"] = user["record"]
+        if isinstance(user.get("ring"), bool):
+            cfg["ring"] = user["ring"]
         if isinstance(user.get("wake_window"), int):
             cfg["wake_window"] = user["wake_window"]
     except (FileNotFoundError, ValueError, OSError):
@@ -187,12 +193,19 @@ class MicDaemon:
 
     def start_listen(self):
         os.makedirs(STATE_DIR, exist_ok=True)
+        # LISTEN_EVENTS makes bin/listen emit [EVT] listening / [EVT] done
+        # around every utterance; _handle_line turns those into overlay
+        # events on the los bus (the voice sequence on the keyboard ring).
+        env = dict(os.environ)
+        if self.cfg.get("ring", True):
+            env["LISTEN_EVENTS"] = "1"
         self.proc = subprocess.Popen(
             [LISTEN_BIN],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
             bufsize=1,
+            env=env,
         )
         self.listen_pid = self.proc.pid
         write_state(os.getpid(), self.listen_pid)
@@ -221,6 +234,23 @@ class MicDaemon:
         # listen exited on its own
         self._on_listen_exit()
 
+    def _overlay(self, event):
+        """Push one event to the los overlay bus. Failures are logged at most
+        occasionally: the ring is feedback, never fatal to the daemon."""
+        import shutil
+
+        los = shutil.which("los")
+        if not los:
+            return
+        try:
+            subprocess.run(
+                [los, "overlay", event],
+                capture_output=True,
+                timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
     def _wake_match(self, line):
         low = line.lower()
         # strip a leading "[HH:MM:SS] " that bin/listen prepends
@@ -241,6 +271,13 @@ class MicDaemon:
 
     def _handle_line(self, line):
         if not line.strip():
+            return
+        # Voice-overlay events ([EVT] listening / [EVT] done from listen): the
+        # ring sequence, fire-and-forget. Never part of the transcript.
+        if line.startswith("[EVT] "):
+            kind = line[len("[EVT] "):].strip()
+            if kind in ("listening", "done"):
+                self._overlay(kind)
             return
         self.last_line_ts = time.time()
         if not self.recording:
@@ -354,6 +391,9 @@ class MicDaemon:
                 self.start_listen()
         else:
             self.stop_listen()
+            # A muted mic must not leave the ring stuck in the listening
+            # state; release any overlay the last utterance left running.
+            self._overlay("clear")
         self._refresh()
 
     def on_settings(self, *_):
@@ -362,6 +402,8 @@ class MicDaemon:
 
     def on_quit(self, *_):
         self.stop_listen()
+        if self.cfg.get("ring", True):
+            self._overlay("clear")
         try:
             os.remove(STATE_FILE)
         except OSError:

@@ -48,6 +48,16 @@ pub trait HardwareAddon: Send + Sync {
         let _ = snap;
     }
 
+    /// Called when an overlay event arrives through the control API
+    /// (`los overlay <event>`): a request for a temporary animation that takes
+    /// over the addon's output until it finishes or expires. The voice
+    /// sequence (bin/micd) is the first sender. The default ignores the event;
+    /// an Err refuses it and is reported back to the caller. Cheap: the event
+    /// only records intent, the addon's own thread renders it.
+    fn on_overlay(&self, _event: &str) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Called when the addon is disabled at runtime -- the TUI's plugins popup
     /// (^P) or `los addon <name> off`: stop everything `start` began (threads,
     /// device handles) and leave the device in its off state. The default is a

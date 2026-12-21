@@ -85,6 +85,10 @@ usage: los [command]
   addon <name> on|off
                    enable or disable one addon (the daemon's plugins; the
                    TUI's ^P popup toggles the same thing)
+  overlay <event>
+                   push an overlay event to the addons -- a temporary
+                   animation that overrides the default pattern until it
+                   finishes or expires (voice: listening/done/clear)
 ";
 
 fn main() {
@@ -106,6 +110,7 @@ fn main() {
         Some("herdr") => cli::herdr_cmd(&args[1..]),
         Some("addons") => cli::addons(&args[1..]),
         Some("addon") => cli::addon_cmd(&args[1..]),
+        Some("overlay") => cli::overlay(&args[1..]),
         Some("-h") | Some("--help") | Some("help") => {
             print!("{USAGE}");
             0
