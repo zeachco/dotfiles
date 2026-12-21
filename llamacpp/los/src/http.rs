@@ -371,6 +371,20 @@ mod tests {
             let Ok((mut stream, _)) = listener.accept() else {
                 return;
             };
+            // Drain the request before answering. Closing a connection with
+            // unread received data makes the kernel send RST instead of FIN,
+            // and the RST can land on the client mid-read: the client would
+            // then see ECONNRESET instead of the response bytes it has not
+            // read yet. That race made this test flaky on a loaded runner.
+            let mut head = Vec::new();
+            let mut buf = [0u8; 256];
+            while !head.ends_with(b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => head.extend_from_slice(&buf[..n]),
+                    Err(_) => break,
+                }
+            }
             let _ = stream
                 .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\n\r\n");
             // Stream past the cap; the client stops reading at the cap and

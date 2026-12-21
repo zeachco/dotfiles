@@ -74,10 +74,7 @@ fn forget_in(id: &str, ov: &mut Overrides) -> bool {
 /// when the file was rewritten.
 pub fn forget(id: &str) -> bool {
     let mut ov = read();
-    if forget_in(id, &mut ov) && write(&ov).is_ok() {
-        return true;
-    }
-    false
+    forget_in(id, &mut ov) && write(&ov).is_ok()
 }
 
 #[cfg(test)]
