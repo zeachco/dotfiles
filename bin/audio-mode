@@ -52,6 +52,8 @@
 #   AUDIO_MODE_POLL        seconds between transcript polls (default 0.25)
 #   AUDIO_MODE_LOG         detached-mode log (default /tmp/audio-mode.log)
 #   plus every LISTEN_* knob from bin/listen (LISTEN_MODEL, LISTEN_LANGUAGE, ...)
+#   LISTEN_SILENCE_MS      pause that ends an utterance (default 2500 here;
+#                          listen's own default is 700)
 #
 # Needs: the bin/listen runtime (faster-whisper venv), ffmpeg, and a player
 # (paplay / pw-play on Linux, afplay on macOS).
@@ -74,6 +76,11 @@ RUN_DIR="${XDG_RUNTIME_DIR:-/tmp}"
 STATE="$RUN_DIR/audio-mode.state"
 SPOKE="${AUDIO_MODE_SPOKE:-$RUN_DIR/audio-mode.spoke}"
 CHIME_WAV="${XDG_CACHE_HOME:-$HOME/.cache}/audio-mode/chime-${VOLUME}.wav"
+
+# A voice conversation waits longer than listen's 700 ms default before an
+# utterance ends, so a thinking pause does not split the sentence in two and
+# wake the agent mid-thought (2026-12-21). An explicit LISTEN_SILENCE_MS wins.
+export LISTEN_SILENCE_MS="${LISTEN_SILENCE_MS:-2500}"
 
 die() { printf 'audio-mode: %s\n' "$*" >&2; exit 1; }
 
