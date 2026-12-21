@@ -5,8 +5,8 @@ description: >
   cannot see images (check $PI_MODEL against the input capabilities in
   ~/.pi/agent/models.json; the current default model may be text-only) and
   the user pasted an image, attached one, or asks about a screenshot/image
-  the model cannot view. Spawns the planner subagent (GPT-5.6 Luna
-  via OpenAI Codex, vision-capable) that reads the image and returns a
+  the model cannot view. Spawns the planner subagent (`openrouter/auto`,
+  vision-capable) that reads the image and returns a
   structured description. If the cloud relay is unavailable (out of tokens or
   credits), fall back to a loaded local vision model (gemma-4 or qwen4) by
   calling the router directly. Do NOT use when $PI_MODEL is a vision-capable
@@ -20,8 +20,8 @@ The active model here may be text-only (check $PI_MODEL against the input
 capabilities in `~/.pi/agent/models.json`). When text-only, it receives
 pasted images as a placeholder (typically "Read image file [image/png]")
 with **no file path and no pixels**. This skill gets the image to a vision
-model (the `planner` subagent, GPT-5.6 Luna via OpenAI Codex) and brings
-the description back.
+model (the `planner` subagent, `openrouter/auto`) and brings the
+description back.
 
 ## When to use
 
@@ -31,11 +31,11 @@ the description back.
      `read` tool on the image file directly.
    - Text-only (no `"image"` in `input` in `~/.pi/agent/models.json`) and the
      user pasted/attached an image or asks about one → continue.
-2. The primary reader is the cloud `planner` subagent (step 2): GPT-5.6 Luna
-   via OpenAI Codex (`openai-codex/gpt-5.6-luna`), which reads images natively.
-   The `planner` agent itself runs on the local `auto` router, which is
-   text-only, so the model MUST be passed explicitly. This is the one
-   deliberate cloud exception; the user may revoke it at any time.
+2. The primary reader is the cloud `planner` subagent (step 2):
+   `openrouter/auto`, which routes to a vision-capable OpenRouter model and
+   reads images natively. The `planner` agent itself runs on the local `auto`
+   router, which is text-only, so the model MUST be passed explicitly. This
+   is the one deliberate cloud exception; the user may revoke it at any time.
 3. If the cloud reader is unavailable — credits exhausted, usage limit, 429,
    auth failure — fall back to a local vision model (step 2b): gemma-4 or
    qwen4, whichever is loaded. They are kept out of pi's catalog
@@ -113,7 +113,7 @@ pinned explicitly (the planner profile alone is text-only):
 
 ```
 agent: planner
-model: openai-codex/gpt-5.6-luna
+model: openrouter/auto
 task:
   You are describing an image for another model that cannot see.
   1. Use the read tool on: <ABSOLUTE_TEMP_PATH>
