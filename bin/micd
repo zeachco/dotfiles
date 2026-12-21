@@ -221,7 +221,6 @@ class CpuMeter:
             # Only count pids present in both samples (avoid new-process spikes).
             both = set(ticks) & set(self.prev)
             delta = sum(ticks[p] - self.prev[p] for p in both)
-            delta = sum(ticks[p] - self.prev[p] for p in both)
             self.pct = max(0.0, delta / CLK_TCK / (now - self.prev_t) * 100.0)
         self.prev = ticks
         self.prev_t = now

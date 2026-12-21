@@ -12,7 +12,8 @@ The pieces:
   * parse_pair / load_pairs: `heard=correct` corrections from
     LISTEN_WORD_REPLACEMENTS and LISTEN_WORDS_FILE;
   * replacement_patterns / apply_replacements: whole-word/phrase matching
-    that carries the case of the heard text over (Lug -> Log, LUG -> LOG);
+    in one pass (a correction is never rewritten by another), carrying the
+    case of the heard text over (Lug -> Log, LUG -> LOG);
   * exit_quietly_on_broken_pipe: a downstream reader exited early.
 """
 
@@ -87,31 +88,51 @@ def load_pairs():
 
 
 def replacement_patterns(pairs):
-    """Whole-word/phrase matchers for the pairs, case-insensitive.
+    """One whole-word/phrase matcher for every pair, case-insensitive.
 
-    The `\\b` anchors keep `log` from matching inside `logger`; the longest-
-    first order from load_pairs makes `log file` win over `log`.
+    Returns a (compiled pattern, heard -> correct lookup) tuple, or None
+    when there are no pairs. The alternatives are joined longest phrase
+    first (load_pairs' order), so at each position the longest heard phrase
+    wins (`log file` beats `log`); the `\\b` anchors keep `log` from
+    matching inside `logger`.
     """
-    return [
-        (re.compile(r"\b" + re.escape(heard) + r"\b", re.IGNORECASE), correct)
-        for heard, correct in pairs
-    ]
+    if not pairs:
+        return None
+    pattern = re.compile(
+        r"\b(?:" + "|".join(re.escape(heard) for heard, _ in pairs) + r")\b",
+        re.IGNORECASE,
+    )
+    lookup = {}
+    for heard, correct in pairs:
+        lookup.setdefault(heard.lower(), correct)
+    return pattern, lookup
 
 
 def apply_replacements(text, patterns):
-    """Apply the corrections, carrying the case of the heard text over."""
-    for pattern, correct in patterns:
-        def sub(m):
-            word = m.group(0)
-            if word.isupper():
-                return correct.upper()
-            if word.islower():
-                return correct.lower()
-            if word[:1].isupper():
-                return correct[:1].upper() + correct[1:]
-            return correct
-        text = pattern.sub(sub, text)
-    return text
+    """Apply the corrections in one pass, carrying the case of the heard
+    text over (Lug -> Log, LUG -> LOG).
+
+    One pass matters: a correction is never re-scanned, so `log file` ->
+    `log book` cannot then be rewritten by a `log` -> `login` pair (the
+    result `log book` stays). Applying the pairs one after another, as this
+    used to, rewrote every correction with the pairs behind it.
+    """
+    if patterns is None:
+        return text
+    pattern, lookup = patterns
+
+    def sub(match):
+        word = match.group(0)
+        correct = lookup[word.lower()]
+        if word.isupper():
+            return correct.upper()
+        if word.islower():
+            return correct.lower()
+        if word[:1].isupper():
+            return correct[:1].upper() + correct[1:]
+        return correct
+
+    return pattern.sub(sub, text)
 
 
 def exit_quietly_on_broken_pipe():

@@ -54,3 +54,10 @@ tools: `kokoro-speak.py` is the one-shot speaker the `ai-say` venv runs, and
 and no model are needed; it covers the gate, the system-TTS fallback, both Kokoro speech
 paths, and the ducking state machine (owner election, overlap, stale repair, churn sweep,
 SIGTERM cleanup).
+
+The listen stack too: `python3 -B tests/listen/test_listen.py`. It covers the pieces the
+two providers share (`listen_common.py`: the line counter, the correction parsing and the
+one-pass correction engine), `micd`'s wake gate (phrase match, conversation windows, config
+merge, what a line becomes), the mock provider's output contract, and the `micd query` /
+`micd status` CLI — all against temp files and a fake HOME, so no microphone, no model and
+no daemon are needed.
