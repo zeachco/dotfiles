@@ -158,7 +158,7 @@ async function speakAck(sentence: string): Promise<void> {
 			execFile(
 				AI_SAY,
 				[sentence],
-				{ timeout: 60_000, env: { ...process.env, KOKORO_ALLOW_LOAD: "0" } },
+				{ timeout: 60_000, env: { ...process.env, KOKORO_ALLOW_LOAD: "1" } },
 				() => resolve(),
 			);
 		});

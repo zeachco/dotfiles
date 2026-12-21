@@ -42,10 +42,11 @@ use crate::util;
 
 const RED: u32 = 0xFF_00_00;
 const OFF: u32 = 0x00_00_00;
-/// The voice overlay colors: blue while the user talks, white for the
-/// two-shot "done" flash.
+/// The voice overlay colors: blue while the user talks, then the verdict of
+/// the utterance -- green (VOICE_PASS) when it passed the wake gate, red
+/// (VOICE_DROP) when it was dropped as noise.
 const VOICE_BLUE: u32 = 0x00_00_FF;
-const VOICE_WHITE: u32 = 0xFF_FF_FF;
+const VOICE_PASS: u32 = 0x00_FF_00;
 /// The listening overlay expires this long after it started, so a crashed
 /// sender can never freeze the ring in blue.
 const VOICE_LISTENING_MAX: Duration = Duration::from_secs(120);
@@ -129,13 +130,18 @@ struct Inner {
 }
 
 /// What the voice overlay is doing right now: solid blue while listening,
-/// or the two-shot white flash after the utterance ended. Both carry their
-/// start instant so expiry and the flash timing come from the clock, not
-/// from a message the sender might never send again.
+/// or the two-shot verdict flash after the utterance ended (the color says
+/// pass or drop). Both carry their start instant so expiry and the flash
+/// timing come from the clock, not from a message the sender might never
+/// send again.
 #[derive(Clone, Copy)]
 enum VoiceOverlay {
     Listening(Instant),
-    Flashing(Instant),
+    /// The verdict flash and its color (green pass, red drop).
+    Flashing {
+        at: Instant,
+        color: u32,
+    },
 }
 
 struct Running {
@@ -199,10 +205,21 @@ impl HardwareAddon for RgbAddon {
             // Listening replaces whatever was showing (a new utterance while
             // still listening restarts the expiry clock).
             "listening" => *voice = Some(VoiceOverlay::Listening(now)),
-            // Done starts the two-shot flash even if listening never arrived
-            // (the sender's counter failed): the flash is short and ends
-            // itself, so starting it unconditionally is safe.
-            "done" => *voice = Some(VoiceOverlay::Flashing(now)),
+            // The verdict flashes even if listening never arrived (the
+            // sender's counter failed): a flash is short and ends itself, so
+            // starting it unconditionally is safe.
+            "pass" => {
+                *voice = Some(VoiceOverlay::Flashing {
+                    at: now,
+                    color: VOICE_PASS,
+                })
+            }
+            "drop" => {
+                *voice = Some(VoiceOverlay::Flashing {
+                    at: now,
+                    color: RED,
+                })
+            }
             "clear" => *voice = None,
             other => return Err(format!("unknown voice overlay event '{other}'")),
         }
@@ -352,15 +369,10 @@ fn run(inner: Arc<Inner>, stop: Arc<AtomicBool>) {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .map(|v| match v {
-                VoiceOverlay::Listening(t) => (*t, true),
-                VoiceOverlay::Flashing(t) => (*t, false),
-            });
-        if let Some((started, listening)) = overlay {
-            let state = if listening {
-                VoiceOverlay::Listening(started)
-            } else {
-                VoiceOverlay::Flashing(started)
+            .copied();
+        if let Some(state) = overlay {
+            let started = match state {
+                VoiceOverlay::Listening(t) | VoiceOverlay::Flashing { at: t, .. } => t,
             };
             match voice_color(state, now.saturating_duration_since(started)) {
                 Some(color) => colors = vec![color; cfg.led_count],
@@ -425,18 +437,14 @@ fn voice_color(state: VoiceOverlay, elapsed: Duration) -> Option<u32> {
                 Some(VOICE_BLUE)
             }
         }
-        VoiceOverlay::Flashing(_) => {
-            // Two blinks = four half-periods: white, off, white, off.
+        VoiceOverlay::Flashing { color, .. } => {
+            // Two blinks = four half-periods: color, off, color, off.
             let halves = (VOICE_FLASH_BLINKS * 2) as u32;
             if elapsed >= VOICE_FLASH_HALF * halves {
                 None
             } else {
                 let half = elapsed.as_millis() / VOICE_FLASH_HALF.as_millis();
-                Some(if half.is_multiple_of(2) {
-                    VOICE_WHITE
-                } else {
-                    OFF
-                })
+                Some(if half.is_multiple_of(2) { color } else { OFF })
             }
         }
     }
@@ -649,7 +657,7 @@ mod tests {
     }
 
     #[test]
-    fn the_voice_overlay_sequence_is_blue_then_two_white_flashes() {
+    fn the_voice_overlay_sequence_is_blue_then_two_verdict_flashes() {
         use std::time::Duration as D;
         // Listening: solid blue until the expiry (a crashed sender can never
         // freeze the ring).
@@ -660,16 +668,19 @@ mod tests {
             Some(VOICE_BLUE)
         );
         assert_eq!(voice_color(listening, VOICE_LISTENING_MAX), None);
-        // Done: two blinks of white/off, 200 ms each half, then self-clear.
-        let flashing = VoiceOverlay::Flashing(Instant::now());
-        assert_eq!(voice_color(flashing, D::ZERO), Some(VOICE_WHITE));
-        assert_eq!(voice_color(flashing, D::from_millis(200)), Some(OFF));
-        assert_eq!(
-            voice_color(flashing, D::from_millis(400)),
-            Some(VOICE_WHITE)
-        );
-        assert_eq!(voice_color(flashing, D::from_millis(600)), Some(OFF));
-        assert_eq!(voice_color(flashing, D::from_millis(800)), None);
+        // The verdict flash: two blinks in its own color, 200 ms each half,
+        // then self-clear. Green passes the gate, red drops it.
+        for verdict in [VOICE_PASS, RED] {
+            let flashing = VoiceOverlay::Flashing {
+                at: Instant::now(),
+                color: verdict,
+            };
+            assert_eq!(voice_color(flashing, D::ZERO), Some(verdict));
+            assert_eq!(voice_color(flashing, D::from_millis(200)), Some(OFF));
+            assert_eq!(voice_color(flashing, D::from_millis(400)), Some(verdict));
+            assert_eq!(voice_color(flashing, D::from_millis(600)), Some(OFF));
+            assert_eq!(voice_color(flashing, D::from_millis(800)), None);
+        }
     }
 
     #[test]

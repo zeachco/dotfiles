@@ -87,8 +87,11 @@ ring, next to the models list.
 
 `bin/listen` can emit `[EVT] listening` and `[EVT] done` events around each
 utterance. micd sets `LISTEN_EVENTS=1` when the config has `"ring": true`. It
-forwards the events as `los overlay listening|done|clear` events. The framework-rgb
-los addon renders blue while listening and two white flashes on done.
+forwards them as `los overlay listening|pass|drop|clear` events. The
+framework-rgb los addon renders blue while listening; at the end of the
+utterance it flashes the verdict twice: GREEN when a line passed the wake
+gate (`pass`), RED when the utterance was dropped as noise or hallucination
+(`drop`).
 
 A short utterance used to emit done without listening first, so the ring flashed
 instead of staying solid blue while you speak. listen now announces listening before
@@ -113,8 +116,8 @@ reclaimed automatically. `/voice off` and pane shutdown release it.
 Without `/voice on`, the agent is not woken by audio. In voice mode every reply is
 spoken, not typed:
 
-- in pi: the `say` tool (Kokoro, with the system TTS fallback), which runs
-  `~/dotfiles/bin/ai-say`
+- in pi: the `say` tool (Kokoro via `bin/ai-say`; the model loads on demand so a
+  reply is always spoken with Kokoro)
 - outside pi: `bin/ai-say` directly
 
 ## Fast acknowledgement

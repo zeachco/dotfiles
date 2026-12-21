@@ -8,10 +8,11 @@
  * whose one budget is RAM shared with the llama.cpp router. A summary is not worth that,
  * so nothing in this path ever loads the model:
  *
- *   - bin/ai-say runs with KOKORO_ALLOW_LOAD=0: it speaks with the resident Kokoro model
- *     when the daemon (bin/kokoro-serve, kokoro-tts.service) reports it loaded, and falls
- *     back to the system TTS (macOS `say`, Linux `espeak-ng`) when it is not. The fallback
- *     voice is robotic, but the summary is still heard.
+ *   - bin/ai-say runs with KOKORO_ALLOW_LOAD=1: it speaks with the resident Kokoro
+ *     model when the daemon (bin/kokoro-serve, kokoro-tts.service) reports it loaded,
+ *     and LOADS it when it is not, so a reply is always Kokoro. The system-TTS fallback
+ *     (macOS `say`, Linux `espeak-ng`) only remains for a box whose Kokoro runtime is
+ *     missing entirely.
  *   - the tool is always in the active set; the footer says which voice is armed.
  *
  * State is re-probed on session_start and before every run (the socket answers in ~1 ms),
@@ -171,9 +172,9 @@ function speakRaw(text: string, signal: AbortSignal): Promise<{ ok: boolean; out
 				timeout: 180_000,
 				maxBuffer: 10 * 1024 * 1024,
 				windowsHide: true,
-				// The tool's own rule, spelled out rather than inherited: whatever the user's
-				// shell has exported, this path may not load the model.
-				env: { ...process.env, KOKORO_ALLOW_LOAD: "0" },
+				// A reply is always spoken with Kokoro: load the model when it is
+				// not resident instead of dropping to the robotic system TTS.
+				env: { ...process.env, KOKORO_ALLOW_LOAD: "1" },
 			},
 			(error, _stdout, stderr) => {
 				if (!error) {
@@ -266,9 +267,8 @@ export default function (pi: ExtensionAPI) {
 				};
 			}
 
-			// KOKORO_ALLOW_LOAD=0 is set inside speak(): a drain between the probe and
-			// this call must not turn into a model load; ai-say falls back to the system
-			// TTS instead.
+			// KOKORO_ALLOW_LOAD=1 is set inside speak(): the reply always finds Kokoro --
+			// a drain between the probe and this call loads it instead of switching voice.
 			const result = await speak(text, signal);
 			return {
 				content: [

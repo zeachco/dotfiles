@@ -89,7 +89,8 @@ DEFAULT_CONFIG = {
     "wake_window": 5,   # how many leading words to scan for a wake phrase
     "record": True,
     # Drive the Framework keyboard ring through the los overlay bus while an
-    # utterance runs (blue = talking, two white flashes = done). Needs the
+    # utterance runs (blue = talking; the end flash is the verdict: green x2 =
+    # passed the wake gate, red x2 = dropped as noise). Needs the
     # framework-rgb addon on; failures are silent -- the ring is feedback.
     "ring": True,
 }
@@ -216,6 +217,7 @@ class MicDaemon:
         self.dropped_count = 0
         self.last_line_ts = None
         self.last_pass_ts = None         # when the last line passed the gate
+        self.utter_passed = False        # did any line of the running utterance pass?
         self.cpu = CpuMeter([os.getpid()])
         self.cpu_pct = 0.0
         self.indicator = None
@@ -345,8 +347,14 @@ class MicDaemon:
         # ring sequence, fire-and-forget. Never part of the transcript.
         if line.startswith("[EVT] "):
             kind = line[len("[EVT] "):].strip()
-            if kind in ("listening", "done"):
-                self._overlay(kind)
+            if kind == "listening":
+                self.utter_passed = False
+                self._overlay("listening")
+            elif kind == "done":
+                # The verdict of the whole utterance: one passing line turns it
+                # green, anything else (noise, hallucinations, silence) red.
+                self._overlay("pass" if self.utter_passed else "drop")
+                self.utter_passed = False
             return
         self.last_line_ts = time.time()
         if not self.recording:
@@ -355,6 +363,7 @@ class MicDaemon:
             stamped = line if line.startswith("[") else f"[{time.strftime('%H:%M:%S')}] {line}"
             self.lines.append(stamped)
             self.buffered_count += 1
+            self.utter_passed = True
             self.last_pass_ts = time.time()
             for path in (BUFFER_FILE, WAKE_FILE):
                 try:
