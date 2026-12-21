@@ -61,7 +61,7 @@
   },
   "followUpMode": "all",
   "httpIdleTimeoutMs": 300000,
-  "hideThinkingBlock": false,
+  "hideThinkingBlock": true,
   "markdown": {
     "mermaid": "streaming"
   },
@@ -77,5 +77,10 @@
     "anthropicExtraUsage": true
   },
   "cacheWarming": "off",
-  "showHardwareCursor": true
+  "showHardwareCursor": true,
+  "modelThinkingLevels": {
+    "openrouter/openrouter/auto": "low",
+    "llamacpp-auto/auto": "off",
+    "llamacpp/Qwen4-35B-A3B-Q4_K_M": "minimal"
+  }
 }
