@@ -485,15 +485,17 @@ impl App {
                 .ok()
                 .filter(|o| o.status.success())
                 .and_then(|o| {
-                    serde_json::from_str::<serde_json::Value>(
-                        &String::from_utf8_lossy(&o.stdout),
-                    )
-                    .ok()
+                    serde_json::from_str::<serde_json::Value>(&String::from_utf8_lossy(&o.stdout))
+                        .ok()
                 })
-                .map(|v| (
-                    v.get("recording").and_then(|r| r.as_bool()).unwrap_or(false),
-                    v.get("muted").and_then(|m| m.as_bool()).unwrap_or(false),
-                ));
+                .map(|v| {
+                    (
+                        v.get("recording")
+                            .and_then(|r| r.as_bool())
+                            .unwrap_or(false),
+                        v.get("muted").and_then(|m| m.as_bool()).unwrap_or(false),
+                    )
+                });
             let _ = tx.send(Msg::VoiceState(state));
         });
     }

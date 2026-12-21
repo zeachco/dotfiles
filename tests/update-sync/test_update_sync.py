@@ -232,12 +232,16 @@ def make_setup_repo():
 
 
 def setup_half(clone, args=""):
-    """Run dotfiles_update_setup in a shell with DOT_DIR set; return (rc, out)."""
+    """Run dotfiles_update_setup in a shell with DOT_DIR set; return (rc, out).
+    The shell exits with the function's status (a trailing printf alone would
+    always exit 0 and hide an abort or a failing wizard)."""
     script = (
         f'DOT_DIR="{clone}"\n'
         f'. "{PARTIAL}"\n'
         f'dotfiles_update_setup {args}\n'
-        'printf "rc=%s setup=%s\\n" "$?" "${DOTFILES_SETUP:-unset}"\n'
+        'RC=$?\n'
+        'printf "rc=%s setup=%s\\n" "$RC" "${DOTFILES_SETUP:-unset}"\n'
+        'exit $RC\n'
     )
     p = subprocess.run(["bash", "-c", script], capture_output=True,
                        text=True, stdin=subprocess.DEVNULL, cwd=tempfile.gettempdir())
