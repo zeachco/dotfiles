@@ -11,6 +11,8 @@
 //   los delete          a model's files off the disk (the TUI menu's action)
 //   los drain [--idle]  unload everything / everything not generating
 //   los check           the preset ini's sections vs the router's live ids
+//   los stop|start      the router unit down / back up (the daemon keeps
+//                       running and replays the resident set on start)
 //   los restart         restart the router daemon, reachable or not
 //   los snapshot        record what is resident now
 //   los tts ...         the resident Kokoro TTS
@@ -18,7 +20,7 @@
 //   los herdr startup   the herdr plugin's once-per-session hook
 //   los addons          the compiled-in addons and their state
 //   los addon <name> on|off
-//                       enable or disable one addon (the TUI's ^P popup)
+//                       enable or disable one addon (the TUI's ^P palette)
 
 mod addons;
 mod api;
@@ -75,6 +77,9 @@ usage: los [command]
                    enter menu offers the same, behind a confirmation)
   drain [--idle]   unload everything / everything not generating
   check            preset ini sections vs the router's live ids
+  stop             stop the router unit (the los daemon keeps running and
+                   replays the resident set when the router comes back)
+  start            start the router unit and wait until it answers
   restart          restart the router daemon (reachable or not)
   snapshot         record what is resident right now
   tts [status|load|unload|speak TEXT]
@@ -84,7 +89,7 @@ usage: los [command]
   addons           list the compiled-in addons and their state (on/off)
   addon <name> on|off
                    enable or disable one addon (the daemon's plugins; the
-                   TUI's ^P popup toggles the same thing)
+                   TUI's ^P palette opens the same toggles)
   overlay <event>
                    push an overlay event to the addons -- a temporary
                    animation that overrides the default pattern until it
@@ -103,6 +108,8 @@ fn main() {
         Some("delete") => cli::delete(&args[1..]),
         Some("drain") => cli::drain(&args[1..]),
         Some("check") => cli::check(&args[1..]),
+        Some("stop") => cli::stop(&args[1..]),
+        Some("start") => cli::start(&args[1..]),
         Some("restart") => cli::restart(&args[1..]),
         Some("snapshot") => cli::snapshot(&args[1..]),
         Some("tts") => cli::tts_cmd(&args[1..]),

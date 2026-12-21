@@ -120,6 +120,44 @@ enum Confirm {
     },
 }
 
+/// One entry of the ^P command palette: every command the TUI has, with its
+/// key shorthand, so every binding is discoverable from the palette (the old
+/// F1 help is gone).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cmd {
+    StopRouter,
+    StartRouter,
+    RestartRouter,
+    DrainIdle,
+    RestartLos,
+    Plugins,
+    VoiceRecord,
+    VoiceMute,
+    VoiceClear,
+    Quit,
+}
+
+/// (command, label, key shorthand). "" marks a command with no direct key
+/// binding (its shorthand is the palette itself).
+const COMMANDS: &[(Cmd, &str, &str)] = &[
+    (Cmd::StopRouter, "stop the router (llamacpp)", ""),
+    (Cmd::StartRouter, "start the router (llamacpp)", ""),
+    (Cmd::RestartRouter, "restart the router", "^R"),
+    (Cmd::DrainIdle, "drain idle models", "^D"),
+    (Cmd::RestartLos, "restart the los daemon", "^U"),
+    (Cmd::Plugins, "plugins: enable/disable the addons", ""),
+    // The voice daemon (bin/micd) is a separate process; these entries drive
+    // it through its control channel (`micd ctl`), same as by hand.
+    (
+        Cmd::VoiceRecord,
+        "voice: enable/disable listening (micd)",
+        "",
+    ),
+    (Cmd::VoiceMute, "voice: mute/unmute the microphone", ""),
+    (Cmd::VoiceClear, "voice: clear pending messages (micd)", ""),
+    (Cmd::Quit, "quit", "esc · ^C · ^Q"),
+];
+
 struct App {
     snap: Option<daemon::Snapshot>,
     daemon_up: bool,
@@ -131,10 +169,14 @@ struct App {
     selected: String,
     marked: HashSet<String>,
     filter: String,
-    show_help: bool,
-    /// The plugins popup (^P): the compiled-in addons and their runtime
-    /// state, refetched while it is open, toggled with enter. Empty while
-    /// the popup is closed.
+    /// The command palette (^P): every command with its key shorthand,
+    /// vscode-style. The typed filter narrows the list; enter runs it.
+    show_palette: bool,
+    palette_sel: usize,
+    palette_filter: String,
+    /// The plugins popup (the palette's "plugins" entry): the compiled-in
+    /// addons and their runtime state, refetched while it is open, toggled
+    /// with enter. Empty while the popup is closed.
     show_plugins: bool,
     plugins: Vec<(String, bool)>,
     plugin_sel: usize,
@@ -168,7 +210,9 @@ impl App {
             selected: String::new(),
             marked: HashSet::new(),
             filter: String::new(),
-            show_help: false,
+            show_palette: false,
+            palette_sel: 0,
+            palette_filter: String::new(),
             show_plugins: false,
             plugins: Vec::new(),
             plugin_sel: 0,
@@ -414,6 +458,203 @@ impl App {
         });
     }
 
+    /// Open the command palette: the filter starts empty, the cursor on the
+    /// first entry.
+    fn open_palette(&mut self) {
+        self.palette_sel = 0;
+        self.palette_filter.clear();
+        self.show_palette = true;
+    }
+
+    /// The palette entries the typed filter matches (label or shorthand,
+    /// case-insensitive substring).
+    fn palette_matches(&self) -> Vec<&'static (Cmd, &'static str, &'static str)> {
+        let f = self.palette_filter.to_lowercase();
+        COMMANDS
+            .iter()
+            .filter(|(_, label, key)| {
+                f.is_empty() || label.to_lowercase().contains(&f) || key.to_lowercase().contains(&f)
+            })
+            .collect()
+    }
+
+    /// Run one palette entry. Returns false when the event loop should quit.
+    fn run_palette_cmd(&mut self, cmd: Cmd) -> bool {
+        self.show_palette = false;
+        match cmd {
+            Cmd::StopRouter => self.cmd_stop_router(),
+            Cmd::StartRouter => self.cmd_start_router(),
+            Cmd::RestartRouter => self.cmd_restart_router(),
+            Cmd::DrainIdle => self.cmd_drain(),
+            Cmd::RestartLos => self.cmd_restart_los(),
+            Cmd::Plugins => self.open_plugins(),
+            Cmd::VoiceRecord => self.cmd_voice(&["record", "toggle"]),
+            Cmd::VoiceMute => self.cmd_voice(&["mute", "toggle"]),
+            Cmd::VoiceClear => self.cmd_voice(&["clear"]),
+            Cmd::Quit => return false,
+        }
+        true
+    }
+
+    // ---- the palette's commands: one method per command, so the palette
+    // and the direct key bindings run exactly the same code.
+
+    fn cmd_drain(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.status.clear();
+        let tx = self.tx.clone();
+        self.busy = Some("draining idle...".into());
+        std::thread::spawn(move || {
+            let socket = config::socket_path();
+            let done = match api::call(
+                &socket,
+                json!({"op": "drain-idle"}),
+                Duration::from_secs(120),
+            ) {
+                Ok(v) if api::is_ok(&v) => "drain idle: done".to_string(),
+                Ok(v) => format!("drain idle: {}", api::err_of(&v)),
+                Err(_) => {
+                    "drain idle needs the daemon: systemctl --user start los.service".to_string()
+                }
+            };
+            let _ = tx.send(Msg::Done(done));
+        });
+    }
+
+    fn cmd_restart_router(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.status.clear();
+        let tx = self.tx.clone();
+        self.busy = Some("restarting the router...".into());
+        std::thread::spawn(move || {
+            let socket = config::socket_path();
+            let done = match api::call(&socket, json!({"op": "restart"}), Duration::from_secs(90)) {
+                Ok(v) if api::is_ok(&v) => "router restarted".to_string(),
+                Ok(v) => format!("restart: {}", api::err_of(&v)),
+                Err(e) => format!("restart: {e}"),
+            };
+            let _ = tx.send(Msg::Done(done));
+        });
+    }
+
+    fn cmd_stop_router(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.status.clear();
+        let tx = self.tx.clone();
+        self.busy = Some("stopping the router...".into());
+        std::thread::spawn(move || {
+            let socket = config::socket_path();
+            let done = match api::call(
+                &socket,
+                json!({"op": "router-stop"}),
+                Duration::from_secs(60),
+            ) {
+                Ok(v) if api::is_ok(&v) => "router stopped".to_string(),
+                Ok(v) => format!("stop: {}", api::err_of(&v)),
+                Err(e) => format!("stop: {e}"),
+            };
+            let _ = tx.send(Msg::Done(done));
+        });
+    }
+
+    fn cmd_start_router(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.status.clear();
+        let tx = self.tx.clone();
+        self.busy = Some("starting the router...".into());
+        std::thread::spawn(move || {
+            let socket = config::socket_path();
+            let done = match api::call(
+                &socket,
+                json!({"op": "router-start"}),
+                Duration::from_secs(90),
+            ) {
+                Ok(v) if api::is_ok(&v) => "router started".to_string(),
+                Ok(v) => format!("start: {}", api::err_of(&v)),
+                Err(e) => format!("start: {e}"),
+            };
+            let _ = tx.send(Msg::Done(done));
+        });
+    }
+
+    fn cmd_restart_los(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        // Restart the los daemon itself -- the way to pick up a
+        // rebuilt binary (the footer's ^u offer). Not through the
+        // control API: restarting it IS the point. The TUI keeps
+        // running and reconnects on its next fetch.
+        self.status.clear();
+        let tx = self.tx.clone();
+        self.busy = Some("restarting the los daemon...".into());
+        std::thread::spawn(move || {
+            let done = match config::restart_service(config::los_unit()) {
+                Ok(()) => "los daemon restarted".to_string(),
+                Err(e) => format!("could not restart the los daemon: {e}"),
+            };
+            let _ = tx.send(Msg::Done(done));
+        });
+    }
+
+    /// Drive the voice daemon (bin/micd) through its control channel: one
+    /// `micd ctl <op> [arg]` per palette entry. micd is a separate process,
+    /// so this does not go through the los control API -- same command the
+    /// user would type, run off the event loop so the TUI never stalls.
+    fn cmd_voice(&mut self, args: &[&str]) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.status.clear();
+        let tx = self.tx.clone();
+        let micd = config::dot_dir().join("bin").join("micd");
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let label = args.join(" ");
+        self.busy = Some(format!("voice: {label}..."));
+        std::thread::spawn(move || {
+            let done = match std::process::Command::new(&micd)
+                .arg("ctl")
+                .args(&args)
+                .output()
+            {
+                Ok(out) if out.status.success() => {
+                    // micd answers with one JSON line; show it compactly.
+                    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    match serde_json::from_str::<serde_json::Value>(&text) {
+                        Ok(v) => format!(
+                            "voice {}: {}",
+                            label,
+                            v.as_object()
+                                .map(|o| {
+                                    o.iter()
+                                        .filter(|(k, _)| k.as_str() != "ok" && k.as_str() != "seq")
+                                        .map(|(k, val)| format!("{k}={val}"))
+                                        .collect::<Vec<_>>()
+                                        .join(" ")
+                                })
+                                .unwrap_or(text.clone())
+                        ),
+                        Err(_) => format!("voice {label}: {text}"),
+                    }
+                }
+                Ok(out) => {
+                    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    format!("voice {label}: {err}")
+                }
+                Err(e) => format!("voice {label}: micd not runnable ({e})"),
+            };
+            let _ = tx.send(Msg::Done(done));
+        });
+    }
+
     fn drain_msgs(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
@@ -595,7 +836,6 @@ impl App {
             // off the disk, where a misfire costs a re-download.
             options.push(Action::Delete);
         }
-        self.show_help = false;
         self.menu = Some(Menu {
             id: row.id.clone(),
             options,
@@ -966,8 +1206,8 @@ fn draw(frame: &mut Frame, app: &mut App) {
     if app.confirm.is_some() {
         draw_confirm(frame, area, app);
     }
-    if app.show_help {
-        draw_help(frame, area, app);
+    if app.show_palette {
+        draw_palette(frame, area, app);
     }
     if app.show_plugins {
         draw_plugins(frame, area, app);
@@ -1901,7 +2141,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         .constraints([Constraint::Min(0), Constraint::Length(22)])
         .split(area);
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(" F1 help · ^P plugins ", *DIM)))
+        Paragraph::new(Line::from(Span::styled(" ^P commands ", *DIM)))
             .alignment(ratatui::layout::Alignment::Right),
         cols[1],
     );
@@ -1971,11 +2211,15 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(Line::from(spans)), cols[0]);
 }
 
-/// The F1 help. The first two lines are the version stamps of BOTH sides: the
-/// TUI's own and the daemon's, so a daemon that was never restarted after a
-/// rebuild is visible at a glance. A mismatch (or a daemon with no stamp, or
-/// none running) shows yellow; a match shows green.
-fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
+/// The command palette (^P): every command with its key shorthand, the way
+/// vscode's palette shows its command list. The typed filter narrows the
+/// list; enter runs the selected entry. This popup replaced the old F1 help:
+/// it is now the only place every binding is listed, so it is self-
+/// discoverable by design. The first two lines are the version stamps of BOTH
+/// sides: the TUI's own and the daemon's, so a daemon that was never restarted
+/// after a rebuild is visible at a glance. A mismatch (or a daemon with no
+/// stamp, or none running) shows yellow; a match shows green.
+fn draw_palette(frame: &mut Frame, area: Rect, app: &App) {
     let (daemon_stamp, daemon_style) = if !app.daemon_up {
         ("offline (direct read)".to_string(), *YEL)
     } else {
@@ -1985,7 +2229,7 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
             None => ("no version stamp".to_string(), *YEL),
         }
     };
-    let text = vec![
+    let mut text: Vec<Line> = vec![
         Line::from(vec![
             Span::styled("tui     los ", *DIM),
             Span::styled(crate::VERSION, *BOLD),
@@ -1995,45 +2239,42 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
             Span::styled(daemon_stamp, daemon_style),
         ]),
         Line::from(""),
-        Line::from("  type               filter as you type; backspace edits"),
-        Line::from("  up/down            move               home/end top/bottom"),
-        Line::from("  pgup/pgdn          move a screen"),
-        Line::from("  tab                mark a row"),
-        Line::from("  enter              actions for the selected model,"),
-        Line::from("                     or toggle the marked batch"),
-        Line::from("  ^D                 drain idle (unload what nobody is generating on)"),
-        Line::from("  ^R                 restart the router daemon"),
-        Line::from("  ^U                 restart the los daemon (after a rebuild)"),
-        Line::from("  F1                 this help"),
-        Line::from("  ^P                 plugins: enable/disable the addons"),
-        Line::from("  esc                clear filter/marks, then quit"),
-        Line::from("  ctrl-c             quit"),
-        Line::from(""),
-        Line::from(Span::styled(
-            "  The model actions write the autorouter's overrides file:",
-            *DIM,
-        )),
-        Line::from(Span::styled(
-            "  \"auto default\" is what auto loads and prefers; auto-load keeps",
-            *DIM,
-        )),
-        Line::from(Span::styled(
-            "  auto from picking the model; auto-lama is the auto-* tiers.",
-            *DIM,
-        )),
-        Line::from(Span::styled(
-            "  favorite stars a row (display only; routing never reads it).",
-            *DIM,
-        )),
-        Line::from(Span::styled(
-            "  In the list: 🏠 the auto default, ⭐ a starred model.",
-            *DIM,
-        )),
-        Line::from(Span::styled("  Press F1 or esc to close.", *DIM)),
     ];
-    // Size the box to the content: the old fixed 66x20 wrapped the two
-    // longest lines and clipped the popup's last rows. Two cells for the
-    // borders; centered() still clamps to the screen.
+    // The filter line: what is typed, as vscode's palette shows it.
+    text.push(Line::from(vec![
+        Span::styled("> ", *BOLD),
+        Span::raw(app.palette_filter.clone()),
+    ]));
+    text.push(Line::from(""));
+    let matches = app.palette_matches();
+    if matches.is_empty() {
+        text.push(Line::from(Span::styled(
+            "  no command matches the filter",
+            *DIM,
+        )));
+    } else {
+        for (i, (_, label, key)) in matches.iter().enumerate() {
+            let cursor = if i == app.palette_sel { "> " } else { "  " };
+            let keys = if key.is_empty() { "" } else { *key };
+            text.push(Line::from(vec![
+                Span::styled(cursor, *BOLD),
+                Span::styled(
+                    format!("{label:<36}"),
+                    if i == app.palette_sel { *BOLD } else { *DIM },
+                ),
+                Span::styled(keys, *GRN),
+            ]));
+        }
+    }
+    text.push(Line::from(""));
+    text.push(Line::from(Span::styled(
+        "  type to filter · up/down move · enter runs · esc closes",
+        *DIM,
+    )));
+    text.push(Line::from(Span::styled(
+        "  ^D drain · ^R restart router · ^U restart los · ^C/^Q quit",
+        *DIM,
+    )));
     let width = text.iter().map(Line::width).max().unwrap_or(40) as u16 + 2;
     let height = text.len() as u16 + 2;
     let popup = centered(area, width, height);
@@ -2041,7 +2282,7 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(
         Paragraph::new(text)
             .wrap(Wrap { trim: false })
-            .block(Block::default().borders(Borders::ALL).title(" help ")),
+            .block(Block::default().borders(Borders::ALL).title(" commands ")),
         popup,
     );
 }
@@ -2089,10 +2330,7 @@ fn draw_plugins(frame: &mut Frame, area: Rect, app: &App) {
         )));
     }
     text.push(Line::from(""));
-    text.push(Line::from(Span::styled(
-        "  Press ^P or esc to close.",
-        *DIM,
-    )));
+    text.push(Line::from(Span::styled("  Press esc to close.", *DIM)));
     let width = text.iter().map(Line::width).max().unwrap_or(40) as u16 + 2;
     let height = text.len() as u16 + 2;
     let popup = centered(area, width, height);
@@ -2145,7 +2383,7 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
             continue;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        if ctrl && key.code == KeyCode::Char('c') {
+        if ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('q')) {
             return 0;
         }
 
@@ -2193,23 +2431,55 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
             continue;
         }
 
-        // The help popup is modal too: it takes every key until F1 or Esc
-        // closes it, so typing never filters the list behind it.
-        if app.show_help {
+        // The command palette (^P) is modal too: up/down move, enter runs,
+        // esc closes, and every printable character narrows the filter -- the
+        // vscode command-palette shape. The palette lists every command with
+        // its key shorthand, so it doubles as the help.
+        if app.show_palette {
             match key.code {
-                KeyCode::Esc | KeyCode::F(1) => app.show_help = false,
+                KeyCode::Esc => {
+                    app.show_palette = false;
+                    app.palette_filter.clear();
+                }
+                KeyCode::Char('p') if ctrl => {
+                    app.show_palette = false;
+                    app.palette_filter.clear();
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    app.palette_sel = app.palette_sel.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if app.palette_sel + 1 < app.palette_matches().len() {
+                        app.palette_sel += 1;
+                    }
+                }
+                KeyCode::Enter => {
+                    let matches = app.palette_matches();
+                    if let Some(&(cmd, _, _)) = matches.get(app.palette_sel) {
+                        if !app.run_palette_cmd(*cmd) {
+                            return 0;
+                        }
+                    }
+                }
+                KeyCode::Backspace => {
+                    app.palette_filter.pop();
+                    app.palette_sel = 0;
+                }
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::ALT) => {
+                    app.palette_filter.push(c);
+                    app.palette_sel = 0;
+                }
                 _ => {}
             }
             continue;
         }
 
         // The plugins popup is modal too: up/down move, enter toggles, esc
-        // or ^P closes. The list itself is live (fetch() refreshes it while
+        // closes. The list itself is live (fetch() refreshes it while
         // the popup is open), so a toggle from the CLI shows here as well.
         if app.show_plugins {
             match key.code {
                 KeyCode::Esc => app.show_plugins = false,
-                KeyCode::Char('p') if ctrl => app.show_plugins = false,
                 KeyCode::Up | KeyCode::Char('k') => {
                     app.plugin_sel = app.plugin_sel.saturating_sub(1);
                 }
@@ -2225,65 +2495,14 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
         }
 
         // The global ops moved off plain letters: every printable character is
-        // a filter character now.
+        // a filter character now. Each binding runs the same method the
+        // ^P palette runs (COMMANDS names the shorthand).
         if ctrl {
             match key.code {
-                KeyCode::Char('d') if app.busy.is_none() => {
-                    app.status.clear();
-                    let tx = app.tx.clone();
-                    app.busy = Some("draining idle...".into());
-                    std::thread::spawn(move || {
-                        let socket = config::socket_path();
-                        let done = match api::call(
-                            &socket,
-                            json!({"op": "drain-idle"}),
-                            Duration::from_secs(120),
-                        ) {
-                            Ok(v) if api::is_ok(&v) => "drain idle: done".to_string(),
-                            Ok(v) => format!("drain idle: {}", api::err_of(&v)),
-                            Err(_) => {
-                                "drain idle needs the daemon: systemctl --user start los.service"
-                                    .to_string()
-                            }
-                        };
-                        let _ = tx.send(Msg::Done(done));
-                    });
-                }
-                KeyCode::Char('r') if app.busy.is_none() => {
-                    app.status.clear();
-                    let tx = app.tx.clone();
-                    app.busy = Some("restarting the router...".into());
-                    std::thread::spawn(move || {
-                        let socket = config::socket_path();
-                        let done = match api::call(
-                            &socket,
-                            json!({"op": "restart"}),
-                            Duration::from_secs(90),
-                        ) {
-                            Ok(v) if api::is_ok(&v) => "router restarted".to_string(),
-                            Ok(v) => format!("restart: {}", api::err_of(&v)),
-                            Err(e) => format!("restart: {e}"),
-                        };
-                        let _ = tx.send(Msg::Done(done));
-                    });
-                }
-                KeyCode::Char('u') if app.busy.is_none() => {
-                    // Restart the los daemon itself -- the way to pick up a
-                    // rebuilt binary (the footer's ^u offer). Not through the
-                    // control API: restarting it IS the point. The TUI keeps
-                    // running and reconnects on its next fetch.
-                    app.status.clear();
-                    let tx = app.tx.clone();
-                    app.busy = Some("restarting the los daemon...".into());
-                    std::thread::spawn(move || {
-                        let done = match config::restart_service(config::los_unit()) {
-                            Ok(()) => "los daemon restarted".to_string(),
-                            Err(e) => format!("could not restart the los daemon: {e}"),
-                        };
-                        let _ = tx.send(Msg::Done(done));
-                    });
-                }
-                KeyCode::Char('p') => app.open_plugins(),
+                KeyCode::Char('d') => app.cmd_drain(),
+                KeyCode::Char('r') => app.cmd_restart_router(),
+                KeyCode::Char('u') => app.cmd_restart_los(),
+                KeyCode::Char('p') => app.open_palette(),
                 _ => {}
             }
             continue;
@@ -2292,7 +2511,7 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
         let rows = app.rows();
         match key.code {
             KeyCode::Esc => {
-                // The help popup closes in its own modal branch above; here
+                // The palette closes in its own modal branch above; here
                 // esc only clears the filter, then the marks, then quits.
                 if !app.filter.is_empty() {
                     app.filter.clear();
@@ -2302,7 +2521,6 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                     return 0;
                 }
             }
-            KeyCode::F(1) => app.show_help = !app.show_help,
             KeyCode::Up => {
                 let i = app.visible_index();
                 if i > 0 {

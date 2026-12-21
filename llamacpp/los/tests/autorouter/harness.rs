@@ -338,6 +338,12 @@ pub fn start_router(upstream_port: u16, extra_env: &[(&str, &str)]) -> Router {
         .env("AUTOROUTER_DEFAULT", DEFAULT_MODEL)
         .env("AUTOROUTER_MAIN", MAIN)
         .env("AUTOROUTER_FAST", FAST)
+        // Hermetic: the daemon under test must not touch real hardware. A
+        // hardware addon (the keyboard LEDs) compiled into the binary
+        // would otherwise grab the device here -- and several tests run at
+        // once -- so no addon is started. See the LOS_NO_ADDONS note in
+        // daemon.rs.
+        .env("LOS_NO_ADDONS", "1")
         .env("HERDR_BIN_PATH", "/nonexistent/herdr");
     for (k, v) in extra_env {
         cmd.env(k, v);

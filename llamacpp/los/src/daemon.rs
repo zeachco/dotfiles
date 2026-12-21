@@ -87,9 +87,9 @@ pub struct SessionSpeed {
 /// One operation in flight, as the TUI shows it.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct OpInfo {
-    /// The model id; "" for the router-wide restart.
+    /// The model id; "" for the router-wide restart, stop and start.
     pub model: String,
-    /// loading | unloading | restarting
+    /// loading | unloading | restarting | stopping | starting
     pub phase: String,
     /// Unix seconds when it started -- the TUI shows the elapsed time.
     pub started: u64,
@@ -560,6 +560,8 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
             "drain" => drain(&d.url, false),
             "drain-idle" => drain(&d.url, true),
             "restart" => op_restart(&d),
+            "router-stop" => op_router_stop(&d),
+            "router-start" => op_router_start(&d),
             "snapshot" => op_snapshot(&d),
             "tts" => op_tts(&req),
             "check" => op_check(&d),
@@ -595,7 +597,7 @@ fn op_status(d: &Daemon) -> Value {
 }
 
 /// The compiled-in addons and their runtime state, in registration order:
-/// what the TUI's plugins popup (^P) and `los addons` list.
+/// what the TUI's ^P palette (plugins entry) and `los addons` list.
 fn op_addons(d: &Daemon) -> Value {
     let disabled = d.disabled.lock().unwrap();
     let addons: Vec<Value> = d
@@ -972,11 +974,16 @@ fn drain(url: &str, idle: bool) -> Value {
 }
 
 /// Restart the router daemon, reachable or not -- the way to bring back a router
-/// the header lists as unreachable, or to pick up an edited .ini. Every model is
+/// the header lists as unreachable, or to pick up an editable .ini. Every model is
 /// unloaded by this: in-flight requests die and all cached contexts are gone.
 fn restart_router() -> Result<(), String> {
     config::restart_service(config::router_unit())?;
-    // Wait for the router to answer again (the old menu waited up to 30 s).
+    wait_router_up("restart")
+}
+
+/// Wait for the router to answer /v1/models again (the old menu waited up to
+/// 30 s). `after` names the action in the error (restart, start).
+fn wait_router_up(after: &str) -> Result<(), String> {
     let url = config::router_url();
     for _ in 0..60 {
         if router::list(&url, Duration::from_secs(2)).is_some() {
@@ -984,7 +991,47 @@ fn restart_router() -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-    Err("the router did not answer /v1/models within 30 s of the restart".into())
+    Err(format!(
+        "the router did not answer /v1/models within 30 s of the {after}"
+    ))
+}
+
+/// Stop the router unit. The los daemon itself keeps running by design: it
+/// records the intent and replays it when the router comes back (see the
+/// replay triggers). Stopping an already-stopped router is a success.
+fn op_router_stop(d: &Daemon) -> Value {
+    d.op_begin("", "stopping");
+    let result = config::stop_service(config::router_unit());
+    d.op_end("");
+    match result {
+        Ok(()) => {
+            log(&format!("op: stop {} -> ok", config::router_unit()));
+            api::ok_reply()
+        }
+        Err(e) => {
+            log(&format!("op: stop FAILED: {e}"));
+            api::error_reply(e)
+        }
+    }
+}
+
+/// Start the router unit and wait for it to answer again, like the restart
+/// op. Starting an already-running router is a success.
+fn op_router_start(d: &Daemon) -> Value {
+    d.op_begin("", "starting");
+    let result =
+        config::start_service(config::router_unit()).and_then(|()| wait_router_up("start"));
+    d.op_end("");
+    match result {
+        Ok(()) => {
+            log(&format!("op: start {} -> ok", config::router_unit()));
+            api::ok_reply()
+        }
+        Err(e) => {
+            log(&format!("op: start FAILED: {e}"));
+            api::error_reply(e)
+        }
+    }
 }
 
 pub fn run() -> i32 {
@@ -996,7 +1043,7 @@ pub fn run() -> i32 {
         socket.display()
     ));
     // The disabled set first: the addon startup below consults it, and the
-    // prefs file is the user's intent (the TUI's ^P popup, `los addon ...
+    // prefs file is the user's intent (the TUI's ^P palette, `los addon ...
     // on|off`), so a disable survives this restart.
     let disabled = Mutex::new(state::read_disabled_addons());
     let addons = {
@@ -1004,7 +1051,18 @@ pub fn run() -> i32 {
         // built without them). A start() failure disables that addon and is
         // logged: the daemon runs on without it. Addons the prefs file
         // disables are not started at all.
-        let addons = addons::registry();
+        //
+        // LOS_NO_ADDONS is the hermetic-test escape hatch: the autorouter suite
+        // spawns this daemon against a fake upstream and must not touch real
+        // hardware (the keyboard LEDs), so it sets this and starts no
+        // addon at all. On a normal box the variable is unset and every
+        // compiled-in addon starts as usual.
+        let addons: Vec<Box<dyn addons::HardwareAddon>> =
+            if std::env::var_os("LOS_NO_ADDONS").is_some() {
+                Vec::new()
+            } else {
+                addons::registry()
+            };
         for a in &addons {
             if disabled.lock().unwrap().contains(a.name()) {
                 log(&format!("addon {} disabled (preference)", a.name()));

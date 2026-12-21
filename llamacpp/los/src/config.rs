@@ -391,6 +391,80 @@ pub fn restart_service(unit: &str) -> Result<(), String> {
         }
     }
 }
+
+/// Stop a service unit: the systemd user unit on Linux, the launchd agent on
+/// macOS. `launchctl bootout` on a label that was never loaded exits 113
+/// ("Could not find specified service") -- for a stop that means "already
+/// stopped", so it counts as success, not a failure.
+pub fn stop_service(unit: &str) -> Result<(), String> {
+    if is_mac() {
+        let target = launchd_target(unit);
+        let out = std::process::Command::new("launchctl")
+            .args(["bootout", &target])
+            .output()
+            .map_err(|e| format!("launchctl: {e}"))?;
+        match out.status.code() {
+            Some(0) | Some(113) => Ok(()),
+            _ => Err(format!("launchctl bootout {target} failed")),
+        }
+    } else {
+        let status = std::process::Command::new("systemctl")
+            .args(["--user", "stop", unit])
+            .status()
+            .map_err(|e| format!("systemctl: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("systemctl --user stop {unit} failed"))
+        }
+    }
+}
+
+/// Start a stopped service unit: the systemd user unit on Linux, the launchd
+/// agent on macOS. `bootstrap` reads the installed plist from disk; a job that
+/// is already loaded is already running, which for a start is a success.
+pub fn start_service(unit: &str) -> Result<(), String> {
+    if is_mac() {
+        let target = launchd_target(unit);
+        // The label is the part after the last '/', the plist carries it.
+        let label = target.rsplit('/').next().unwrap_or(unit);
+        let plist = home()
+            .join("Library/LaunchAgents")
+            .join(format!("{label}.plist"));
+        if !plist.exists() {
+            return Err(format!("no launchd agent at {}", plist.display()));
+        }
+        let domain = format!("gui/{}", uid());
+        let out = std::process::Command::new("launchctl")
+            .args(["bootstrap", &domain, &plist.to_string_lossy()])
+            .output()
+            .map_err(|e| format!("launchctl: {e}"))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        // Bootstrap fails when the job is already loaded: for a start that
+        // means it is already running, so it is a success, not a failure.
+        let stderr = String::from_utf8_lossy(&out.stderr).to_lowercase();
+        if stderr.contains("already") || stderr.contains("input/output error") {
+            return Ok(());
+        }
+        Err(format!(
+            "launchctl bootstrap {} failed: {}",
+            plist.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    } else {
+        let status = std::process::Command::new("systemctl")
+            .args(["--user", "start", unit])
+            .status()
+            .map_err(|e| format!("systemctl: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("systemctl --user start {unit} failed"))
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -70,13 +70,15 @@ the whole tick is a handful of small requests.
 | `los delete <model>` | Delete a model's files from disk (frees space): unload first when resident, delete the files the card's `--model` names (whole model directory, shard siblings, or the single file), remove the model's section from the preset ini (the router serves every section even without a file), then rescan the router's list. The fetch script's line stays: a re-run of the fetch brings the model back. The TUI's enter menu offers the same behind a confirmation. |
 | `los drain [--idle]` | Unload everything resident / everything not generating (+ Kokoro when idle). |
 | `los check` | The preset ini's sections vs the router's live ids. Dead section: fails. Sectionless model: informational. |
+| `los stop` | Stop the router unit. The los daemon keeps running by design: it records the intent and replays the resident set when the router comes back. |
+| `los start` | Start the router unit and wait until it answers; the replay then brings the resident models back on its own. |
 | `los restart` | Restart the router unit, reachable or not; waits for it to answer. |
 | `los snapshot` | Record the resident ids right now. |
 | `los tts [status\|load\|unload\|speak TEXT]` | The resident Kokoro TTS. |
 | `los serve [args]` | Run the router in the FOREGROUND (the old `los-server`), for dev runs on another port/build. |
 | `los herdr startup` | The herdr plugin's once-per-session hook: open the monitoring tab unless a `resources` agent exists. |
 | `los addons` | The compiled-in addons and their state (on/off). |
-| `los addon <name> on\|off` | Enable or disable one addon (the TUI's ^P popup toggles the same thing; the state persists across daemon restarts). |
+| `los addon <name> on\|off` | Enable or disable one addon (the TUI's ^P command palette opens the same toggles; the state persists across daemon restarts). |
 
 Client behavior: every verb asks the daemon first (one process drives the box,
 one load gate). When the daemon is not there, the read-only verbs and
@@ -249,6 +251,8 @@ Unix socket: `$XDG_RUNTIME_DIR/los.sock`, else `/tmp/los-<uid>.sock`, else
 {"op":"drain"}                                   -> {"ok":true,"drained":N}
 {"op":"drain-idle"}                              -> {"ok":true,"drained":N}
 {"op":"restart"}                                 -> {"ok":true}                    // waits for :7070
+{"op":"router-stop"}                             -> {"ok":true}                    // systemctl --user stop / launchctl bootout
+{"op":"router-start"}                            -> {"ok":true}                    // waits for :7070
 {"op":"snapshot"}                                -> {"ok":true,"resident":[...]}
 {"op":"tts","action":"status|load|unload"}       -> {"ok":true,"tts":{...}}
 {"op":"check"}                                   -> {"ok":true,"dead":[],"sectionless":[]}
@@ -315,10 +319,16 @@ model loaded or unloaded, shows up within a second without the TUI asking.
   the list title shows the active filter), `↑/↓` move, Home/End top/bottom,
   `tab` mark, `enter` opens the selected model's action menu or toggles the
   marked batch (every mark, even the ones a filter hides), `^D` drain idle,
-  `^R` restart, `^U` restart the los daemon, `^P` the plugins popup (enable/
-  disable the compiled-in addons; enter toggles, the state persists), `F1`
-  help, `esc` clears the filter/marks and then quits, `ctrl-c` quits. Marks
-  are keyed by model id and survive refreshes.
+  `^R` restart the router, `^U` restart the los daemon, `^Q`/`^C` quit,
+  `esc` clears the filter/marks and then quits. Marks are keyed by model id
+  and survive refreshes.
+- **Command palette (`^P`):** the vscode-style command list — every command
+  the TUI has, with its key shorthand, in one popup. Type to filter, `↑/↓`
+  move, `enter` runs. It replaced the old F1 help: every binding is
+  discoverable from here. Entries: stop the router, start the router
+  (`los stop`/`los start` behind the scenes), restart the router (`^R`),
+  drain idle (`^D`), restart the los daemon (`^U`), plugins (the addons
+  popup), quit (`esc`/`^C`/`^Q`). There is no F1 binding any more.
 - **Action menu (`enter` on a row):** load or unload, plus three autorouter
   actions for a model row — "set as the auto default", "auto-load on/off",
   "in/out of auto-lama" — plus "delete files", which frees the model's disk

@@ -603,7 +603,63 @@ fn direct_drain(idle: bool, url: &str, with_tts: bool) -> Result<Value, String> 
     }
 }
 
-// ---- restart / snapshot / check -----------------------------------------------------
+// ---- stop / start / restart / snapshot / check ----------------------------------------
+
+/// Stop the router unit. The los daemon keeps running: it replays the resident
+/// set when the router comes back (see specs/los.md).
+pub fn stop(_args: &[String]) -> i32 {
+    match call(json!({"op": "router-stop"}), Duration::from_secs(60)) {
+        Ok(v) if api::is_ok(&v) => {
+            println!("stopped {}", config::router_unit());
+            0
+        }
+        Ok(v) => {
+            eprintln!("los stop: {}", api::err_of(&v));
+            1
+        }
+        Err(_) => {
+            // No daemon: stop the unit directly.
+            match config::stop_service(config::router_unit()) {
+                Ok(()) => {
+                    println!("stopped {}", config::router_unit());
+                    0
+                }
+                Err(e) => {
+                    eprintln!("los stop: {e}");
+                    1
+                }
+            }
+        }
+    }
+}
+
+/// Start the router unit and wait until it answers. The daemon's replay then
+/// brings the resident models back on its own.
+pub fn start(_args: &[String]) -> i32 {
+    match call(json!({"op": "router-start"}), Duration::from_secs(90)) {
+        Ok(v) if api::is_ok(&v) => {
+            println!("started {}", config::router_unit());
+            0
+        }
+        Ok(v) => {
+            eprintln!("los start: {}", api::err_of(&v));
+            1
+        }
+        Err(_) => {
+            // No daemon: start the unit directly.
+            match config::start_service(config::router_unit()) {
+                Ok(()) => {
+                    println!("started {}", config::router_unit());
+                    0
+                }
+                Err(e) => {
+                    eprintln!("los start: {e}");
+                    1
+                }
+            }
+        }
+    }
+}
 
 pub fn restart(_args: &[String]) -> i32 {
     match call(json!({"op": "restart"}), Duration::from_secs(90)) {
@@ -957,7 +1013,10 @@ pub fn overlay(args: &[String]) -> i32 {
         eprintln!("usage: los overlay <event>");
         return 1;
     }
-    match call(json!({"op": "overlay", "event": args[0]}), Duration::from_secs(5)) {
+    match call(
+        json!({"op": "overlay", "event": args[0]}),
+        Duration::from_secs(5),
+    ) {
         Ok(v) if api::is_ok(&v) => {
             println!("overlay {} sent", args[0]);
             0

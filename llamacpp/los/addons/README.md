@@ -138,8 +138,8 @@ to keep stable.
 ## Runtime enable/disable
 
 Build-time features decide what is COMPILED IN; the daemon decides what is
-RUNNING. The TUI's plugins popup (**^P**) and the CLI toggle individual
-addons without a rebuild:
+RUNNING. The TUI's command palette (**^P** → "plugins") and the CLI toggle
+individual addons without a rebuild:
 
 ```
 los addons                     # the compiled-in addons and their state
@@ -147,8 +147,8 @@ los addon framework-rgb off    # stop it (the ring goes to its off state)
 los addon framework-rgb on     # start it again
 ```
 
-In the TUI, **^P** opens the plugins popup: up/down to move, enter to toggle,
-esc to close. The popup's list is live — a toggle from the CLI (or another
+In the TUI, **^P** opens the command palette; its "plugins" entry opens the
+addons popup: up/down to move, enter to toggle, esc to close. The popup's list is live — a toggle from the CLI (or another
 client) shows there too.
 
 How it works, and what an addon must do to take part:
