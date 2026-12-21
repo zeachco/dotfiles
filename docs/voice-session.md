@@ -185,6 +185,8 @@ and before the line is written. A missing words file means no corrections.
 - Short mention first, then the answer. Do not rephrase everything the user said.
 - In voice mode the answer is spoken: one or two sentences of plain prose. No markdown,
   no code blocks, no file paths. Do the work first, then say what you did.
+- If a new request arrives while the previous task is still being finished, the agent
+  says it is finishing the first task first, then takes up the new request.
 
 ## Echo
 
