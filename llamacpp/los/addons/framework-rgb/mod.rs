@@ -432,7 +432,11 @@ fn voice_color(state: VoiceOverlay, elapsed: Duration) -> Option<u32> {
                 None
             } else {
                 let half = elapsed.as_millis() / VOICE_FLASH_HALF.as_millis();
-                Some(if half.is_multiple_of(2) { VOICE_WHITE } else { OFF })
+                Some(if half.is_multiple_of(2) {
+                    VOICE_WHITE
+                } else {
+                    OFF
+                })
             }
         }
     }
@@ -645,8 +649,7 @@ mod tests {
     }
 
     #[test]
-    fn the_voice_overlay_sequence_is_blue_then_two_white_flashes()
-    {
+    fn the_voice_overlay_sequence_is_blue_then_two_white_flashes() {
         use std::time::Duration as D;
         // Listening: solid blue until the expiry (a crashed sender can never
         // freeze the ring).
@@ -661,7 +664,10 @@ mod tests {
         let flashing = VoiceOverlay::Flashing(Instant::now());
         assert_eq!(voice_color(flashing, D::ZERO), Some(VOICE_WHITE));
         assert_eq!(voice_color(flashing, D::from_millis(200)), Some(OFF));
-        assert_eq!(voice_color(flashing, D::from_millis(400)), Some(VOICE_WHITE));
+        assert_eq!(
+            voice_color(flashing, D::from_millis(400)),
+            Some(VOICE_WHITE)
+        );
         assert_eq!(voice_color(flashing, D::from_millis(600)), Some(OFF));
         assert_eq!(voice_color(flashing, D::from_millis(800)), None);
     }
