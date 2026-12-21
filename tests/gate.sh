@@ -2,9 +2,9 @@
 # The repo's verification gate, in one place.
 #
 # Syntax-checks every language this repo ships (bash AND zsh for the files the
-# login shell sources), lints the shell files with shellcheck and the Python
-# files with ruff, parses the JSON/TOML config files it stows, and optionally
-# runs the test suites. Every complexity pass ran these checks by hand;
+# login shell sources), lints the shell files with shellcheck, the Rust crate
+# with clippy and the Python files with ruff, parses the JSON/TOML config files
+# it stows, and optionally runs the test suites. Every complexity pass ran these checks by hand;
 # CI (.github/workflows/ci.yml) calls this script, so local and CI verify the
 # same thing.
 #
@@ -104,8 +104,21 @@ if command -v cargo >/dev/null 2>&1; then
   cargo check --quiet --manifest-path "$crate/Cargo.toml" --all-targets \
     --features framework-rgb --features echo 2>/dev/null \
     || { echo "CARGO FAIL: $crate (addons)"; fails=$((fails + 1)); }
+  # clippy is the Rust lint tier, the same role shellcheck and ruff play for
+  # the other languages: warning level, the repo is clean at it, so a new
+  # warning is a new failure. -D warnings turns warnings into a non-zero exit.
+  # One run with the addon features on covers core and addons -- the features
+  # only add code here, so it cannot hide anything the plain sweep would catch.
+  cargo clippy --quiet --manifest-path "$crate/Cargo.toml" --all-targets \
+    --features framework-rgb --features echo -- -D warnings >/dev/null 2>&1 \
+    || {
+      echo "CLIPPY FAIL: $crate (missing component? rustup component add clippy)"
+      cargo clippy --manifest-path "$crate/Cargo.toml" --all-targets \
+        --features framework-rgb --features echo -- -D warnings 2>&1 | head -n 20
+      fails=$((fails + 1))
+    }
 else
-  echo "SKIP: cargo not found -- the rust fmt/check sweep needs it"
+  echo "SKIP: cargo not found -- the rust fmt/check/clippy sweep needs it"
 fi
 
 # --- lua -----------------------------------------------------------------

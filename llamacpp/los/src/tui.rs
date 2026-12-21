@@ -2520,10 +2520,10 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                 }
                 KeyCode::Enter => {
                     let matches = app.palette_matches();
-                    if let Some((cmd, _, _)) = matches.get(app.palette_sel) {
-                        if !app.run_palette_cmd(*cmd) {
-                            return 0;
-                        }
+                    if let Some((cmd, _, _)) = matches.get(app.palette_sel)
+                        && !app.run_palette_cmd(*cmd)
+                    {
+                        return 0;
                     }
                 }
                 KeyCode::Backspace => {
