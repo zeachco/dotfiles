@@ -61,7 +61,7 @@
   },
   "followUpMode": "all",
   "httpIdleTimeoutMs": 300000,
-  "hideThinkingBlock": true,
+  "hideThinkingBlock": false,
   "markdown": {
     "mermaid": "streaming"
   },
