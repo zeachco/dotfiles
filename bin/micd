@@ -5,7 +5,9 @@ Why: bin/listen already streams timestamped speech-to-text, but every consumer
 had to start it themselves, and an always-on mic transcribes everything —
 including kitchen noise and Whisper's hallucinations. micd keeps ONE listen
 running for the whole session and only forwards lines that start with a wake
-phrase ("hey bob", "jarvis", ...) into a timestamped buffer an LLM can query.
+phrase ("hey bob", "jarvis", ...) into a timestamped buffer an LLM can query
+($XDG_RUNTIME_DIR/audio-mode.wake.txt, private to your user) and pi's voice
+extension tails, so `/voice on` in pi wakes the agent on "hey jarvis ...".
 Everything else never enters the buffer, so noise and video chatter stay out.
 
     micd                 run the daemon (tray icon)
@@ -23,7 +25,8 @@ polls it and answers in $XDG_RUNTIME_DIR/micd.ack. Ops:
 
 Gated lines go to TWO places: the local buffer (~/.local/state/micd/transcript.log,
 for `micd query`) and the wake file ($AUDIO_MODE_WAKE, default
-/tmp/audio-mode.wake.txt) that pi's voice extension tails, so `/voice on` in pi
+$XDG_RUNTIME_DIR/audio-mode.wake.txt -- private to your user, not world-readable
+/tmp) that pi's voice extension tails, so `/voice on` in pi
 wakes the agent on "hey jarvis ...". micd is the ONE listener: do not also run
 bin/audio-mode -- two listeners fight for the microphone.
 
@@ -64,7 +67,9 @@ STATE_FILE = os.path.join(RUN_DIR, "micd.state")
 STATS_FILE = os.path.join(RUN_DIR, "micd.stats")
 # The pi voice extension (/voice on) tails this file; gated lines are copied
 # here so one listener feeds both the buffer and the agent.
-WAKE_FILE = os.environ.get("AUDIO_MODE_WAKE") or "/tmp/audio-mode.wake.txt"
+# It lives in $XDG_RUNTIME_DIR (mode 700), NOT /tmp: the wake file carries
+# verbatim speech, and /tmp files are world-readable by default.
+WAKE_FILE = os.environ.get("AUDIO_MODE_WAKE") or os.path.join(RUN_DIR, "audio-mode.wake.txt")
 CMD_FILE = os.path.join(RUN_DIR, "micd.cmd")
 ACK_FILE = os.path.join(RUN_DIR, "micd.ack")
 # Conversation windows, same idea as the old bin/audio-mode: whisper splits a

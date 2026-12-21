@@ -52,7 +52,9 @@ sentence through:
 
 Passing lines go to two places: the buffer
 (`~/.local/state/micd/transcript.log`, read by `micd query`) and the wake file
-(`$AUDIO_MODE_WAKE`, default `/tmp/audio-mode.wake.txt`). The wake file is what pi's
+(`$AUDIO_MODE_WAKE`, default `$XDG_RUNTIME_DIR/audio-mode.wake.txt`; the wake file
+carries verbatim speech, so it lives in the private runtime dir, not world-readable
+`/tmp`). The wake file is what pi's
 voice extension tails, so `/voice on` in pi works with micd running.
 
 Everything else is transcribed but dropped. Kitchen noise, video chatter, and Whisper

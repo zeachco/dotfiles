@@ -26,7 +26,9 @@ import { closeSync, openSync, readSync, statSync, writeFileSync } from "node:fs"
 import { execFile } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-const WAKE_FILE = process.env.AUDIO_MODE_WAKE || "/tmp/audio-mode.wake.txt";
+const WAKE_FILE =
+	process.env.AUDIO_MODE_WAKE ||
+	`${process.env.XDG_RUNTIME_DIR || "/tmp"}/audio-mode.wake.txt`;
 const POLL_MS = 300;
 /** Quiet time that ends one utterance. Whisper already splits at ~0.7 s pauses. */
 const QUIET_MS = 1200;
