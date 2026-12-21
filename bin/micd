@@ -29,6 +29,7 @@ bin/listen runtime. Tray host: any StatusNotifierWatcher (Omarchy's Quickshell).
 """
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -48,10 +49,11 @@ STATE_FILE = os.path.join(RUN_DIR, "micd.state")
 STATS_FILE = os.path.join(RUN_DIR, "micd.stats")
 
 DEFAULT_CONFIG = {
-    # A transcript line is buffered only when it starts with one of these
-    # (case-insensitive). Anything else — noise, video, hallucinations — is
-    # transcribed but dropped, never reaching the LLM-facing buffer.
+    # A transcript line is buffered when one of these wake phrases appears in
+    # its first few words (case-insensitive). Anything else — noise, video,
+    # hallucinations — is transcribed but dropped, never reaching the buffer.
     "wake_phrases": ["hey bob", "computer", "jarvis", "please tell me"],
+    "wake_window": 5,   # how many leading words to scan for a wake phrase
     "record": True,
 }
 
@@ -66,6 +68,8 @@ def load_config():
             cfg["wake_phrases"] = [str(p).strip().lower() for p in user["wake_phrases"] if str(p).strip()]
         if isinstance(user.get("record"), bool):
             cfg["record"] = user["record"]
+        if isinstance(user.get("wake_window"), int):
+            cfg["wake_window"] = user["wake_window"]
     except (FileNotFoundError, ValueError, OSError):
         pass
     return cfg
@@ -163,6 +167,7 @@ class CpuMeter:
 class MicDaemon:
     def __init__(self):
         self.cfg = load_config()
+        self.wake_window = self.cfg.get("wake_window", 5)
         self.proc = None            # the bin/listen child
         self.listen_pid = 0
         self.recording = self.cfg.get("record", True)
@@ -223,7 +228,16 @@ class MicDaemon:
             end = low.find("]")
             if end != -1:
                 low = low[end + 1:].lstrip()
-        return any(low.startswith(w) for w in self.cfg["wake_phrases"])
+        # Look for a wake phrase anywhere in the first few words, not just at
+        # the very start, so "hey jarvis ...", "okay jarvis ..." and a bare
+        # "jarvis ..." all hit. The word-boundary check avoids "jarvison".
+        window = " ".join(low.split()[: self.wake_window])
+        if not window:
+            return False
+        return any(
+            re.search(r"(?<![a-z0-9])" + re.escape(w) + r"(?![a-z0-9])", window)
+            for w in self.cfg["wake_phrases"]
+        )
 
     def _handle_line(self, line):
         if not line.strip():

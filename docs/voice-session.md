@@ -24,8 +24,31 @@ the chime, so noise fragments (". . . .") and single words ("you") stay quiet. T
 tell your voice from a video playing through the speakers, so a phrase like "thanks for
 watching" still chimes; raise `AUDIO_MODE_MIN_WORDS` to filter more, or pause the video.
 
-The agent is not woken by audio. It reads the new transcript lines when the next user
-message arrives, then answers. In audio mode every reply is spoken, not typed:
+## Wake words
+
+Only speech addressed to the agent reaches it. A line passes when its first word is
+`hey`, `hello` or `jarvis` (any case, punctuation ignored): "Hey Jarvis, can you tell me
+the time?" and "hey what's the time" pass, "Bob, can you tell me the time" does not.
+Whisper splits a sentence at a pause, so a line within `AUDIO_MODE_FOLLOW_S` seconds
+(default 4) of a passing line also passes, if it has at least `AUDIO_MODE_MIN_WORDS`
+words. `AUDIO_MODE_WAKE_WORDS` changes the list; empty turns the filter off.
+
+The full transcript keeps every line. Passing lines are also copied to the wake file
+(`/tmp/audio-mode.wake.txt`), and only they chime. Check the filter with
+`bin/audio-mode --check-wake < lines.txt`.
+
+## Voice wakes the agent (pi)
+
+In pi, type `/voice on` in one pane. The voice extension
+(`configs/pi/.pi/agent/extensions/voice.ts`) watches the wake file and sends each new
+utterance as a user message, `[voice #3 #4] hey jarvis what time is it`. Lines that
+arrive within 1.2 s of each other are one message. If the agent is busy, the message
+waits as a follow-up. `/voice off` stops it. It is off by default and per pane, so other
+panes and subagents never answer.
+
+Without `/voice on`, the agent is not woken by audio. It reads the new transcript lines
+when the next user message arrives, then answers. In audio mode every reply is spoken,
+not typed:
 
 - in pi: the `say` tool (Kokoro, with the system TTS fallback)
 - outside pi: `bin/ai-say`
@@ -47,8 +70,20 @@ cannot tell the difference; the agent can.
 
 ## Transcript lines
 
-Every line carries a `[HH:MM:SS]` prefix (added in `bin/listen`, commit 856e389), so
-utterances can be matched to replies that arrive late.
+Every line carries a `[HH:MM:SS #N]` prefix (added in `bin/listen`, commit 856e389), so
+utterances can be matched to replies that arrive late. `#N` is a session-wide line id:
+the counter in `${XDG_RUNTIME_DIR:-/tmp}/listen-counter` survives `listen` restarts
+(mic switches respawn it), so ids stay unique.
+
+## Custom words
+
+Whisper mishears some words the same way every time (`log` becomes `Lug`). Fix them
+with a correction map, one `Heard=Correct` pair per line in
+`~/.config/listen/words.txt` (`#` comments allowed), or inline with
+`LISTEN_WORD_REPLACEMENTS='Lug=Log;...'` (`;` between pairs). Matching is
+whole-word/phrase and case-insensitive, and the case is carried over (`Lug` to `Log`,
+`LUG` to `LOG`; longer phrases win). `bin/listen` applies the map after transcription
+and before the line is written. A missing words file means no corrections.
 
 ## Reply style
 
@@ -58,6 +93,14 @@ utterances can be matched to replies that arrive late.
 
 ## Echo
 
+- While audio-mode runs, pi's `say` tool mutes the default microphone during playback
+  (plus 0.4 s), then unmutes it. A microphone you muted yourself stays muted. You
+  cannot interrupt the agent while it speaks. If pi dies in the middle of a reply, the
+  microphone can stay muted: `pactl set-source-mute @DEFAULT_SOURCE@ 0`.
+
 - PipeWire `module-echo-cancel` muted the whole microphone on this box (tested 2026-12-20).
   Do not reuse that recipe. Filter the assistant's own speech at the text level instead:
-  ignore transcript lines that match what the assistant just said.
+  ignore transcript lines that match what the assistant just said, then erase them by
+  id with `bin/audio-mode --erase-id N`. Erasing blanks the line in place
+  (`[HH:MM:SS #N] (erased)`), so the line count stays and the chime watcher does not
+  lose sync.

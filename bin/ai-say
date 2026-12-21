@@ -49,7 +49,9 @@ import time
 
 HOME = os.path.expanduser("~")
 KOKORO_PYTHON = os.environ.get("KOKORO_PYTHON") or os.path.join(HOME, ".local/share/kokoro-tts/bin/python")
-VOICE = os.environ.get("KOKORO_VOICE") or "af_heart"
+# Unset = no preference: the daemon speaks with its own configured default (its
+# KOKORO_VOICE), so one setting in kokoro-tts.service covers every client.
+VOICE = os.environ.get("KOKORO_VOICE")
 
 
 def _kokoro_socket():
@@ -488,7 +490,10 @@ def daemon_speak(text, pcm_out):
         # allow_load:false by default: the daemon must not load the model between our
         # status probe and this speak either (it answers a JSON line instead of PCM,
         # which we turn into DaemonRefusal).
-        s.sendall((json.dumps({"op": "speak", "text": text, "voice": VOICE, "allow_load": ALLOW_LOAD}) + "\n").encode())
+        req = {"op": "speak", "text": text, "allow_load": ALLOW_LOAD}
+        if VOICE:
+            req["voice"] = VOICE
+        s.sendall((json.dumps(req) + "\n").encode())
         s.shutdown(socket.SHUT_WR)
         first = True
         while True:
@@ -533,7 +538,9 @@ def run_in_process(texts, from_argv):
         print("Kokoro is not installed. Run ~/dotfiles/setup.sh, or by hand:", file=sys.stderr)
         print("  python3.11 -m venv ~/.local/share/kokoro-tts && ~/.local/share/kokoro-tts/bin/pip install 'torch==2.5.1+cpu' --index-url https://download.pytorch.org/whl/cpu && ~/.local/share/kokoro-tts/bin/pip install kokoro soundfile 'transformers<4.50'", file=sys.stderr)
         sys.exit(1)
-    env = dict(os.environ, KOKORO_VOICE=VOICE)
+    env = dict(os.environ)
+    if VOICE:
+        env["KOKORO_VOICE"] = VOICE
     if from_argv:
         env["KOKORO_TEXT"] = texts[0]
     speak = subprocess.Popen([KOKORO_PYTHON, KOKORO_SPEAK],
@@ -573,7 +580,8 @@ def collect_texts():
 
 def main():
     texts, from_argv = collect_texts()
-    os.environ["KOKORO_VOICE"] = VOICE
+    if VOICE:
+        os.environ["KOKORO_VOICE"] = VOICE
     # The model was downloaded during setup; keep normal speech fully local and quiet.
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
 

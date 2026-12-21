@@ -163,6 +163,8 @@ if [ "${1:-}" = "--tests" ]; then
   python3 -B tests/ai-say/test_ai_say.py || fails=$((fails + 1))
   echo "== tests/discover (llamacpp-discover.ts sanitisation; node type stripping) =="
   node --test tests/discover/ || fails=$((fails + 1))
+  echo "== tests/voice (audio-mode wake filter + voice.ts wake file -> messages; no mic, fake pi) =="
+  node --test tests/voice/ || fails=$((fails + 1))
   echo "== tests/gwshare (ARP takeover wire format) =="
   python3 -B tests/gwshare/test_arp_takeover.py || fails=$((fails + 1))
   echo "== llamacpp/los request path (slot lease arbiter + routing contract; fake upstream + spawned router; Rust) =="

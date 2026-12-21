@@ -18,6 +18,10 @@
 #   LISTEN_MIC_CMD  override capture command (must emit raw 16k s16le mono)
 #   LISTEN_SILENCE_MS   pause that ends an utterance (default 700)
 #   LISTEN_MAX_UTTERANCE_S  long-speech cut (default 25)
+#   LISTEN_WORDS_FILE   custom word corrections, one `Heard=Correct` per line
+#                       (default ~/.config/listen/words.txt; missing file = no corrections)
+#   LISTEN_WORD_REPLACEMENTS  same corrections inline, `Heard=Correct` pairs split by `;`
+#   LISTEN_COUNTER_FILE line-id counter (default ${XDG_RUNTIME_DIR:-/tmp}/listen-counter)
 # Mock knobs: LISTEN_MAX_WORDS (default 100), LISTEN_CHUNK (words per flush, default 4),
 #             LISTEN_DELAY (seconds between words, default 0.08)
 
@@ -35,6 +39,7 @@ case "$LISTEN_PROVIDER" in
     fi
     "$LISTEN_PYTHON" -c '
 import os
+import re
 import select
 import subprocess
 import sys
@@ -55,6 +60,73 @@ err = sys.stderr
 print(f"listen: loading whisper model {model_name!r} ...", file=err)
 model = WhisperModel(model_name, device="cpu", compute_type="int8")
 print("listen: listening (Ctrl+C to stop)", file=err)
+
+# Custom word corrections: `heard=correct` pairs from LISTEN_WORD_REPLACEMENTS
+# (split by `;`) and from LISTEN_WORDS_FILE (one pair per line, `#` comments
+# allowed). Matching is whole-word/phrase and case-insensitive; the case of
+# the heard text is carried over (Lug -> Log, LUG -> LOG). Longer phrases
+# are matched first so `log file` wins over `log`.
+def _parse_pair(text):
+    heard, sep, correct = text.partition("=")
+    heard, correct = heard.strip(), correct.strip()
+    return (heard, correct) if sep and heard and correct else None
+
+def _load_replacements():
+    pairs = []
+    for part in os.environ.get("LISTEN_WORD_REPLACEMENTS", "").split(";"):
+        pair = _parse_pair(part)
+        if pair:
+            pairs.append(pair)
+    words_file = os.environ.get("LISTEN_WORDS_FILE") or os.path.expanduser(
+        "~/.config/listen/words.txt")
+    try:
+        with open(words_file) as fh:
+            for raw in fh:
+                raw = raw.split("#", 1)[0]
+                pair = _parse_pair(raw)
+                if pair:
+                    pairs.append(pair)
+    except OSError:
+        pass
+    pairs.sort(key=lambda p: -len(p[0]))
+    return [(re.compile(r"\b" + re.escape(heard) + r"\b", re.IGNORECASE), correct)
+            for heard, correct in pairs]
+
+REPLACEMENTS = _load_replacements()
+
+def apply_replacements(text):
+    for pattern, correct in REPLACEMENTS:
+        def sub(m):
+            word = m.group(0)
+            if word.isupper():
+                return correct.upper()
+            if word.islower():
+                return correct.lower()
+            if word[:1].isupper():
+                return correct[:1].upper() + correct[1:]
+            return correct
+        text = pattern.sub(sub, text)
+    return text
+
+# Line ids: a counter that survives listen restarts (mic switches respawn
+# listen), so every emitted line keeps a unique `#N` for its whole session.
+# audio-mode --erase-id N uses it to blank echo lines in place.
+COUNTER_FILE = os.environ.get("LISTEN_COUNTER_FILE") or os.path.join(
+    os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "listen-counter")
+
+def next_line_id():
+    try:
+        with open(COUNTER_FILE) as fh:
+            n = int(fh.read() or 0)
+    except (OSError, ValueError):
+        n = 0
+    n += 1
+    try:
+        with open(COUNTER_FILE, "w") as fh:
+            fh.write(str(n))
+    except OSError:
+        pass
+    return n
 
 def mic_candidates():
     cands = []
@@ -132,8 +204,12 @@ def transcribe(audio):
     segments, _ = model.transcribe(audio, language=language, beam_size=1, vad_filter=False)
     return " ".join(seg.text.strip() for seg in segments).strip()
 
-def emit(text):
-    sys.stdout.write(time.strftime("[%H:%M:%S] ") + text + "\n")
+# The `[HH:MM:SS]` stamp is when the speech STARTED, not when the line is written:
+# a 10 s answer is written about 11 s after it began, and bin/audio-mode compares
+# the start against its reply window. `started` is wall-clock seconds.
+def emit(text, started):
+    stamp = time.strftime("[%H:%M:%S", time.localtime(started)) + f" #{next_line_id()}] "
+    sys.stdout.write(stamp + apply_replacements(text) + "\n")
     sys.stdout.flush()
 
 vad_opts = VadOptions(
@@ -150,13 +226,17 @@ tail_samples = int(SR * silence_s)
 try:
     for raw in audio_stream():
         buffer = np.concatenate([buffer, to_float32(raw)])
+        # The last buffer sample was captured about now (the mic is real time),
+        # so sample i was captured (len - i) / SR seconds ago.
+        arrived = time.time()
+        at = lambda i: arrived - (len(buffer) - i) / SR
         stamps = get_speech_timestamps(buffer, vad_opts, sampling_rate=SR)
         cut = None
         for seg in stamps:
             if len(buffer) - seg["end"] >= tail_samples:
                 text = transcribe(buffer[seg["start"]:seg["end"]])
                 if text:
-                    emit(text)
+                    emit(text, at(seg["start"]))
                 cut = min(seg["end"] + SR // 10, len(buffer))
                 break
         if cut is not None:
@@ -165,12 +245,13 @@ try:
             mid = buffer.size // 2
             text = transcribe(buffer[:mid])
             if text:
-                emit(text)
+                emit(text, at(0))
             buffer = buffer[mid:]
+    arrived = time.time()
     for seg in get_speech_timestamps(buffer, vad_opts, sampling_rate=SR):
         text = transcribe(buffer[seg["start"]:seg["end"]])
         if text:
-            emit(text)
+            emit(text, arrived - (len(buffer) - seg["start"]) / SR)
 except KeyboardInterrupt:
     print("listen: stopped", file=err)
     raise SystemExit(130)
@@ -186,6 +267,41 @@ import os
 import random
 import sys
 import time
+
+# Same correction knobs as the whisper provider, single words only here:
+# mock streams word by word, so phrase pairs cannot match mid-stream.
+FIX = {}
+for _part in os.environ.get("LISTEN_WORD_REPLACEMENTS", "").split(";"):
+    _h, _s, _c = _part.partition("=")
+    if _s and _h.strip() and _c.strip() and " " not in _h.strip():
+        FIX[_h.strip().lower()] = _c.strip()
+_words = os.path.expanduser("~/.config/listen/words.txt")
+_words = os.environ.get("LISTEN_WORDS_FILE") or _words
+try:
+    with open(_words) as _fh:
+        for _raw in _fh:
+            _h, _s, _c = _raw.split("#", 1)[0].partition("=")
+            if _s and _h.strip() and _c.strip() and " " not in _h.strip():
+                FIX[_h.strip().lower()] = _c.strip()
+except OSError:
+    pass
+
+COUNTER = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "listen-counter")
+COUNTER = os.environ.get("LISTEN_COUNTER_FILE") or COUNTER
+
+def next_id():
+    try:
+        with open(COUNTER) as fh:
+            n = int(fh.read() or 0)
+    except (OSError, ValueError):
+        n = 0
+    n += 1
+    try:
+        with open(COUNTER, "w") as fh:
+            fh.write(str(n))
+    except OSError:
+        pass
+    return n
 
 WORDS = (
     "lorem ipsum dolor sit amet consectetur adipiscing elit sed do "
@@ -206,10 +322,11 @@ emitted = 0
 try:
     while emitted < max_words:
         take = min(chunk, max_words - emitted)
-        for word in random.sample(WORDS, take):
-            if emitted > 0:
+        out.write(time.strftime("[%H:%M:%S") + f" #{next_id()}] ")
+        for i, word in enumerate(random.sample(WORDS, take)):
+            if i > 0:
                 out.write(" ")
-            out.write(word)
+            out.write(FIX.get(word.lower(), word))
             out.flush()
             emitted += 1
             time.sleep(delay)

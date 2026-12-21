@@ -5,16 +5,30 @@
 #   audio-mode --detach    the same, in the background (log: AUDIO_MODE_LOG)
 #   audio-mode --stop      stop a detached instance
 #   audio-mode --status    show what is running (pids, transcript, last line)
+#   audio-mode --erase-id N  blank transcript line #N in place (echo cleanup;
+#                       line count stays, so the watcher stays in sync)
 #
-# Every utterance bin/listen transcribes lands in the transcript file, and the
-# watcher plays a soft two-tone chime when a new line carries enough words to be
-# real speech: the chime means "the utterance reached the agent". It plays even
-# while the agent is busy or asleep, so the speaker never has to guess whether
-# the mic was live. Lines that land in the same poll window share one chime.
-# Noise fragments (". . . .") and single words do not chime, so a mic picking up
-# background noise stays quiet. This cannot tell your voice from a video playing
-# through the speakers, so a phrase like "thanks for watching" still chimes;
-# raise AUDIO_MODE_MIN_WORDS to filter more.
+# Every utterance bin/listen transcribes lands in the transcript file. Only
+# lines addressed to the agent pass the wake filter: the first word must be a
+# wake word ("hey", "hello", "jarvis" by default, so "Hey Jarvis, what time is
+# it?" and "hey what's the time" pass, and "Bob, what time is it" does not).
+# Two more ways in, both without a wake word. Both compare the time the speech
+# STARTED (bin/listen stamps that, not the write time, so a long answer that
+# takes 10 s to say is still on time):
+#   - reply window: speech that starts within AUDIO_MODE_REPLY_S seconds after
+#     the agent stopped talking is an answer. pi's say tool writes the end time
+#     to the speech-end file ($XDG_RUNTIME_DIR/audio-mode.spoke).
+#   - follow-on: speech that starts within AUDIO_MODE_FOLLOW_S seconds after a
+#     passing line, because whisper splits "Hey Jarvis... what time is it" at
+#     the pause.
+# A line that gets in without a wake word needs AUDIO_MODE_MIN_WORDS
+# letter-words, so noise fragments (". . . .") stay out. After that silence,
+# a wake word is needed again. Passing lines are copied to the wake file,
+# which the pi voice extension reads, and the watcher plays a soft two-tone
+# chime: the chime means "the utterance reached the agent". It plays even while
+# the agent is busy, so the speaker never has to guess whether the mic was
+# live. Lines that land in the same poll window share one chime.
+#
 #
 # The agent reads the new transcript lines when it wakes (a user message wakes
 # it) and answers out loud: in pi with the say tool, outside pi with bin/ai-say
@@ -28,7 +42,13 @@
 #   AUDIO_MODE_TRANSCRIPT  transcript file (default /tmp/audio-mode.txt)
 #   AUDIO_MODE_CHIME       1 (default) | 0 mutes the chime
 #   AUDIO_MODE_VOLUME      chime volume 1-100 (default 30)
-#   AUDIO_MODE_MIN_WORDS   letter-words a line needs to chime (default 2)
+#   AUDIO_MODE_WAKE        wake file: only the lines that pass (default /tmp/audio-mode.wake.txt)
+#   AUDIO_MODE_WAKE_WORDS  space-separated wake words (default "hey hello jarvis");
+#                          empty = every line with enough words passes
+#   AUDIO_MODE_FOLLOW_S    seconds a passing line keeps the door open (default 4; 0 = off)
+#   AUDIO_MODE_REPLY_S     seconds after the agent's speech to answer freely (default 5; 0 = off)
+#   AUDIO_MODE_SPOKE       speech-end file (default $XDG_RUNTIME_DIR/audio-mode.spoke)
+#   AUDIO_MODE_MIN_WORDS   letter-words a line without a wake word needs (default 2)
 #   AUDIO_MODE_POLL        seconds between transcript polls (default 0.25)
 #   AUDIO_MODE_LOG         detached-mode log (default /tmp/audio-mode.log)
 #   plus every LISTEN_* knob from bin/listen (LISTEN_MODEL, LISTEN_LANGUAGE, ...)
@@ -42,12 +62,17 @@ SELF_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 LISTEN_BIN="$SELF_DIR/listen"
 
 TRANSCRIPT="${AUDIO_MODE_TRANSCRIPT:-/tmp/audio-mode.txt}"
+WAKE="${AUDIO_MODE_WAKE:-/tmp/audio-mode.wake.txt}"
+WAKE_WORDS="${AUDIO_MODE_WAKE_WORDS-hey hello jarvis}"
+FOLLOW_S="${AUDIO_MODE_FOLLOW_S:-4}"
+REPLY_S="${AUDIO_MODE_REPLY_S:-5}"
 LOG="${AUDIO_MODE_LOG:-/tmp/audio-mode.log}"
 POLL="${AUDIO_MODE_POLL:-0.25}"
 CHIME="${AUDIO_MODE_CHIME:-1}"
 VOLUME="${AUDIO_MODE_VOLUME:-30}"
 RUN_DIR="${XDG_RUNTIME_DIR:-/tmp}"
 STATE="$RUN_DIR/audio-mode.state"
+SPOKE="${AUDIO_MODE_SPOKE:-$RUN_DIR/audio-mode.spoke}"
 CHIME_WAV="${XDG_CACHE_HOME:-$HOME/.cache}/audio-mode/chime-${VOLUME}.wav"
 
 die() { printf 'audio-mode: %s\n' "$*" >&2; exit 1; }
@@ -103,21 +128,100 @@ ensure_chime() {
     "$CHIME_WAV" 2>/dev/null || rm -f "$CHIME_WAV"
 }
 
-# A transcript line "has content" when it carries at least AUDIO_MODE_MIN_WORDS
-# words that contain letters. This skips noise fragments (". . . .") and
-# single-word mishearings ("you") so the chime means "a real utterance reached
-# me". It cannot tell your voice from a video playing through the speakers.
+# The spoken text of one transcript line: the `[HH:MM:SS #N] ` prefix removed.
+line_text() {
+  local s="$1"
+  [[ "$s" == \[*\]* ]] && s="${s#*\] }"
+  printf '%s' "$s"
+}
+
+# A line "has content" when it carries at least AUDIO_MODE_MIN_WORDS words that
+# contain letters. This skips noise fragments (". . . .") and single-word
+# mishearings ("you").
 has_content() {
-  local min="${AUDIO_MODE_MIN_WORDS:-2}" line n
-  while IFS= read -r line; do
-    [[ -z "$line" ]] && continue
-    n=$(printf '%s\n' "$line" | tr ' \t' '\n\n' | grep -cE '[A-Za-z]' || true)
-    (( n >= min )) && return 0
-  done <<< "$1"
+  local min="${AUDIO_MODE_MIN_WORDS:-2}" n
+  n=$(line_text "$1" | tr ' \t' '\n\n' | grep -cE '[A-Za-z]' || true)
+  (( n >= min ))
+}
+
+# A line is a wake line when its first word is a wake word, case-insensitive,
+# with punctuation around it ignored: "Hey,", "Hello?", "Jarvis!" all count.
+# An empty AUDIO_MODE_WAKE_WORDS turns the filter off (has_content decides).
+is_wake() {
+  [[ -z "$WAKE_WORDS" ]] && { has_content "$1"; return; }
+  local first w
+  first=$(line_text "$1" | tr '[:upper:]' '[:lower:]' \
+    | sed -E 's/^[^[:alnum:]]+//; s/[^[:alnum:]].*$//')
+  [[ -n "$first" ]] || return 1
+  for w in $WAKE_WORDS; do
+    [[ "$first" == "$(printf '%s' "$w" | tr '[:upper:]' '[:lower:]')" ]] && return 0
+  done
   return 1
 }
 
+# Epoch seconds now. AUDIO_MODE_NOW pins it, for tests only.
+now_s() { if [[ -n "${AUDIO_MODE_NOW:-}" ]]; then printf '%s' "$AUDIO_MODE_NOW"; else date +%s; fi; }
+
+# When the speech of a line started, in epoch seconds, from its `[HH:MM:SS`
+# stamp (local time, written by bin/listen). The stamp has no date: it is the
+# most recent such time, so a line stamped 23:59:58 read at 00:00:03 is from
+# yesterday. No stamp: prints the second argument (the time it was seen).
+line_start() {
+  local h m s now sod lsod diff
+  now=$2
+  if [[ "$1" =~ ^\[([0-9]{2}):([0-9]{2}):([0-9]{2}) ]]; then
+    h=$((10#${BASH_REMATCH[1]})); m=$((10#${BASH_REMATCH[2]})); s=$((10#${BASH_REMATCH[3]}))
+    sod=$(date -d "@$now" +%H:%M:%S 2>/dev/null || date -r "$now" +%H:%M:%S)
+    sod=$((10#${sod:0:2} * 3600 + 10#${sod:3:2} * 60 + 10#${sod:6:2}))
+    lsod=$((h * 3600 + m * 60 + s))
+    diff=$((sod - lsod))
+    (( diff < -60 )) && diff=$((diff + 86400))
+    printf '%s' $((now - diff))
+  else
+    printf '%s' "$now"
+  fi
+}
+
+# The end of the agent's last speech (epoch seconds), 0 if none.
+spoke_at() {
+  local t
+  t=$(cat "$SPOKE" 2>/dev/null || true)
+  t=${t%%.*}
+  [[ "$t" =~ ^[0-9]+$ ]] && printf '%s' "$t" || printf '0'
+}
+
+# Run the wake filter over new lines (stdin). Passing lines land in PASSED,
+# one per line. LAST_PASS is when the last passing line was seen (about when
+# that speech ended); it carries the follow-on window across calls, so call
+# this in this shell, never in $(...).
+LAST_PASS=0
+PASSED=""
+filter_lines() {
+  local line now start spoke
+  PASSED=""
+  while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    now=$(now_s)
+    start=$(line_start "$line" "$now")
+    spoke=$(spoke_at)
+    # Wake word; or an answer that started inside the reply window (1 s early
+    # is allowed: both stamps are cut to whole seconds); or a follow-on.
+    if is_wake "$line" \
+      || { (( REPLY_S > 0 && spoke > 0 && start >= spoke - 1 && start <= spoke + REPLY_S )) \
+           && has_content "$line"; } \
+      || { (( FOLLOW_S > 0 && start - LAST_PASS <= FOLLOW_S )) && has_content "$line"; }; then
+      LAST_PASS=$now
+      PASSED+="$line"$'\n'
+    fi
+  done
+}
+
 case "${1:-}" in
+  --check-wake)
+    # Test hook: run the wake filter over stdin, print the lines that pass.
+    filter_lines
+    printf '%s' "$PASSED"
+    ;;
   --stop)
     w=$(sed -n 1p "$STATE" 2>/dev/null)
     l=$(sed -n 2p "$STATE" 2>/dev/null)
@@ -134,12 +238,35 @@ case "${1:-}" in
       rm -f "$STATE"
     fi
     ;;
+  --erase-id)
+    id="${2:-}"
+    id="${id#\#}"
+    [[ -n "$id" && "$id" =~ ^[0-9]+$ ]] || die "usage: audio-mode --erase-id <id>"
+    [[ -f "$TRANSCRIPT" ]] || die "no transcript at $TRANSCRIPT"
+    tmp=$(mktemp) || die "mktemp failed"
+    if awk -v id="$id" '
+        BEGIN { pat = "#" id "]" }
+        !done && substr($0, 1, 1) == "[" && index($0, pat) {
+          sub(/\].*$/, "] (erased)")
+          done = 1
+        }
+        { print }
+        END { exit(done ? 0 : 1) }
+      ' "$TRANSCRIPT" > "$tmp"; then
+      mv "$tmp" "$TRANSCRIPT"
+      echo "audio-mode: erased #$id"
+    else
+      rm -f "$tmp"
+      die "no line with id #$id in $TRANSCRIPT"
+    fi
+    ;;
   --status)
     w=$(sed -n 1p "$STATE" 2>/dev/null)
     if alive "$w"; then
       l=$(sed -n 2p "$STATE" 2>/dev/null)
       echo "audio-mode: running (watcher $w, listen $l)"
       echo "transcript: $TRANSCRIPT ($(wc -l < "$TRANSCRIPT" 2>/dev/null || echo 0) lines)"
+      echo "wake file:  $WAKE ($(wc -l < "$WAKE" 2>/dev/null || echo 0) lines; words: ${WAKE_WORDS:-<off>})"
       [[ -s "$TRANSCRIPT" ]] && tail -1 "$TRANSCRIPT" | sed 's/^/last: /'
       exit 0
     fi
@@ -167,6 +294,7 @@ case "${1:-}" in
     ;;
   --foreground)
     : > "$TRANSCRIPT" || die "cannot write $TRANSCRIPT"
+    : > "$WAKE" || die "cannot write $WAKE"
     spawn_listen
     sleep 1
     if ! alive "$LISTEN_PID"; then
@@ -206,8 +334,10 @@ case "${1:-}" in
       if (( cur > lines )); then
         fresh=$(tail -n +"$((lines + 1))" "$TRANSCRIPT" 2>/dev/null)
         lines=$cur
-        if [[ "$CHIME" == "1" ]] && has_content "$fresh"; then
-          player "$CHIME_WAV"
+        filter_lines <<< "$fresh"
+        if [[ -n "$PASSED" ]]; then
+          printf '%s' "$PASSED" >> "$WAKE"
+          [[ "$CHIME" == "1" ]] && player "$CHIME_WAV"
         fi
       elif (( cur < lines )); then
         lines=$cur
@@ -216,7 +346,7 @@ case "${1:-}" in
     done
     ;;
   *)
-    echo "usage: audio-mode [--detach|--stop|--status|--foreground]" >&2
+    echo "usage: audio-mode [--detach|--stop|--status|--erase-id N|--check-wake|--foreground]" >&2
     exit 2
     ;;
 esac
