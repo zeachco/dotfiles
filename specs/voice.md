@@ -25,15 +25,14 @@ its own OS integration:
 | --- | --- | --- |
 | `listen` | bash + Python (faster-whisper) | mic → ffmpeg → VAD → transcript lines `[HH:MM:SS #N] text` |
 | `micd` | Python | mic daemon: wake-phrase filter, state/stats files, tray host |
-| `audio-mode` | bash | always-on loop: runs `listen`, wake filter → wake file, chime, reply window |
 | `kokoro-serve` | Python (PyTorch) | TTS daemon: unix socket, speak/status, voice, preload/idle |
 | `ai-say` | Python | TTS client: daemon + system-TTS fallbacks, volume ducking, load gate |
 | `converse` | bash | push-to-talk: `listen` → opencode → `ai-say` |
 | `voice.ts` / `say.ts` | TypeScript (pi) | wake file → `[voice]` messages; echo guard (mic mute), reply window |
 
 The coordination is through files (the wake file, the spoken/stamp file, the line counter,
-the mute setting), and the responsibilities overlap: wake filtering lives in `micd`,
-`audio-mode`, and `voice.ts`; volume lives in `ai-say` and `say.ts`. The mute-while-speaking
+the mute setting), and the responsibilities overlap: wake filtering lives in `micd`
+and the wake file it feeds `voice.ts`; volume lives in `ai-say` and `say.ts`. The mute-while-speaking
 toggle is a config file with no control surface. This scatter is what the conductor replaces.
 
 ## Design
@@ -45,7 +44,7 @@ los `api.rs` pattern) that the pi extensions and the CLI drive.
 ### What the daemon owns
 
 1. **Listening.** Supervises the Whisper backend (the `listen` process) and owns the
-   routing logic now spread across `micd`, `audio-mode`, and `voice.ts`: the wake filter
+   routing logic now spread across `micd` and the wake file it feeds `voice.ts`: the wake filter
    (hey / hello / jarvis), the follow-on window, and the reply window. It decides which
    utterances reach the agent and delivers them over the control API (replacing the wake
    file).
@@ -56,7 +55,8 @@ los `api.rs` pattern) that the pi extensions and the CLI drive.
    apps while the agent speaks — `ai-say`'s Ducker) and the echo guard (mute the mic while
    the agent speaks — `say.ts`'s pactl mute, with the mute-while-speaking toggle). Both
    become conductor settings on the control API, not config files.
-4. **The chime.** Plays the receipt chime (now `audio-mode`'s job).
+4. **The chime.** Plays the receipt chime (the old `audio-mode` had one; the micd path
+   replaced it with the ring flash and the spoken reply).
 
 ### What stays Python (the backends)
 
@@ -89,8 +89,8 @@ the conductor to speak instead of running `ai-say` directly.
 Ratatui, drawn in whatever pane it was typed (los's model). Shows: backend status
 (whisper up? Kokoro loaded + RSS), mic mute state, ducking state, current voice, wake
 words, listening on/off, and a live transcript. Controls: toggle listening, toggle mute,
-set voice, load / unload Kokoro, ducking on/off. This replaces the planned tray icon —
-`audio-mode-tray` stays unbuilt.
+set voice, load / unload Kokoro, ducking on/off. This replaces the tray-icon control surface
+micd has today.
 
 ### Proposed layout
 
@@ -117,11 +117,11 @@ async runtime — the tick is a handful of small socket reads, the los model.
 
 1. Build the conductor daemon + control API; it supervises the existing `listen` and
    Kokoro backends. Nothing is removed yet.
-2. Move the wake/routing logic from `micd` + `audio-mode` into the conductor.
+2. Move the wake/routing logic from `micd` into the conductor.
 3. Move volume (ducking + echo guard) from `ai-say` + `say.ts` into the conductor.
 4. Build the TUI.
 5. Switch `voice.ts` and `say.ts` to the conductor's control API.
-6. Retire `micd`, `audio-mode`, and the coordination files. The backends stay.
+6. Retire `micd` and the coordination files. The backends stay.
 
 Each step leaves the system working; an old piece is removed only after the conductor
 covers it.

@@ -210,7 +210,7 @@ if [ "${1:-}" = "--tests" ]; then
   node --test tests/discover/ || fails=$((fails + 1))
   echo "== tests/loop (ai-loop/qa-loop engine state machine with fake children; node type stripping) =="
   node --test tests/loop/ || fails=$((fails + 1))
-  echo "== tests/voice (audio-mode wake filter + voice.ts wake file -> messages; no mic, fake pi) =="
+  echo "== tests/voice (voice.ts wake file -> messages; no mic, fake pi) =="
   node --test tests/voice/ || fails=$((fails + 1))
   echo "== tests/listen (listen providers' shared logic + micd wake gate + mock stream; system python, no mic, no model) =="
   python3 -B tests/listen/test_listen.py || fails=$((fails + 1))

@@ -20,7 +20,7 @@ micd ctl <op> [on|off|toggle]   # drive a running daemon (see "Control")
 The daemon writes its state to `$XDG_RUNTIME_DIR/micd.state` (daemon pid + listen pid)
 and its stats to `$XDG_RUNTIME_DIR/micd.stats`.
 
-`bin/audio-mode` is retired. Do not run both. Two listeners fight for the microphone.
+It is the one microphone listener: do not start another listener beside it — two listeners fight for the microphone.
 
 ## Wake words
 
