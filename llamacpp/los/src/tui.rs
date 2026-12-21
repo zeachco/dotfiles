@@ -2336,10 +2336,6 @@ fn draw_palette(frame: &mut Frame, area: Rect, app: &App) {
         "  type to filter · up/down move · enter runs · esc closes",
         *DIM,
     )));
-    text.push(Line::from(Span::styled(
-        "  ^D drain · ^R restart router · ^U restart los · ^C/^Q quit",
-        *DIM,
-    )));
     let width = text.iter().map(Line::width).max().unwrap_or(40) as u16 + 2;
     let height = text.len() as u16 + 2;
     let popup = centered(area, width, height);
