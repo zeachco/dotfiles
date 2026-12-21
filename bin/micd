@@ -87,6 +87,9 @@ DEFAULT_CONFIG = {
     # hallucinations — is transcribed but dropped, never reaching the buffer.
     "wake_phrases": ["hey bob", "computer", "jarvis", "please tell me", "kokoro"],
     "wake_window": 5,   # how many leading words to scan for a wake phrase
+    # Conversational pause (ms) that ends an utterance. 2.5 s so a ~2 s thinking
+    # pause inside one sentence does not split it; lower = cuts sooner.
+    "silence_ms": 2500,
     "record": True,
     # Drive the Framework keyboard ring through the los overlay bus while an
     # utterance runs (blue = talking; the end flash is the verdict: green x2 =
@@ -110,6 +113,8 @@ def load_config():
             cfg["ring"] = user["ring"]
         if isinstance(user.get("wake_window"), int):
             cfg["wake_window"] = user["wake_window"]
+        if isinstance(user.get("silence_ms"), int) and user["silence_ms"] > 0:
+            cfg["silence_ms"] = user["silence_ms"]
     except (FileNotFoundError, ValueError, OSError):
         pass
     return cfg
@@ -235,10 +240,12 @@ class MicDaemon:
         env = dict(os.environ)
         if self.cfg.get("ring", True):
             env["LISTEN_EVENTS"] = "1"
-        # A conversational pause ends an utterance: 1.5 s (the old audio-mode
-        # used 2.5 s; listen's own default is 700 ms and splits too eagerly).
-        # An explicit LISTEN_SILENCE_MS in the environment wins.
-        env["LISTEN_SILENCE_MS"] = os.environ.get("LISTEN_SILENCE_MS", "1500")
+        # A conversational pause ends an utterance (default 2.5 s from config,
+        # so ~2 s thinking pauses do not split a sentence). An explicit
+        # LISTEN_SILENCE_MS in the environment wins.
+        env["LISTEN_SILENCE_MS"] = os.environ.get(
+            "LISTEN_SILENCE_MS", str(self.cfg.get("silence_ms", 2500))
+        )
         self.proc = subprocess.Popen(
             [LISTEN_BIN],
             stdout=subprocess.PIPE,
