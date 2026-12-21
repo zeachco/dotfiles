@@ -21,6 +21,9 @@ const EXT_SRC = join(ROOT, "configs", "pi", ".pi", "agent", "extensions", "voice
 
 const NOW = 1_800_000_000; // pinned clock for the filter (AUDIO_MODE_NOW)
 const NO_SPOKE = join(tmpdir(), "voice-test-no-spoke-file");
+// The extension now fires a fast-model acknowledgement on every flushed
+// utterance. Tests must never reach the router or the sound card: off here.
+process.env.VOICE_ACK = "0";
 
 /** `[HH:MM:SS #id] text`, stamped `offset` seconds from NOW in local time. */
 function line(offset, id, text) {

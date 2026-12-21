@@ -22,7 +22,8 @@
  * Knob: AUDIO_MODE_WAKE (wake file path, same default as bin/micd).
  */
 
-import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, openSync, readSync, statSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const WAKE_FILE = process.env.AUDIO_MODE_WAKE || "/tmp/audio-mode.wake.txt";
@@ -30,10 +31,163 @@ const POLL_MS = 300;
 /** Quiet time that ends one utterance. Whisper already splits at ~0.7 s pauses. */
 const QUIET_MS = 1200;
 const STATUS_KEY = "voice";
+
+// ---- fast acknowledgement -------------------------------------------------
+//
+// The main model takes seconds to minutes. While it works, a small loaded model
+// on the local router writes ONE sentence acknowledging the request, and this
+// extension speaks it right away through bin/ai-say, so the speaker is never
+// left in silence. The real answer follows later and refines it.
+//
+//   VOICE_ACK=0        turn the acknowledgement off entirely
+//   VOICE_ACK_MODELS   comma-separated id substrings, in priority order
+//                      (default "ministral": use it when it is loaded)
+//   LOS_URL            router base (default http://127.0.0.1:7070)
+//
+// Nothing is cold-loaded for an ack: a model that is not resident is skipped.
+// The microphone is muted around the playback, like the say tool does, so the
+// acknowledgement cannot come back through the transcript as a new message.
+const ACK_ROUTER = process.env.LOS_URL || "http://127.0.0.1:7070";
+const AI_SAY = `${process.env.HOME ?? "~"}/dotfiles/bin/ai-say`;
+const RUN_DIR = process.env.XDG_RUNTIME_DIR || "/tmp";
+const MICD_STATE = `${RUN_DIR}/micd.state`;
+const SPOKE_FILE = process.env.AUDIO_MODE_SPOKE || `${RUN_DIR}/audio-mode.spoke`;
+const ACK_PROMPT =
+	"User speaks through voice input, can you reply with just a short acknowledgement of reception " +
+	"and that you will think, do and process it (another model also receives that and is calling " +
+	"tools but is much slower). You cannot make any assumption: just say you will look into it when " +
+	"the answer is uncertain, and answer something natural to hint that some work is being done. " +
+	"Reply with only one sentence; your answer will directly be transferred to a text to voice.";
+
+/** One ack in flight at a time: a second utterance during playback is skipped. */
+let ackBusy = false;
+
+async function ackModel(): Promise<string | null> {
+	const hints = (process.env.VOICE_ACK_MODELS || "ministral")
+		.split(",")
+		.map((s) => s.trim().toLowerCase())
+		.filter(Boolean);
+	try {
+		const res = await fetch(`${ACK_ROUTER}/v1/models`, { signal: AbortSignal.timeout(2000) });
+		if (!res.ok) return null;
+		const body = (await res.json()) as { data?: { id?: string; status?: { value?: string } }[] };
+		const loaded = (body.data ?? [])
+			.filter((m) => m.status?.value === "loaded" && m.id)
+			.map((m) => m.id as string);
+		for (const hint of hints) {
+			const hit = loaded.find((id) => id.toLowerCase().includes(hint));
+			if (hit) return hit;
+		}
+	} catch {
+		return null;
+	}
+	return null;
+}
+
+async function ackSentence(model: string, utterance: string): Promise<string | null> {
+	try {
+		const res = await fetch(`${ACK_ROUTER}/v1/chat/completions`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				model,
+				max_tokens: 80,
+				temperature: 0.7,
+				messages: [
+					{ role: "system", content: ACK_PROMPT },
+					{ role: "user", content: `<user_mic>${utterance}</user_mic>` },
+				],
+			}),
+			signal: AbortSignal.timeout(9000),
+		});
+		if (!res.ok) return null;
+		const body = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+		const text = (body.choices?.[0]?.message?.content ?? "").trim().replace(/\s+/g, " ");
+		return text ? text.slice(0, 220) : null;
+	} catch {
+		return null;
+	}
+}
+
+function pactl(args: string[]): Promise<string | null> {
+	return new Promise((resolve) => {
+		execFile("pactl", args, { timeout: 3000 }, (error, stdout) =>
+			resolve(error ? null : stdout.trim()),
+		);
+	});
+}
+
+/** Mute the mic for the playback; returns the undo (a no-op when we did not mute). */
+async function muteForAck(): Promise<() => Promise<void>> {
+	const noop = async () => {};
+	if (!existsCheck(MICD_STATE)) return noop;
+	const before = await pactl(["get-source-mute", "@DEFAULT_SOURCE@"]);
+	// "Mute: yes" means the user muted it: leave that alone.
+	if (before === null || /yes/i.test(before)) return noop;
+	if ((await pactl(["set-source-mute", "@DEFAULT_SOURCE@", "1"])) === null) return noop;
+	return async () => {
+		await new Promise((r) => setTimeout(r, 400));
+		await pactl(["set-source-mute", "@DEFAULT_SOURCE@", "0"]);
+	};
+}
+
+function existsCheck(path: string): boolean {
+	try {
+		statSync(path);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** Speak one ack sentence, mic muted, then open the reply window for the user. */
+async function speakAck(sentence: string): Promise<void> {
+	const unmute = await muteForAck();
+	try {
+		await new Promise<void>((resolve) => {
+			execFile(
+				AI_SAY,
+				[sentence],
+				{ timeout: 60_000, env: { ...process.env, KOKORO_ALLOW_LOAD: "0" } },
+				() => resolve(),
+			);
+		});
+	} finally {
+		await unmute();
+		if (existsCheck(MICD_STATE)) {
+			try {
+				writeFileSync(SPOKE_FILE, `${Math.floor(Date.now() / 1000)}\n`);
+			} catch {
+				// No reply window this time; the wake words still work.
+			}
+		}
+	}
+}
+
+/** Fire-and-forget: pick a loaded fast model, write one sentence, speak it. */
+function acknowledge(utterance: string): void {
+	if ((process.env.VOICE_ACK ?? "1") === "0" || ackBusy) return;
+	ackBusy = true;
+	void (async () => {
+		try {
+			const model = await ackModel();
+			if (!model) return;
+			const sentence = await ackSentence(model, utterance);
+			if (sentence) await speakAck(sentence);
+		} catch {
+			// An ack is a courtesy: any failure stays silent.
+		} finally {
+			ackBusy = false;
+		}
+	})();
+}
 const GUIDELINE =
 	"Voice mode is on. A user message that starts with [voice] is speech from the microphone. " +
 	"Speech-to-text makes mistakes: guess the meaning from context. " +
-	"Answer it out loud with the say tool, in one or two short plain sentences. " +
+	"A short acknowledgement may already have been spoken while you were starting work; continue " +
+	"naturally from it instead of repeating it (for example \"So about your question...\"). " +
+	"EVERY answer MUST be spoken out loud with the say tool, which runs bin/ai-say: never leave a " +
+	"voice answer as silent plain text. One or two short plain sentences, spoken. " +
 	"Write on screen only what does not work spoken (code, paths, lists), and keep it short.";
 
 /** `[03:26:51 #3] text` -> { id: "3", text: "text" }. Unprefixed lines keep all text. */
@@ -95,6 +249,8 @@ export default function (pi: ExtensionAPI) {
 		const message = `[voice${ids.length ? " " + ids.join(" ") : ""}] ${text}`;
 		if (ctx.isIdle()) pi.sendUserMessage(message);
 		else pi.sendUserMessage(message, { deliverAs: "followUp" });
+		// Speak a short acknowledgement now; the real answer follows later.
+		acknowledge(text);
 	}
 
 	function tick() {

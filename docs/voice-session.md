@@ -108,6 +108,21 @@ spoken, not typed:
   `~/dotfiles/bin/ai-say`
 - outside pi: `bin/ai-say` directly
 
+## Fast acknowledgement
+
+The main model takes seconds to minutes. While it works, a small loaded model writes
+one sentence acknowledging the request, and the voice extension speaks it right away
+through `bin/ai-say`, so you are never left in silence. The real answer follows later
+and refines it ("So about your question...").
+
+- The model comes from the local router (`LOS_URL`, default http://127.0.0.1:7070).
+  Only a RESIDENT model is used; nothing is cold-loaded for an ack.
+  `VOICE_ACK_MODELS` lists id substrings in priority order (default `ministral`).
+- `VOICE_ACK=0` turns the acknowledgement off.
+- The microphone is muted around the playback, like the say tool does, so the
+  acknowledgement cannot come back through the transcript as a new message.
+- One ack at a time: a second utterance during playback is skipped.
+
 ## Microphone
 
 Use the OS default source (`pactl get-default-source`). Do not hardcode
