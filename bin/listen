@@ -201,7 +201,7 @@ def to_float32(raw):
 def transcribe(audio):
     if len(audio) < SR * 0.3:
         return ""
-    segments, _ = model.transcribe(audio, language=language, beam_size=1, vad_filter=False)
+    segments, _ = model.transcribe(audio, language=language, beam_size=1, vad_filter=True)
     return " ".join(seg.text.strip() for seg in segments).strip()
 
 # The `[HH:MM:SS]` stamp is when the speech STARTED, not when the line is written:
@@ -213,8 +213,8 @@ def emit(text, started):
     sys.stdout.flush()
 
 vad_opts = VadOptions(
-    threshold=0.5,
-    min_speech_duration_ms=150,
+    threshold=0.65,
+    min_speech_duration_ms=300,
     max_speech_duration_s=max_utt_s,
     min_silence_duration_ms=int(silence_s * 1000),
     speech_pad_ms=200,
