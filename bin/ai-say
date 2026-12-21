@@ -67,6 +67,20 @@ def stamp_spoke():
             os.utime(SPOKE_FILE)
     except OSError:
         pass
+    # Tell the keyboard ring (los framework-rgb addon): dim blue for the
+    # reply window -- "you can still answer, no wake phrase needed". It
+    # expires after 5 s on its own. Best-effort like the stamp: no los on
+    # this box (or the daemon down) must never affect the speech.
+    los = shutil.which("los")
+    if los:
+        try:
+            subprocess.run(
+                [los, "overlay", "reply"],
+                capture_output=True, timeout=5,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
 
 def _kokoro_socket():

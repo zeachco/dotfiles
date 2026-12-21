@@ -50,6 +50,14 @@ const VOICE_PASS: u32 = 0x00_FF_00;
 /// The listening overlay expires this long after it started, so a crashed
 /// sender can never freeze the ring in blue.
 const VOICE_LISTENING_MAX: Duration = Duration::from_secs(120);
+/// The reply-window overlay: dim blue for this long after the agent finished
+/// speaking, mirroring the window bin/micd keeps open (its MICD_REPLY_S
+/// default) -- "you can still answer, no wake phrase needed". It expires on
+/// its own, like every other overlay.
+const VOICE_REPLY_WINDOW: Duration = Duration::from_secs(5);
+/// Dim blue: VOICE_BLUE at ~30%, clearly below the solid blue of an active
+/// utterance (0xFF * 0.30).
+const VOICE_REPLY_BLUE: u32 = 0x00_00_4D;
 /// One half of one flash blink; the done sequence is two full blinks.
 const VOICE_FLASH_HALF: Duration = Duration::from_millis(200);
 const VOICE_FLASH_BLINKS: u128 = 2;
@@ -137,6 +145,9 @@ struct Inner {
 #[derive(Clone, Copy)]
 enum VoiceOverlay {
     Listening(Instant),
+    /// The dim-blue reply window after the agent spoke: answer freely until
+    /// it expires. Carries its start instant like the others.
+    Replying(Instant),
     /// The verdict flash and its color (green pass, red drop).
     Flashing {
         at: Instant,
@@ -220,6 +231,10 @@ impl HardwareAddon for RgbAddon {
                     color: RED,
                 })
             }
+            // The agent finished speaking: dim blue for the reply window.
+            // Sent by bin/ai-say when its playback ends. A "listening" that
+            // follows (the user answers) replaces it with the solid blue.
+            "reply" => *voice = Some(VoiceOverlay::Replying(now)),
             "clear" => *voice = None,
             other => return Err(format!("unknown voice overlay event '{other}'")),
         }
@@ -372,7 +387,8 @@ fn run(inner: Arc<Inner>, stop: Arc<AtomicBool>) {
             .copied();
         if let Some(state) = overlay {
             let started = match state {
-                VoiceOverlay::Listening(t) | VoiceOverlay::Flashing { at: t, .. } => t,
+                VoiceOverlay::Listening(t) | VoiceOverlay::Replying(t) => t,
+                VoiceOverlay::Flashing { at: t, .. } => t,
             };
             match voice_color(state, now.saturating_duration_since(started)) {
                 Some(color) => colors = vec![color; cfg.led_count],
@@ -435,6 +451,13 @@ fn voice_color(state: VoiceOverlay, elapsed: Duration) -> Option<u32> {
                 None
             } else {
                 Some(VOICE_BLUE)
+            }
+        }
+        VoiceOverlay::Replying(_) => {
+            if elapsed >= VOICE_REPLY_WINDOW {
+                None
+            } else {
+                Some(VOICE_REPLY_BLUE)
             }
         }
         VoiceOverlay::Flashing { color, .. } => {
@@ -668,6 +691,15 @@ mod tests {
             Some(VOICE_BLUE)
         );
         assert_eq!(voice_color(listening, VOICE_LISTENING_MAX), None);
+        // The reply window: dim blue while it lasts, then self-clear back to
+        // the default pattern.
+        let replying = VoiceOverlay::Replying(Instant::now());
+        assert_eq!(voice_color(replying, D::ZERO), Some(VOICE_REPLY_BLUE));
+        assert_eq!(
+            voice_color(replying, VOICE_REPLY_WINDOW - D::from_millis(1)),
+            Some(VOICE_REPLY_BLUE)
+        );
+        assert_eq!(voice_color(replying, VOICE_REPLY_WINDOW), None);
         // The verdict flash: two blinks in its own color, 200 ms each half,
         // then self-clear. Green passes the gate, red drops it.
         for verdict in [VOICE_PASS, RED] {
