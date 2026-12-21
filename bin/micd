@@ -59,17 +59,37 @@ from collections import deque
 SELF_DIR = os.path.dirname(os.path.realpath(__file__))
 LISTEN_BIN = os.path.join(SELF_DIR, "listen")
 
+
+def _runtime_dir() -> str:
+    """Private directory for runtime state that must not be world-readable.
+
+    $XDG_RUNTIME_DIR when the session sets it (mode 700, cleared at boot).
+    Otherwise a 0700 directory under $XDG_CACHE_HOME (default ~/.cache):
+    never bare /tmp — the wake file carries verbatim speech, and /tmp files
+    are world-readable by default. Same rule as bin/audio-mode and pi's
+    voice.ts / say.ts.
+    """
+    d = os.environ.get("XDG_RUNTIME_DIR")
+    if d:
+        return d
+    cache = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    d = os.path.join(cache, "voice")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    os.chmod(d, 0o700)  # a pre-existing directory may carry looser permissions
+    return d
+
+
 CONFIG_DIR = os.path.expanduser("~/.config/micd")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 STATE_DIR = os.path.expanduser("~/.local/state/micd")
 BUFFER_FILE = os.path.join(STATE_DIR, "transcript.log")
-RUN_DIR = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+RUN_DIR = _runtime_dir()
 STATE_FILE = os.path.join(RUN_DIR, "micd.state")
 STATS_FILE = os.path.join(RUN_DIR, "micd.stats")
 # The pi voice extension (/voice on) tails this file; gated lines are copied
-# here so one listener feeds both the buffer and the agent.
-# It lives in $XDG_RUNTIME_DIR (mode 700), NOT /tmp: the wake file carries
-# verbatim speech, and /tmp files are world-readable by default.
+# here so one listener feeds both the buffer and the agent. It lives in the
+# private _runtime_dir(), never bare /tmp: the wake file carries verbatim
+# speech, and /tmp files are world-readable by default.
 WAKE_FILE = os.environ.get("AUDIO_MODE_WAKE") or os.path.join(RUN_DIR, "audio-mode.wake.txt")
 CMD_FILE = os.path.join(RUN_DIR, "micd.cmd")
 ACK_FILE = os.path.join(RUN_DIR, "micd.ack")
