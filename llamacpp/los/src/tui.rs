@@ -75,6 +75,9 @@ enum Op {
 enum Msg {
     Progress(String),
     Done(String),
+    /// The micd state fetched when the palette opened: (recording, muted).
+    /// None when micd is not running or did not answer.
+    VoiceState(Option<(bool, bool)>),
 }
 
 /// What the enter menu can do to the selected row.
@@ -174,6 +177,11 @@ struct App {
     show_palette: bool,
     palette_sel: usize,
     palette_filter: String,
+    /// The micd state as of the last palette open: (recording, muted).
+    /// Drives the voice entries' labels -- "disable listening" while
+    /// recording is on, "enable" while it is off. None until the first
+    /// fetch answers (or micd is not running).
+    voice_state: Option<(bool, bool)>,
     /// The plugins popup (the palette's "plugins" entry): the compiled-in
     /// addons and their runtime state, refetched while it is open, toggled
     /// with enter. Empty while the popup is closed.
@@ -213,6 +221,7 @@ impl App {
             show_palette: false,
             palette_sel: 0,
             palette_filter: String::new(),
+            voice_state: None,
             show_plugins: false,
             plugins: Vec::new(),
             plugin_sel: 0,
@@ -459,23 +468,76 @@ impl App {
     }
 
     /// Open the command palette: the filter starts empty, the cursor on the
-    /// first entry.
+    /// first entry. Also fetch the micd state so the voice entries show the
+    /// toggle they would perform ("disable listening" vs "enable listening"),
+    /// not the generic enable/disable wording.
     fn open_palette(&mut self) {
         self.palette_sel = 0;
         self.palette_filter.clear();
         self.show_palette = true;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let micd = config::dot_dir().join("bin").join("micd");
+            let state = std::process::Command::new(&micd)
+                .arg("ctl")
+                .arg("status")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| {
+                    serde_json::from_str::<serde_json::Value>(
+                        &String::from_utf8_lossy(&o.stdout),
+                    )
+                    .ok()
+                })
+                .map(|v| (
+                    v.get("recording").and_then(|r| r.as_bool()).unwrap_or(false),
+                    v.get("muted").and_then(|m| m.as_bool()).unwrap_or(false),
+                ));
+            let _ = tx.send(Msg::VoiceState(state));
+        });
     }
 
     /// The palette entries the typed filter matches (label or shorthand,
-    /// case-insensitive substring).
-    fn palette_matches(&self) -> Vec<&'static (Cmd, &'static str, &'static str)> {
+    /// case-insensitive substring). The two voice entries carry a live label
+    /// built from the last micd state: the entry names the toggle it would
+    /// perform ("disable listening" while recording is on, "enable" while it
+    /// is off; same for mute). With no state yet (micd not running, or the
+    /// fetch has not answered) the generic wording stays.
+    fn palette_matches(&self) -> Vec<(Cmd, String, &'static str)> {
         let f = self.palette_filter.to_lowercase();
         COMMANDS
             .iter()
+            .map(|(cmd, label, key)| (*cmd, self.palette_label(*cmd, label), *key))
             .filter(|(_, label, key)| {
                 f.is_empty() || label.to_lowercase().contains(&f) || key.to_lowercase().contains(&f)
             })
             .collect()
+    }
+
+    /// The label one palette entry shows. Only the voice entries are
+    /// dynamic; everything else keeps its static COMMANDS wording.
+    fn palette_label(&self, cmd: Cmd, fallback: &str) -> String {
+        let Some((recording, muted)) = self.voice_state else {
+            return fallback.to_string();
+        };
+        match cmd {
+            Cmd::VoiceRecord => {
+                if recording {
+                    "voice: disable listening (micd)".to_string()
+                } else {
+                    "voice: enable listening (micd)".to_string()
+                }
+            }
+            Cmd::VoiceMute => {
+                if muted {
+                    "voice: unmute the microphone".to_string()
+                } else {
+                    "voice: mute the microphone".to_string()
+                }
+            }
+            _ => fallback.to_string(),
+        }
     }
 
     /// Run one palette entry. Returns false when the event loop should quit.
@@ -663,6 +725,7 @@ impl App {
                     self.busy = None;
                     self.status = d;
                 }
+                Msg::VoiceState(state) => self.voice_state = state,
             }
         }
     }
@@ -2455,7 +2518,7 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                 }
                 KeyCode::Enter => {
                     let matches = app.palette_matches();
-                    if let Some(&(cmd, _, _)) = matches.get(app.palette_sel) {
+                    if let Some((cmd, _, _)) = matches.get(app.palette_sel) {
                         if !app.run_palette_cmd(*cmd) {
                             return 0;
                         }
