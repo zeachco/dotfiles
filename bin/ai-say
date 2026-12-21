@@ -53,6 +53,21 @@ KOKORO_PYTHON = os.environ.get("KOKORO_PYTHON") or os.path.join(HOME, ".local/sh
 # KOKORO_VOICE), so one setting in kokoro-tts.service covers every client.
 VOICE = os.environ.get("KOKORO_VOICE")
 
+# When speech ENDS, stamp this file; bin/micd opens a reply window around the
+# mtime (MICD_REPLY_S, default 5 s) during which heard lines pass the gate
+# without a wake phrase -- answering the agent needs no "hey bob".
+SPOKE_FILE = os.environ.get("AUDIO_MODE_SPOKE") or (
+    os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "audio-mode.spoke")
+)
+
+def stamp_spoke():
+    """Best-effort mtime stamp; never fails the speech."""
+    try:
+        with open(SPOKE_FILE, "a"):
+            os.utime(SPOKE_FILE)
+    except OSError:
+        pass
+
 
 def _kokoro_socket():
     """Mirror of the canonical socket path rule (bin/kokoro-serve _socket_path):
@@ -598,6 +613,7 @@ def main():
 
     ducker = Ducker()
     atexit.register(ducker.unduck)
+    atexit.register(stamp_spoke)
 
     def on_signal(signum, _frame):
         # say.ts aborts with SIGTERM; restore the volumes before we go. atexit runs
