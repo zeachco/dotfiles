@@ -22,8 +22,11 @@
  *
  * WHAT THIS DOES.
  *   - One lease for this session's own turn: claimed at `agent_start`, released at
- *     `agent_settled`. It never blocks a human: if the pool is full the session
- *     runs anyway and llama.cpp queues the request.
+ *     `agent_settled`. It never blocks a human. When the pool is FULL and the
+ *     session runs on an arbiter-covered local model, the turn falls back to
+ *     SLOT_GATE_CLOUD_FALLBACK (default `openrouter/auto`) instead of joining the
+ *     llama.cpp queue; with the knob empty it runs anyway and llama.cpp queues.
+ *     Subagents are still never sent to the cloud on their own (see decide).
  *   - One lease per LOCAL subagent, claimed before the `subagent` tool runs. The
  *     call waits silently while slots are taken; after ESCALATE_MS it is blocked
  *     with a message naming what to do instead. A blocked call starts nothing, so
@@ -73,9 +76,11 @@
  * KNOBS (environment):
  *   SLOT_GATE_URL          arbiter base (default http://127.0.0.1:7080)
  *   SLOT_GATE_PROVIDERS    providers the arbiter covers (default llamacpp,llamacpp-auto)
- *   SLOT_GATE_ESCALATE_MS  silent wait before blocking the call (default 300000 = 5 min)
- *   SLOT_GATE_MAX_WAIT_MS  ceiling for slot_wait's seconds (default 900000)
- *   SLOT_GATE_OFF          1 disables the gate
+ *   SLOT_GATE_ESCALATE_MS    silent wait before blocking the call (default 300000 = 5 min)
+ *   SLOT_GATE_MAX_WAIT_MS    ceiling for slot_wait's seconds (default 900000)
+ *   SLOT_GATE_CLOUD_FALLBACK model a full-pool session falls back to for the turn
+ *                            (default openrouter/auto; "" disables the fallback)
+ *   SLOT_GATE_OFF            1 disables the gate
  *
  * On the Arch box the arbiter must run, or every `llamacpp-auto` child is refused:
  *   systemctl --user restart los.service
@@ -96,6 +101,8 @@ const LOCAL = new Set(
 );
 const ESCALATE_MS = num(process.env.SLOT_GATE_ESCALATE_MS, 300_000);
 const MAX_WAIT_MS = num(process.env.SLOT_GATE_MAX_WAIT_MS, 900_000);
+/** Where a full-pool session goes instead of the llama.cpp queue. "" disables it. */
+const CLOUD_FALLBACK = (process.env.SLOT_GATE_CLOUD_FALLBACK ?? "openrouter/auto").trim();
 const LEASE_TTL_MS = 90_000; // keep in step with AUTOROUTER_SLOT_TTL_MS
 const RENEW_MS = 30_000; // must stay well under the TTL
 const PREGRANT_STALE_MS = 180_000; // a slot_wait grant nobody spends goes back after this
@@ -559,6 +566,41 @@ export default function llamacppSlotGate(pi: ExtensionAPI) {
 			parentToken = remember({ token: res.json.lease.token, kind: "session", label: "chat turn", since: Date.now() }).token;
 		}
 		// 409 = pool full, 503 = nothing loaded, other = no lease API: run anyway, llama.cpp queues us.
+		refreshStatus();
+	});
+
+	// Full pool: run the turn on a cloud model instead of joining the llama.cpp queue.
+	// before_agent_start fires before the run's first model request (the same hook
+	// llamacpp-discover.ts swaps models in), so agent_start then sees a non-local
+	// model and claims no lease. A switch is once per run: after it the session is
+	// not on a local model, so the check below never fires again until the user
+	// switches back with /model.
+	pi.on("before_agent_start", async (_event, ctx) => {
+		if (!CLOUD_FALLBACK) return;
+		// A subagent child never picks a cloud model on its own: it keeps the local
+		// queue (or was never started without a proven slot). Only top-level sessions fall back.
+		if (process.env.PI_SUBAGENT_EXTENSION_BINDINGS) return;
+		const ref = modelRef(ctx);
+		if (!isLocalRef(ref)) return; // only arbiter-covered providers have a reliable free count
+		const j = await readView();
+		// No arbiter answer, nothing resident, or a free slot: run locally as before.
+		if (!j || j.serving !== true || typeof j.free !== "number" || j.free > 0) return;
+		const slash = CLOUD_FALLBACK.indexOf("/");
+		const provider = slash > 0 ? CLOUD_FALLBACK.slice(0, slash) : "";
+		const id = slash > 0 ? CLOUD_FALLBACK.slice(slash + 1) : CLOUD_FALLBACK;
+		const target = provider ? (ctx as any)?.modelRegistry?.find(provider, id) : undefined;
+		if (!target) {
+			setStatus(`cloud fallback ${CLOUD_FALLBACK} is not in the catalog; staying on ${ref}, llama.cpp will queue`);
+			return;
+		}
+		if (!(await pi.setModel(target))) {
+			setStatus(`cloud fallback ${CLOUD_FALLBACK} has no auth; staying on ${ref}, llama.cpp will queue`);
+			return;
+		}
+		(ctx as any)?.ui?.notify?.(
+			`No free llama.cpp slot for ${ref}. ${describe(j)}. Running this turn on ${CLOUD_FALLBACK} instead; /model to switch back.`,
+			"warning",
+		);
 		refreshStatus();
 	});
 
