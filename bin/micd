@@ -228,6 +228,10 @@ class MicDaemon:
         env = dict(os.environ)
         if self.cfg.get("ring", True):
             env["LISTEN_EVENTS"] = "1"
+        # A conversational pause ends an utterance: 1.5 s (the old audio-mode
+        # used 2.5 s; listen's own default is 700 ms and splits too eagerly).
+        # An explicit LISTEN_SILENCE_MS in the environment wins.
+        env["LISTEN_SILENCE_MS"] = os.environ.get("LISTEN_SILENCE_MS", "1500")
         self.proc = subprocess.Popen(
             [LISTEN_BIN],
             stdout=subprocess.PIPE,

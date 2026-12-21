@@ -38,7 +38,9 @@ The config lives at `~/.config/micd/config.json`. Matching is case-insensitive a
 word-boundary based, so "jarvison" does not match "jarvis". `wake_window` is how many
 leading words get scanned (default 5).
 
-Whisper splits a sentence at a pause. Two conversation windows let the rest of the
+Whisper splits a sentence at a pause. A pause of 1.5 s ends an utterance
+(`LISTEN_SILENCE_MS` overrides; listen's own default is 700 ms and splits too
+eagerly for conversation). Two conversation windows let the rest of the
 sentence through:
 
 - Follow window: a line within `MICD_FOLLOW_S` seconds (default 4) of a passing line
