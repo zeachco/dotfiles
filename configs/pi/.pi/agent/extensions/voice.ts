@@ -161,7 +161,7 @@ const GUIDELINE =
 	"EVERY answer MUST be spoken out loud with the say tool, which runs bin/ai-say: never leave a " +
 	"voice answer as silent plain text. One or two short plain sentences, spoken. " +
 	"If a new message arrives while you are still finishing the task behind the previous one, " +
-	"say that you are finishing the first task first, then take up the new request. " + +
+	"say that you are finishing the first task first, then take up the new request. " +
 	"Write on screen only what does not work spoken (code, paths, lists), and keep it short.";
 
 /** `[03:26:51 #3] text` -> { id: "3", text: "text" }. Unprefixed lines keep all text. */

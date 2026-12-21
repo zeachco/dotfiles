@@ -26,15 +26,17 @@
  * "off"; no file = on).
  *
  * Reply window: when the speech ends (mic back on), the tool writes the time to
- * $XDG_RUNTIME_DIR/audio-mode.spoke. bin/micd lets speech that starts within 5 s
- * of it through without a wake word: if you answer at once, you answer the agent.
+ * the private runtime dir (voice-common/common.ts: $XDG_RUNTIME_DIR, else a 0700
+ * dir under $XDG_CACHE_HOME -- never bare /tmp). bin/micd lets speech that starts
+ * within 5 s of it through without a wake word: if you answer at once, you answer
+ * the agent.
  */
 
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { markSpeechEnd, muteMic } from "./voice-common/common.ts";
 
 const SAY_BIN = `${process.env.HOME ?? "~"}/dotfiles/bin/ai-say`;
 const MAX_CHARS = 600;
@@ -94,72 +96,13 @@ function kokoroState(): Promise<TtsState> {
 	});
 }
 
-/** Echo guard + reply window need to know a listener is running. bin/micd is
- *  the resident listener now ($XDG_RUNTIME_DIR/micd.state); the old
- *  bin/audio-mode state file is still honored so an older box keeps working. */
-const RUN_DIR = process.env.XDG_RUNTIME_DIR || "/tmp";
-const MICD_STATE = `${RUN_DIR}/micd.state`;
-const AUDIO_MODE_STATE = `${RUN_DIR}/audio-mode.state`;
-function listenerRunning(): boolean {
-	return existsSync(MICD_STATE) || existsSync(AUDIO_MODE_STATE);
-}
-/** Speech-end file read by bin/micd (the reply window there). */
-const SPOKE_FILE = process.env.AUDIO_MODE_SPOKE || `${RUN_DIR}/audio-mode.spoke`;
-/** The mute-while-speaking setting; toggled by hand (no tray exists for it). */
-const MUTE_SETTING = `${process.env.XDG_CONFIG_HOME || `${process.env.HOME}/.config`}/audio-mode/mute-while-speaking`;
-
-function muteWhileSpeaking(): boolean {
-	try {
-		return readFileSync(MUTE_SETTING, "utf8").trim().toLowerCase() !== "off";
-	} catch {
-		return true; // no file: the default is on
-	}
-}
-/** Keep the microphone muted this long after playback: speaker latency and room echo. */
-const UNMUTE_TAIL_MS = 400;
-
-function pactl(args: string[]): Promise<string | null> {
-	return new Promise((resolve) => {
-		execFile("pactl", args, { timeout: 3000 }, (error, stdout) =>
-			resolve(error ? null : stdout.trim()),
-		);
-	});
-}
-
-/**
- * Mute the default microphone while audio-mode listens. Returns the function that
- * undoes it; that function does nothing when this call did not mute.
- */
-async function muteMicForSpeech(): Promise<() => Promise<void>> {
-	const noop = async () => {};
-	if (!listenerRunning() || !muteWhileSpeaking()) return noop;
-	const before = await pactl(["get-source-mute", "@DEFAULT_SOURCE@"]);
-	// null = no pactl or no source; "Mute: yes" = the user muted it, leave it alone.
-	if (before === null || /yes/i.test(before)) return noop;
-	if ((await pactl(["set-source-mute", "@DEFAULT_SOURCE@", "1"])) === null) return noop;
-	return async () => {
-		await new Promise((r) => setTimeout(r, UNMUTE_TAIL_MS));
-		await pactl(["set-source-mute", "@DEFAULT_SOURCE@", "0"]);
-	};
-}
-
 async function speak(text: string, signal: AbortSignal): Promise<{ ok: boolean; output: string }> {
-	const unmute = await muteMicForSpeech();
+	const unmute = await muteMic();
 	try {
 		return await speakRaw(text, signal);
 	} finally {
 		await unmute();
 		markSpeechEnd();
-	}
-}
-
-/** Open the reply window: tell the listener (bin/micd) the speech just ended. */
-function markSpeechEnd() {
-	if (!listenerRunning()) return;
-	try {
-		writeFileSync(SPOKE_FILE, `${Math.floor(Date.now() / 1000)}\n`);
-	} catch {
-		// No reply window this time; the wake words still work.
 	}
 }
 

@@ -14,6 +14,7 @@ import { spawn } from "node:child_process";
 import {
 	appendFileSync,
 	copyFileSync,
+	cpSync,
 	mkdtempSync,
 	readFileSync,
 	writeFileSync,
@@ -23,11 +24,26 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const EXT_SRC = join(ROOT, "configs", "pi", ".pi", "agent", "extensions", "voice.ts");
+const EXT_DIR = join(ROOT, "configs", "pi", ".pi", "agent", "extensions");
+const EXT_SRC = join(EXT_DIR, "voice.ts");
+
+/** Copy voice.ts + the voice-common/ helpers it imports into a tmpdir and
+ *  return the .mts path. The helper module must travel with the extension:
+ *  voice.ts imports ./voice-common/common.ts by a relative path. */
+function copyExtension(dir) {
+	cpSync(join(EXT_DIR, "voice-common"), join(dir, "voice-common"), { recursive: true });
+	const ext = join(dir, "voice.mts");
+	copyFileSync(EXT_SRC, ext);
+	return ext;
+}
 
 // The extension now fires a fast-model acknowledgement on every flushed
 // utterance. Tests must never reach the router or the sound card: off here.
 process.env.VOICE_ACK = "0";
+// Keep the extension's runtime dir (micd state, spoke file) inside the test:
+// never probe the machine's real $XDG_RUNTIME_DIR. common.ts reads it once at
+// import time, so it must be set before the first import below.
+process.env.XDG_RUNTIME_DIR = mkdtempSync(join(tmpdir(), "voice-xdg-"));
 // Single-owner lock: give every test run its own lock file so a human pane
 // holding the real one cannot reject them.
 process.env.VOICE_LOCK = join(mkdtempSync(join(tmpdir(), "voice-lock-")), "pi-voice.lock");
@@ -37,8 +53,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 test("voice extension: wake file lines become user messages", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "voice-test-"));
 	const wake = join(dir, "wake.txt");
-	const ext = join(dir, "voice.mts");
-	copyFileSync(EXT_SRC, ext);
+	const ext = copyExtension(dir);
 	writeFileSync(wake, "[03:00:00 #1] hey old line before on\n");
 	process.env.AUDIO_MODE_WAKE = wake;
 	const { default: voice } = await import(pathToFileURL(ext).href);
@@ -88,6 +103,10 @@ test("voice extension: wake file lines become user messages", async () => {
 		const ev = { systemPromptOptions: {} };
 		await on.before_agent_start(ev, ctx);
 		assert.equal(ev.systemPromptOptions.promptGuidelines.length, 1);
+		// The guideline must arrive whole: a `+ +` typo once turned its last
+		// sentence into a literal NaN (unary plus on a string).
+		assert.match(ev.systemPromptOptions.promptGuidelines[0], /Write on screen only/);
+		assert.doesNotMatch(ev.systemPromptOptions.promptGuidelines[0], /NaN/);
 
 		await cmds.voice.handler("off", ctx);
 		appendFileSync(wake, "[03:01:05 #2] hey ignored\n");
@@ -111,8 +130,7 @@ test("voice extension: only one session owns the microphone", async () => {
 
 	process.env.VOICE_LOCK = lock;
 	process.env.AUDIO_MODE_WAKE = wake;
-	const ext2 = join(dir, "voice.mts");
-	copyFileSync(EXT_SRC, ext2);
+	const ext2 = copyExtension(dir);
 	const { default: voice } = await import(pathToFileURL(ext2).href);
 
 	const cmds = {};
@@ -157,8 +175,7 @@ test("voice extension: only one session owns the microphone", async () => {
 test("voice extension: saying kokoro turns voice on with no typing", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "voice-test-"));
 	const wake = join(dir, "wake.txt");
-	const ext = join(dir, "voice.mts");
-	copyFileSync(EXT_SRC, ext);
+	const ext = copyExtension(dir);
 	writeFileSync(wake, "");
 	process.env.AUDIO_MODE_WAKE = wake;
 	const { default: voice } = await import(pathToFileURL(ext).href + "?trigger");

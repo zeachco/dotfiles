@@ -53,12 +53,26 @@ KOKORO_PYTHON = os.environ.get("KOKORO_PYTHON") or os.path.join(HOME, ".local/sh
 # KOKORO_VOICE), so one setting in kokoro-tts.service covers every client.
 VOICE = os.environ.get("KOKORO_VOICE")
 
+def _runtime_dir() -> str:
+    """Mirror of bin/micd's _runtime_dir(): $XDG_RUNTIME_DIR when the session
+    sets it, otherwise a 0700 directory under $XDG_CACHE_HOME (default
+    ~/.cache). Never bare /tmp: micd watches the private dir, so a stamp in
+    /tmp would silently never open the reply window."""
+    d = os.environ.get("XDG_RUNTIME_DIR")
+    if d:
+        return d
+    cache = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    d = os.path.join(cache, "voice")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    os.chmod(d, 0o700)  # a pre-existing directory may carry looser permissions
+    return d
+
+
 # When speech ENDS, stamp this file; bin/micd opens a reply window around the
 # mtime (MICD_REPLY_S, default 5 s) during which heard lines pass the gate
 # without a wake phrase -- answering the agent needs no "hey bob".
-SPOKE_FILE = os.environ.get("AUDIO_MODE_SPOKE") or (
-    os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "audio-mode.spoke")
-)
+SPOKE_FILE = os.environ.get("AUDIO_MODE_SPOKE") or os.path.join(_runtime_dir(), "audio-mode.spoke")
+
 
 def stamp_spoke():
     """Best-effort mtime stamp; never fails the speech."""

@@ -66,8 +66,8 @@ def _runtime_dir() -> str:
     $XDG_RUNTIME_DIR when the session sets it (mode 700, cleared at boot).
     Otherwise a 0700 directory under $XDG_CACHE_HOME (default ~/.cache):
     never bare /tmp — the wake file carries verbatim speech, and /tmp files
-    are world-readable by default. Same rule as bin/audio-mode and pi's
-    voice.ts / say.ts.
+    are world-readable by default. Same rule as bin/ai-say and pi's
+    voice-common/common.ts.
     """
     d = os.environ.get("XDG_RUNTIME_DIR")
     if d:
@@ -367,7 +367,7 @@ class MicDaemon:
         ).timestamp()
         # Midnight rollover: a line stamped 23:59:58 and read at 00:00:03
         # would otherwise start ~24 h in the future and fail the reply-window
-        # gate. Same rule as bin/audio-mode's line_start().
+        # gate.
         if ts - time.time() > 60:
             ts -= 86400
         return ts
