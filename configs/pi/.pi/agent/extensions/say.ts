@@ -105,7 +105,7 @@ function listenerRunning(): boolean {
 }
 /** Speech-end file read by bin/micd (the reply window there). */
 const SPOKE_FILE = process.env.AUDIO_MODE_SPOKE || `${RUN_DIR}/audio-mode.spoke`;
-/** The tray toggle; shared with bin/audio-mode-tray. */
+/** The mute-while-speaking setting; toggled by hand (no tray exists for it). */
 const MUTE_SETTING = `${process.env.XDG_CONFIG_HOME || `${process.env.HOME}/.config`}/audio-mode/mute-while-speaking`;
 
 function muteWhileSpeaking(): boolean {

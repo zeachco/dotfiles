@@ -39,10 +39,10 @@
 # LISTEN_SOURCE_DEVICE: the default moves with the user's choice.
 #
 # Knobs:
-#   AUDIO_MODE_TRANSCRIPT  transcript file (default /tmp/audio-mode.txt)
+#   AUDIO_MODE_TRANSCRIPT  transcript file (default $XDG_RUNTIME_DIR/audio-mode.txt)
 #   AUDIO_MODE_CHIME       1 (default) | 0 mutes the chime
 #   AUDIO_MODE_VOLUME      chime volume 1-100 (default 30)
-#   AUDIO_MODE_WAKE        wake file: only the lines that pass (default /tmp/audio-mode.wake.txt)
+#   AUDIO_MODE_WAKE        wake file: only the lines that pass (default $XDG_RUNTIME_DIR/audio-mode.wake.txt)
 #   AUDIO_MODE_WAKE_WORDS  space-separated wake words (default "hey hello jarvis");
 #                          empty = every line with enough words passes
 #   AUDIO_MODE_FOLLOW_S    seconds a passing line keeps the door open (default 4; 0 = off)
@@ -50,7 +50,7 @@
 #   AUDIO_MODE_SPOKE       speech-end file (default $XDG_RUNTIME_DIR/audio-mode.spoke)
 #   AUDIO_MODE_MIN_WORDS   letter-words a line without a wake word needs (default 2)
 #   AUDIO_MODE_POLL        seconds between transcript polls (default 0.25)
-#   AUDIO_MODE_LOG         detached-mode log (default /tmp/audio-mode.log)
+#   AUDIO_MODE_LOG         detached-mode log (default $XDG_RUNTIME_DIR/audio-mode.log)
 #   plus every LISTEN_* knob from bin/listen (LISTEN_MODEL, LISTEN_LANGUAGE, ...)
 #   LISTEN_SILENCE_MS      pause that ends an utterance (default 2500 here;
 #                          listen's own default is 700)
@@ -63,16 +63,19 @@ set -uo pipefail
 SELF_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 LISTEN_BIN="$SELF_DIR/listen"
 
-TRANSCRIPT="${AUDIO_MODE_TRANSCRIPT:-/tmp/audio-mode.txt}"
-WAKE="${AUDIO_MODE_WAKE:-/tmp/audio-mode.wake.txt}"
+# State and speech files live in $XDG_RUNTIME_DIR (mode 700), NOT /tmp: the
+# transcript and wake file carry verbatim speech, and /tmp files are
+# world-readable by default. Same rule as bin/micd.
+RUN_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+TRANSCRIPT="${AUDIO_MODE_TRANSCRIPT:-$RUN_DIR/audio-mode.txt}"
+WAKE="${AUDIO_MODE_WAKE:-$RUN_DIR/audio-mode.wake.txt}"
 WAKE_WORDS="${AUDIO_MODE_WAKE_WORDS-hey hello jarvis}"
 FOLLOW_S="${AUDIO_MODE_FOLLOW_S:-4}"
 REPLY_S="${AUDIO_MODE_REPLY_S:-5}"
-LOG="${AUDIO_MODE_LOG:-/tmp/audio-mode.log}"
+LOG="${AUDIO_MODE_LOG:-$RUN_DIR/audio-mode.log}"
 POLL="${AUDIO_MODE_POLL:-0.25}"
 CHIME="${AUDIO_MODE_CHIME:-1}"
 VOLUME="${AUDIO_MODE_VOLUME:-30}"
-RUN_DIR="${XDG_RUNTIME_DIR:-/tmp}"
 STATE="$RUN_DIR/audio-mode.state"
 SPOKE="${AUDIO_MODE_SPOKE:-$RUN_DIR/audio-mode.spoke}"
 CHIME_WAV="${XDG_CACHE_HOME:-$HOME/.cache}/audio-mode/chime-${VOLUME}.wav"

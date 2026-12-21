@@ -45,6 +45,7 @@ tray); listen runs in its own faster-whisper venv.
 Needs: system python3 with python-gi and AyatanaAppIndicator3, and the
 bin/listen runtime. Tray host: any StatusNotifierWatcher (Omarchy's Quickshell).
 """
+import datetime
 import json
 import os
 import re
@@ -196,11 +197,10 @@ class CpuMeter:
                 st = _proc_stat(p)
                 if st:
                     ticks[p] = st[1]
-        total = sum(ticks.values())
         if self.prev is not None and now > self.prev_t:
-            delta = total - sum(self.prev.values())
             # Only count pids present in both samples (avoid new-process spikes).
             both = set(ticks) & set(self.prev)
+            delta = sum(ticks[p] - self.prev[p] for p in both)
             delta = sum(ticks[p] - self.prev[p] for p in both)
             self.pct = max(0.0, delta / CLK_TCK / (now - self.prev_t) * 100.0)
         self.prev = ticks
@@ -343,9 +343,15 @@ class MicDaemon:
         if not m:
             return None
         hh, mm, ss = (int(g) for g in m.groups())
-        import datetime
-        today = datetime.date.today()
-        return datetime.datetime.combine(today, datetime.time(hh, mm, ss)).timestamp()
+        ts = datetime.datetime.combine(
+            datetime.date.today(), datetime.time(hh, mm, ss)
+        ).timestamp()
+        # Midnight rollover: a line stamped 23:59:58 and read at 00:00:03
+        # would otherwise start ~24 h in the future and fail the reply-window
+        # gate. Same rule as bin/audio-mode's line_start().
+        if ts - time.time() > 60:
+            ts -= 86400
+        return ts
 
     def _handle_line(self, line):
         if not line.strip():

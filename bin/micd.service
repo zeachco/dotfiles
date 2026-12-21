@@ -3,7 +3,7 @@
 # Resident microphone daemon (bin/micd): ONE listener for the whole session. It supervises
 # bin/listen (faster-whisper), gates lines with wake phrases, and copies the passing lines
 # to the buffer (~/.local/state/micd/transcript.log) and the wake file
-# ($AUDIO_MODE_WAKE, default /tmp/audio-mode.wake.txt) that pi's /voice extension tails.
+# ($AUDIO_MODE_WAKE, default $XDG_RUNTIME_DIR/audio-mode.wake.txt) that pi's /voice extension tails.
 # Control it with `micd ctl status|record|mute|clear [on|off|toggle]` or the los TUI
 # palette (^P voice entries). Do not also run bin/audio-mode: two listeners fight for the
 # microphone.
