@@ -205,6 +205,48 @@ function install_pkg() {
   _pkg_install "$pkg_name"
 }
 
+# Dev-machine tool gates shared by the archlinux and nixos setups. rpi3 keeps
+# its own path (a pinned arm64 tarball: Debian's package is too old for
+# LazyVim), so these two never see it.
+
+# neovim 0.8+ gate. Prints what it finds; when nvim is missing or older than
+# 0.8 it installs the neovim package. The old inline copies differed only in
+# the install call -- `install neovim` (arch) vs `install nvim neovim`
+# (nixos) -- and the two-arg form only fires when the nvim COMMAND is
+# missing, so on NixOS a present-but-old nvim was never upgraded. `install
+# neovim` fires whenever the gate fails: no `neovim` binary exists (the
+# package ships `nvim`), so the package installs. Old or missing, install.
+function ensure_neovim() {
+  local cur
+  cur=$(nvim --version 2>/dev/null | head -n 1 | awk '{print $2}' || echo "0.0.0")
+  if [ "$(echo "${cur} v0.8" | tr " " "\n" | sort -V | tail -n 1)" = "${cur}" ]; then
+    print_exists "neovim $cur"
+  else
+    print_needs "neovim 0.8+"
+    install neovim
+  fi
+}
+
+# VictorMono Nerd Font gate, same two setups. Checks the font FILE (not just
+# the directory) and falls back to fontconfig's registry, so a system-wide
+# install also counts and a deleted file is caught. Downloads into
+# ~/.local/share/fonts, which needs no nixos-rebuild on NixOS (unlike
+# fonts.packages in dotfiles.nix), and refreshes the cache when fc-cache
+# exists. The old arch copy cd'd into the font dir with `|| exit 1`; the full
+# path below has no such exit.
+function ensure_victormono_font() {
+  local font_dir="$HOME/.local/share/fonts/VictorMono"
+  local font_file="$font_dir/VictorMono Nerd Font Complete.ttf"
+  if [ -f "$font_file" ] || { command -v fc-list &>/dev/null && fc-list | grep -qi victormono; }; then
+    print_exists "VictorMono Font"
+  else
+    print_needs "VictorMono Font"
+    mkdir -p "$font_dir"
+    curl -fLo "$font_file" "https://github.com/ryanoasis/nerd-fonts/raw/HEAD/patched-fonts/VictorMono/VictorMonoNerdFont-Regular.ttf"
+    if command -v fc-cache &>/dev/null; then fc-cache -f -v; fi
+  fi
+}
+
 # git identity + the global alias set (git b, git aa, git gs, git gl, ...). The
 # shared setup and the minimal variants (rpi3) both call it, so every box gets
 # the same git config from one copy. Asks for name/email once, when unset.

@@ -18,27 +18,9 @@ install_pkg vulkan-headers
 install_pkg spirv-headers
 install_pkg shaderc # glslc
 
-# Check neovim version and install/update if needed
-neovimVersion=$(nvim --version 2>/dev/null | head -n 1 | awk '{print $2}' || echo "0.0.0")
-
-if [ "$(echo "${neovimVersion} v0.8" | tr " " "\n" | sort -V | tail -n 1)" = "${neovimVersion}" ]; then
-  print_exists "neovim $neovimVersion"
-else
-  print_needs "neovim 0.8+"
-  install neovim
-fi
-
-# Install VictorMono Nerd Font
-FONT=VictorMono
-if [ -d "$HOME/.local/share/fonts/$FONT" ]; then
-  print_exists "VictorMono Font"
-else
-  print_needs "VictorMono Font"
-  mkdir -p ~/.local/share/fonts/$FONT
-  cd ~/.local/share/fonts/$FONT || exit 1
-  curl -fLo "$FONT Nerd Font Complete.ttf" "https://github.com/ryanoasis/nerd-fonts/raw/HEAD/patched-fonts/$FONT/${FONT}NerdFont-Regular.ttf"
-  fc-cache -f -v
-fi
+# Dev-machine tool gates (utils.sh): neovim 0.8+ and the VictorMono Nerd Font.
+ensure_neovim
+ensure_victormono_font
 
 # System update (utils.sh). Skipped when the `sysupdate` job already runs it in a
 # parallel Herdr workspace (bin/dotfiles-job).
