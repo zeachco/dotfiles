@@ -278,7 +278,10 @@ BarWidget {
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.right: parent.right
                             checked: roomBlock.room.on === true
-                            onToggled: root.setRoomOn(roomBlock.room, checked)
+                            // The switch only announces the click; `checked` is
+                            // still the bound (old) value here, so the target
+                            // state is its opposite.
+                            onToggled: root.setRoomOn(roomBlock.room, !checked)
                         }
                     }
 
