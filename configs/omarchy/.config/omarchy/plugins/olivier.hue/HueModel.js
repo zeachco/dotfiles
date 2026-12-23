@@ -3,11 +3,13 @@
 // (tests/hue/hue_model.test.mjs) can load it -- Quickshell never sees it.
 
 // Nerd Font glyphs the Omarchy bar font ships: md-lightbulb (at least one
-// room on) and md-lightbulb-off (all rooms off). The md- set lives past
-// U+FFFF, so the escapes need braces.
+// room on) and md-lightbulb-off (all rooms off), plus the accordion chevrons
+// and refresh. The md- set lives past U+FFFF, so the escapes need braces.
 var GLYPH_ON = "\u{F0335}";
 var GLYPH_OFF = "\u{F0E4F}";
 var GLYPH_REFRESH = "\u{F0450}";
+var GLYPH_CHEVRON_RIGHT = "\u{F0142}";
+var GLYPH_CHEVRON_DOWN = "\u{F0140}";
 
 // True when at least one room is on: drives the bar glyph.
 function anyRoomOn(rooms) {
@@ -21,18 +23,21 @@ function anyRoomOn(rooms) {
 // Omarchy-owned components (Button, PopupCard) render their text with a Text
 // format the plugin cannot set, and bridge-supplied names are untrusted
 // input: remove well-formed tags and stray angle brackets before handing the
-// text to such a component, so nothing markup-shaped can survive. Pinned by tests/hue/hue_model.test.mjs.
+// text to such a component, so nothing markup-shaped can survive. Pinned by
+// tests/hue/hue_model.test.mjs.
 function plain(text) {
     var s = String(text === undefined || text === null ? "" : text);
     return s.replace(/<[^>]*>/g, "").replace(/[<>]/g, "");
 }
 
-// A scene's label: its name, plus the room it belongs to when it has one.
-function sceneLabel(scene) {
-    if (!scene) return "";
-    var name = plain(scene.name);
-    if (!scene.room) return name;
-    return name + " \u00b7 " + plain(scene.room);
+// The scenes that belong to one room, in bridge order.
+function scenesForRoom(scenes, roomName) {
+    var out = [];
+    if (!scenes || !roomName) return out;
+    for (var i = 0; i < scenes.length; i++) {
+        if (scenes[i] && scenes[i].room === roomName) out.push(scenes[i]);
+    }
+    return out;
 }
 
 if (typeof module !== "undefined" && module.exports) {
@@ -40,8 +45,10 @@ if (typeof module !== "undefined" && module.exports) {
         GLYPH_ON: GLYPH_ON,
         GLYPH_OFF: GLYPH_OFF,
         GLYPH_REFRESH: GLYPH_REFRESH,
+        GLYPH_CHEVRON_RIGHT: GLYPH_CHEVRON_RIGHT,
+        GLYPH_CHEVRON_DOWN: GLYPH_CHEVRON_DOWN,
         anyRoomOn: anyRoomOn,
         plain: plain,
-        sceneLabel: sceneLabel,
+        scenesForRoom: scenesForRoom,
     };
 }

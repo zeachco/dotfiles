@@ -4,14 +4,14 @@
 Runs the collector against a stub `openhue` on PATH and a fake HOME: no
 bridge, no real CLI, no bar needed. Pins the output contract the bar widget
 parses -- one compact JSON line, the room and scene row shapes, the
-not-paired and error paths, brightness normalization, name truncation, and
-the list cap.
+not-installed / not-paired / error paths, brightness normalization, name
+truncation, and the list caps.
 
-The stub prints CLIP-v2-shaped fixtures (metadata.name, action.on.on,
-action.dimming.brightness, group.rid), the shape the collector maps first.
-If a future openhue release changes the JSON, this suite keeps passing on
-the old shape while the widget shows nothing: re-run it against the real
-`openhue get rooms --json` output when that happens.
+The fixtures below mirror the real openhue 0.27 payloads captured on
+2026-12-23 (`openhue get rooms --json` and `get scenes --json`): PascalCase
+struct fields, room state under GroupedLight.HueData, scenes carrying their
+room in Parent. If a future openhue release changes the JSON, re-run this
+suite against the real output.
 
 Run:  python3 -B tests/hue/test_hue_data.py
 """
@@ -37,30 +37,40 @@ COLLECTOR = (
     / "hue_data.py"
 )
 
-ROOMS_CLIP = json.dumps(
-    {
-        "data": [
-            {
-                "id": "g1",
-                "metadata": {"name": "Living Room"},
-                "action": {"on": {"on": True}, "dimming": {"brightness": 254}},
-            },
-            {
-                "id": "g2",
-                "metadata": {"name": "Studio"},
-                "action": {"on": {"on": False}},
-            },
-        ]
+
+def room(rid, name, on, brightness=None):
+    hue = {"on": {"on": on}}
+    if brightness is not None:
+        hue["dimming"] = {"brightness": brightness}
+    return {
+        "Id": rid,
+        "Name": name,
+        "Type": "room",
+        "GroupedLight": {"Id": "gl-" + rid, "HueData": hue},
     }
+
+
+def scene(sid, name, room_name, room_type="room"):
+    parent = None
+    if room_name is not None:
+        parent = {"Id": "p-" + sid, "Name": room_name, "Type": room_type}
+    return {"Id": sid, "Name": name, "Type": "scene", "Parent": parent}
+
+
+ROOMS_REAL = json.dumps(
+    [
+        room("r1", "Bedroom", True, 60.08),
+        room("r2", "Salon", False),
+    ]
 )
 
-SCENES_CLIP = json.dumps(
-    {
-        "data": [
-            {"id": "s1", "metadata": {"name": "Relax"}, "group": {"rid": "g1"}},
-            {"id": "s2", "metadata": {"name": "Aurora"}},
-        ]
-    }
+SCENES_REAL = json.dumps(
+    [
+        scene("s1", "Relax", "Bedroom"),
+        scene("s2", "Nightlight", "Bedroom"),
+        scene("s3", "Soho", "Salon"),
+        scene("s4", "Orphan", None),
+    ]
 )
 
 
@@ -97,14 +107,15 @@ def run_collector(paired=True, with_openhue=True, **stub_kwargs):
         if with_openhue:
             make_stub(bin_dir, **stub_kwargs)
         home = tmp / "home"
-        (home / ".config").mkdir(parents=True)
+        config_home = home / ".config"
+        config_home.mkdir(parents=True)
         if paired:
-            (home / ".openhue").mkdir()
-            (home / ".openhue" / "config.yaml").write_text("bridge_id: test\n")
+            (config_home / "openhue").mkdir()
+            (config_home / "openhue" / "config.yaml").write_text("bridge: 192.0.2.1\n")
         env = dict(os.environ)
         env["HOME"] = str(home)
-        env["XDG_CONFIG_HOME"] = str(home / ".config")
-        env["PATH"] = "%s:%s" % (bin_dir, env.get("PATH", ""))
+        env["XDG_CONFIG_HOME"] = str(config_home)
+        env["PATH"] = "%s:/usr/bin:/bin" % bin_dir
         return subprocess.run(
             [sys.executable, "-B", str(COLLECTOR)],
             capture_output=True,
@@ -120,56 +131,51 @@ class TestHueData(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self.assertEqual(len(proc.stdout.strip().splitlines()), 1)
 
-    def test_not_paired_reports_unconfigured(self):
-        proc = run_collector(paired=False)
-        self.assertEqual(json.loads(proc.stdout), {"configured": False})
-
-    def test_missing_cli_reports_unconfigured(self):
+    def test_missing_cli_reports_not_installed(self):
         proc = run_collector(paired=True, with_openhue=False)
-        self.assertEqual(json.loads(proc.stdout)["configured"], False)
+        self.assertEqual(json.loads(proc.stdout), {"installed": False, "configured": False})
+
+    def test_installed_but_not_paired(self):
+        proc = run_collector(paired=False)
+        self.assertEqual(json.loads(proc.stdout), {"installed": True, "configured": False})
 
     def test_rooms_and_scenes_map_to_widget_rows(self):
-        proc = run_collector(rooms_json=ROOMS_CLIP, scenes_json=SCENES_CLIP)
+        proc = run_collector(rooms_json=ROOMS_REAL, scenes_json=SCENES_REAL)
         doc = json.loads(proc.stdout)
-        self.assertTrue(doc["configured"])
+        self.assertEqual(doc["installed"], True)
+        self.assertEqual(doc["configured"], True)
         self.assertIsNone(doc["error"])
         self.assertEqual(
             doc["rooms"][0],
-            {"id": "g1", "name": "Living Room", "on": True, "brightness": 100},
+            {"id": "r1", "name": "Bedroom", "on": True, "brightness": 60},
         )
         self.assertFalse(doc["rooms"][1]["on"])
         self.assertIsNone(doc["rooms"][1]["brightness"])
-        self.assertEqual(doc["scenes"][0], {"id": "s1", "name": "Relax", "room": "Living Room"})
-        self.assertEqual(doc["scenes"][1], {"id": "s2", "name": "Aurora", "room": None})
+        self.assertEqual(doc["scenes"][0], {"id": "s1", "name": "Relax", "room": "Bedroom"})
+        self.assertEqual(doc["scenes"][1], {"id": "s2", "name": "Nightlight", "room": "Bedroom"})
+        self.assertEqual(doc["scenes"][2], {"id": "s3", "name": "Soho", "room": "Salon"})
+        self.assertEqual(doc["scenes"][3], {"id": "s4", "name": "Orphan", "room": None})
 
-    def test_brightness_normalized_from_clip_scales(self):
+    def test_brightness_normalized_from_raw_scales(self):
         rooms = json.dumps(
-            {
-                "data": [
-                    {
-                        "id": "a",
-                        "metadata": {"name": "A"},
-                        "action": {"on": {"on": True}, "dimming": {"brightness": 254}},
-                    },
-                    {
-                        "id": "b",
-                        "metadata": {"name": "B"},
-                        "action": {"on": {"on": True}, "dimming": {"brightness": 32767}},
-                    },
-                    {
-                        "id": "c",
-                        "metadata": {"name": "C"},
-                        "action": {"on": {"on": True}, "dimming": {"brightness": 50}},
-                    },
-                ]
-            }
+            [
+                room("a", "A", True, 60.08),
+                room("b", "B", True, 254),
+                room("c", "C", True, 32767),
+                room("d", "D", True, 50),
+            ]
         )
-        proc = run_collector(rooms_json=rooms, scenes_json=SCENES_CLIP)
+        proc = run_collector(rooms_json=rooms, scenes_json=SCENES_REAL)
         doc = json.loads(proc.stdout)
-        self.assertEqual([r["brightness"] for r in doc["rooms"]], [100, 50, 50])
+        self.assertEqual([r["brightness"] for r in doc["rooms"]], [60, 100, 50, 50])
+
+    def test_scene_outside_a_room_has_no_room(self):
+        proc = run_collector(rooms_json=ROOMS_REAL, scenes_json=SCENES_REAL)
+        doc = json.loads(proc.stdout)
+        self.assertIsNone(doc["scenes"][3]["room"])
 
     def test_scene_failure_keeps_rooms_and_sets_error(self):
-        proc = run_collector(rooms_json=ROOMS_CLIP, scenes_json=SCENES_CLIP, scenes_fail=True)
+        proc = run_collector(rooms_json=ROOMS_REAL, scenes_json=SCENES_REAL, scenes_fail=True)
         doc = json.loads(proc.stdout)
         self.assertTrue(doc["configured"])
         self.assertIn("bridge timeout", doc["error"])
@@ -184,22 +190,16 @@ class TestHueData(unittest.TestCase):
         self.assertNotIn("rooms", doc)
 
     def test_lists_are_capped(self):
-        many = json.dumps(
-            {
-                "data": [
-                    {"id": "g%d" % i, "metadata": {"name": "Room %d" % i}}
-                    for i in range(40)
-                ]
-            }
-        )
-        proc = run_collector(rooms_json=many, scenes_json=SCENES_CLIP)
-        self.assertEqual(len(json.loads(proc.stdout)["rooms"]), 32)
+        many_rooms = json.dumps([room("r%d" % i, "Room %d" % i, False) for i in range(40)])
+        many_scenes = json.dumps([scene("s%d" % i, "Scene %d" % i, "Room 0") for i in range(200)])
+        proc = run_collector(rooms_json=many_rooms, scenes_json=many_scenes)
+        doc = json.loads(proc.stdout)
+        self.assertEqual(len(doc["rooms"]), 32)
+        self.assertEqual(len(doc["scenes"]), 128)
 
     def test_long_names_are_truncated(self):
-        rooms = json.dumps(
-            {"data": [{"id": "x", "metadata": {"name": "L" * 100}, "action": {"on": {"on": True}}}]}
-        )
-        proc = run_collector(rooms_json=rooms, scenes_json=SCENES_CLIP)
+        rooms = json.dumps([room("x", "L" * 100, True)])
+        proc = run_collector(rooms_json=rooms, scenes_json=SCENES_REAL)
         self.assertEqual(len(json.loads(proc.stdout)["rooms"][0]["name"]), 64)
 
 

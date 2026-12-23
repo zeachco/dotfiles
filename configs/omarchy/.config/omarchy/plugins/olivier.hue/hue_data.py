@@ -4,25 +4,27 @@
 Runs the openhue CLI with argument arrays (never a shell) and prints ONE
 compact JSON line on stdout:
 
-  {"configured": false}                      openhue missing or not paired
-  {"configured": true, "error": "..."}       bridge unreachable / CLI error
-  {"configured": true, "rooms": [...], "scenes": [...], "error": null}
+  {"installed": false, "configured": false}   openhue is not on PATH
+  {"installed": true, "configured": false}    openhue present, bridge not paired
+  {"installed": true, "configured": true, "error": "..."}   bridge unreachable
+  {"installed": true, "configured": true, "rooms": [...], "scenes": [...], "error": null}
 
-Room row:   {"id": ..., "name": ..., "on": bool, "brightness": 0-100 | None}
-Scene row:  {"id": ..., "name": ..., "room": <room name> | None}
+Room row:  {"id": ..., "name": ..., "on": bool | None, "brightness": 0-100 | None}
+Scene row: {"id": ..., "name": ..., "room": <room name> | None}
 
 The bar widget runs this when its card opens, every 30 s while the card is
 open, and about a second after every command it sends (HueWidget.qml).
 
+Pinned against openhue 0.27 on 2026-12-23 (`openhue get rooms --json` and
+`openhue get scenes --json`):
+
+  room:  {Id, Name, Type: "room", GroupedLight: {HueData: {
+            on: {on: bool}, dimming: {brightness: 60.08}}}}
+  scene: {Id, Name, Type: "scene", Parent: {Id, Name, Type: "room"}}
+
 The bridge is a local device, but its answers are still untrusted input for
 the bar: lists are capped, strings truncated, and the QML side renders
 everything as plain text.
-
-Field mapping against `openhue get rooms --json` / `get scenes --json` is
-lenient on purpose: it looks for the CLIP v2 shapes first (metadata.name,
-action.on.on, action.dimming.brightness, group.rid) and falls back to flat
-ones, because the CLI has wrapped or renamed fields between versions.
-TODO(pairing): pin the exact shape against a real bridge and tighten this.
 """
 
 import json
@@ -31,13 +33,14 @@ import shutil
 import subprocess
 import sys
 
-MAX_ITEMS = 32
+MAX_ROOMS = 32
+MAX_SCENES = 128
 MAX_NAME = 64
 TIMEOUT_S = 10
 
 
 def config_paths():
-    """Where openhue keeps its bridge key (both documented locations)."""
+    """Where openhue keeps its bridge key: $XDG_CONFIG_HOME/openhue, else ~/.openhue."""
     xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
     return [
         os.path.expanduser("~/.openhue/config.yaml"),
@@ -93,31 +96,52 @@ def _first(item, *paths):
 
 
 def _id(item):
-    raw = _first(item, "id", "rid", "metadata.id")
+    raw = _first(item, "Id", "id", "rid", "metadata.id")
     return str(raw) if raw is not None else ""
 
 
 def _name(item):
-    raw = _first(item, "metadata.name", "name", "group.metadata.name")
+    # "Name" first: openhue 0.27 prints Go struct field names (PascalCase).
+    raw = _first(item, "Name", "name", "metadata.name", "group.metadata.name")
     return str(raw)[:MAX_NAME] if raw is not None else ""
 
 
-def _on(item):
-    val = _first(item, "action.on.on", "on.on", "on", "group.action.on.on")
+def _bool(val):
     if isinstance(val, bool):
         return val
+    if isinstance(val, dict) and "on" in val:
+        return _bool(val["on"])
     if isinstance(val, str):
         return val.lower() in ("true", "on", "1", "yes")
     return None
 
 
+def _on(item):
+    return _bool(
+        _first(
+            item,
+            "GroupedLight.HueData.on.on",
+            "action.on.on",
+            "on.on",
+            "on",
+            "group.action.on.on",
+        )
+    )
+
+
 def _brightness(item):
     """Bridge brightness normalized to 0-100, or None.
 
-    The CLI may report the raw CLIP scale (0-254 or 0-65534) instead of the
-    0-100 the widget shows, so normalize by magnitude.
+    openhue 0.27 reports brightness as a 0-100 float (60.08). Older or raw
+    CLIP output may use the 0-254 (or 0-65534) scale; normalize by magnitude.
     """
-    val = _first(item, "action.dimming.brightness", "dimming.brightness", "brightness")
+    val = _first(
+        item,
+        "GroupedLight.HueData.dimming.brightness",
+        "action.dimming.brightness",
+        "dimming.brightness",
+        "brightness",
+    )
     if not isinstance(val, (int, float)) or isinstance(val, bool):
         return None
     val = float(val)
@@ -151,13 +175,18 @@ def room_row(item):
 def scene_rows(items, room_names):
     rows = []
     for item in items:
-        room_id = _first(item, "group.rid", "group.id", "room.id", "room")
+        parent = item.get("Parent")
         room_name = None
-        if room_id is not None:
-            room_name = room_names.get(str(room_id))
+        if isinstance(parent, dict) and parent.get("Type") == "room" and parent.get("Name"):
+            room_name = str(parent["Name"])[:MAX_NAME]
+        if room_name is None:
+            room_id = _first(item, "Parent.Id", "group.rid", "group.id", "room.id")
+            if room_id is not None:
+                room_name = room_names.get(str(room_id))
         if room_name is None:
             raw = _first(item, "group.metadata.name", "room.name")
-            room_name = str(raw)[:MAX_NAME] if raw else None
+            if raw:
+                room_name = str(raw)[:MAX_NAME]
         rows.append({"id": _id(item), "name": _name(item), "room": room_name})
     return rows
 
@@ -167,8 +196,11 @@ def emit(doc):
 
 
 def main():
-    if shutil.which("openhue") is None or not is_paired():
-        emit({"configured": False})
+    if shutil.which("openhue") is None:
+        emit({"installed": False, "configured": False})
+        return 0
+    if not is_paired():
+        emit({"installed": True, "configured": False})
         return 0
 
     rooms_ok, rooms_payload = run_openhue("get", "rooms", "--json")
@@ -176,7 +208,7 @@ def main():
 
     if not rooms_ok and not scenes_ok:
         error = rooms_payload if isinstance(rooms_payload, str) else "bridge error"
-        emit({"configured": True, "error": error})
+        emit({"installed": True, "configured": True, "error": error})
         return 0
 
     error = None
@@ -187,14 +219,14 @@ def main():
 
     rooms = []
     if rooms_ok:
-        rooms = [room_row(r) for r in (_list(rooms_payload) or [])[:MAX_ITEMS]]
+        rooms = [room_row(r) for r in (_list(rooms_payload) or [])[:MAX_ROOMS]]
     room_names = {r["id"]: r["name"] for r in rooms if r["id"]}
 
     scenes = []
     if scenes_ok:
-        scenes = scene_rows((_list(scenes_payload) or [])[:MAX_ITEMS], room_names)
+        scenes = scene_rows((_list(scenes_payload) or [])[:MAX_SCENES], room_names)
 
-    emit({"configured": True, "rooms": rooms, "scenes": scenes, "error": error})
+    emit({"installed": True, "configured": True, "rooms": rooms, "scenes": scenes, "error": error})
     return 0
 
 

@@ -89,7 +89,8 @@ file or key means legacy behaviour: install what the box supports.** Only an exp
   subsystem in archlinux/osx variants, `vllm` and `tiles` on osx, `bigscreen`, `phone`
   and `hue` in the omarchy overlay, and the kokoro/listen runtimes in the shared profile.
   `hue` installs the openhue CLI binary and offers the bridge pairing; its bar widget
-  (plugins/olivier.hue) hides itself until a bridge is paired. On local-LLM
+  (plugins/olivier.hue) shows as soon as openhue is installed (paired or not) and its
+  card says how to pair when no bridge key exists yet. On local-LLM
   hardware, every model fetch run offers an fzf picker with all missing recipe models,
   including heavy models. Choices are per-run and are not saved. `listen` is
   explicit-only: nothing installed it before the wizard, so only a written

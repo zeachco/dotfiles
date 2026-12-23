@@ -7,7 +7,7 @@ import qs.Ui
 import "HueModel.js" as HueModel
 
 // Philips Hue in the bar: a light bulb that opens a card with the room list
-// (on/off, brightness) and the scene list ("profiles").
+// (on/off, brightness) and, under each room, its scenes ("profiles").
 //
 // Data flows through hue_data.py beside this file: it runs the openhue CLI
 // with argument arrays and prints one compact JSON line. Commands go out via
@@ -16,8 +16,9 @@ import "HueModel.js" as HueModel
 // renders as plain text; HueModel.plain neutralizes markup before it reaches
 // an Omarchy-owned component.
 //
-// The widget hides itself until openhue is installed and paired, so a box
-// without Hue sees no icon.
+// The bulb shows as soon as openhue is installed (paired or not), so the
+// widget is visible right after the installer runs; the card says how to pair
+// when no bridge key exists yet.
 BarWidget {
     id: root
     moduleName: "olivier.hue"
@@ -27,14 +28,18 @@ BarWidget {
         directory: Qt.resolvedUrl("i18n")
     }
 
-    property var state: ({ configured: false })
+    property var state: ({ installed: false, configured: false })
     property bool popupOpen: false
+    // Id of the room whose scene list is open (one at a time).
+    property string expandedRoom: ""
 
+    readonly property bool installed: !!(state && state.installed)
+    readonly property bool configured: !!(state && state.configured)
     readonly property var rooms: (state && state.rooms) || []
     readonly property var scenes: (state && state.scenes) || []
     readonly property string bridgeError: (state && state.error) || ""
 
-    visible: !!(state && state.configured)
+    visible: installed
     implicitWidth: vertical ? barSize : Style.bar.iconSlot
     implicitHeight: vertical ? Style.bar.iconSlot : barSize
 
@@ -67,6 +72,10 @@ BarWidget {
         var args = ["set", "scene", scene.name]
         if (scene.room) args = args.concat(["-r", scene.room])
         send(args)
+    }
+
+    function toggleRoomExpanded(roomId) {
+        expandedRoom = String(expandedRoom) === String(roomId) ? "" : String(roomId)
     }
 
     // Optimistic local state: flip the row now, let the refetch confirm.
@@ -166,8 +175,21 @@ BarWidget {
                 }
             }
 
-            // --- rooms --------------------------------------------------------
+            // Not paired yet (or openhue missing): say what to run.
             Text {
+                visible: !root.configured
+                textFormat: Text.PlainText
+                width: column.width
+                wrapMode: Text.WordWrap
+                text: strings.t("not-configured")
+                color: Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+            }
+
+            // --- rooms, each with its scenes under it when expanded ------------
+            Text {
+                visible: root.configured
                 textFormat: Text.PlainText
                 text: strings.t("rooms")
                 color: Qt.darker(Commons.Color.popups.text, 1.3)
@@ -176,7 +198,7 @@ BarWidget {
             }
 
             Text {
-                visible: root.rooms.length === 0
+                visible: root.configured && root.rooms.length === 0
                 textFormat: Text.PlainText
                 width: column.width
                 wrapMode: Text.WordWrap
@@ -187,32 +209,64 @@ BarWidget {
             }
 
             Repeater {
-                model: root.rooms
+                model: root.configured ? root.rooms : []
 
-                delegate: Item {
-                    id: roomRow
+                delegate: Column {
+                    id: roomBlock
                     required property var modelData
                     required property int index
                     readonly property var room: modelData
+                    readonly property var roomScenes: HueModel.scenesForRoom(root.scenes, room.name)
+                    readonly property bool expanded: String(root.expandedRoom) === String(room.id)
                     readonly property bool hasBrightness:
                         room.on === true &&
                         room.brightness !== null && room.brightness !== undefined
                     width: column.width
-                    implicitHeight: hasBrightness ? Style.space(58) : Style.space(28)
+                    spacing: Style.space(2)
 
                     Item {
                         id: roomHeader
-                        width: roomRow.width
+                        width: roomBlock.width
                         implicitHeight: Style.space(26)
+
+                        // Clicking the name area opens the room's scene list.
+                        // Sits below the controls in stacking order, so the
+                        // toggle still gets its own clicks.
+                        MouseArea {
+                            id: expandArea
+                            anchors.left: parent.left
+                            anchors.right: powerSwitch.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            hoverEnabled: true
+                            cursorShape: roomBlock.roomScenes.length > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: root.toggleRoomExpanded(roomBlock.room.id)
+                        }
+
+                        Text {
+                            id: chevron
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left
+                            width: Style.space(16)
+                            horizontalAlignment: Text.AlignHCenter
+                            visible: roomBlock.roomScenes.length > 0
+                            text: roomBlock.expanded
+                                ? HueModel.GLYPH_CHEVRON_DOWN
+                                : HueModel.GLYPH_CHEVRON_RIGHT
+                            color: Commons.Color.popups.text
+                            font.family: Style.font.family
+                            font.pixelSize: Style.font.caption
+                            opacity: 0.7
+                        }
 
                         Text {
                             id: roomName
                             anchors.verticalCenter: parent.verticalCenter
-                            anchors.left: parent.left
+                            anchors.left: chevron.visible ? chevron.right : parent.left
                             anchors.right: powerSwitch.left
                             anchors.rightMargin: Style.space(8)
                             textFormat: Text.PlainText
-                            text: HueModel.plain(room.name)
+                            text: HueModel.plain(roomBlock.room.name)
                             color: Commons.Color.popups.text
                             font.family: Style.font.family
                             font.pixelSize: Style.font.bodySmall
@@ -223,8 +277,8 @@ BarWidget {
                             id: powerSwitch
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.right: parent.right
-                            checked: room.on === true
-                            onToggled: root.setRoomOn(room, checked)
+                            checked: roomBlock.room.on === true
+                            onToggled: root.setRoomOn(roomBlock.room, checked)
                         }
                     }
 
@@ -233,51 +287,35 @@ BarWidget {
                     // intact; the send happens once, on release.
                     PanelSlider {
                         id: brightnessSlider
-                        visible: roomRow.hasBrightness
-                        y: roomHeader.implicitHeight + Style.space(2)
-                        width: roomRow.width
+                        visible: roomBlock.hasBrightness
+                        width: roomBlock.width
                         bar: root.bar
                         minimum: 0
                         maximum: 100
                         integer: true
                         step: 1
-                        value: room.brightness === null || room.brightness === undefined ? 0 : room.brightness
-                        onReleased: function(v) { root.setRoomBrightness(room, v) }
+                        value: roomBlock.room.brightness === null || roomBlock.room.brightness === undefined
+                            ? 0
+                            : roomBlock.room.brightness
+                        onReleased: function(v) { root.setRoomBrightness(roomBlock.room, v) }
                     }
-                }
-            }
 
-            // --- scenes ("profiles") -------------------------------------------
-            Text {
-                textFormat: Text.PlainText
-                text: strings.t("scenes")
-                color: Qt.darker(Commons.Color.popups.text, 1.3)
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-            }
+                    // The room's scenes ("profiles"): shown when expanded, one
+                    // tap activates the scene in this room.
+                    Flow {
+                        visible: roomBlock.expanded && roomBlock.roomScenes.length > 0
+                        width: roomBlock.width
+                        spacing: Style.space(6)
 
-            Text {
-                visible: root.scenes.length === 0
-                textFormat: Text.PlainText
-                width: column.width
-                wrapMode: Text.WordWrap
-                text: strings.t("no-scenes")
-                color: Commons.Color.popups.text
-                font.family: Style.font.family
-                font.pixelSize: Style.font.bodySmall
-            }
+                        Repeater {
+                            model: roomBlock.expanded ? roomBlock.roomScenes : []
 
-            Flow {
-                width: column.width
-                spacing: Style.space(6)
-
-                Repeater {
-                    model: root.scenes
-
-                    delegate: Button {
-                        required property var modelData
-                        text: HueModel.sceneLabel(modelData)
-                        onClicked: root.activateScene(modelData)
+                            delegate: Button {
+                                required property var modelData
+                                text: HueModel.plain(modelData.name)
+                                onClicked: root.activateScene(modelData)
+                            }
+                        }
                     }
                 }
             }

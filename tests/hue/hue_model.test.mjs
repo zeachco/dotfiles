@@ -31,8 +31,16 @@ const MODEL = join(
 );
 
 const require = createRequire(import.meta.url);
-const { anyRoomOn, plain, sceneLabel, GLYPH_ON, GLYPH_OFF, GLYPH_REFRESH } =
-  require(MODEL);
+const {
+  anyRoomOn,
+  plain,
+  scenesForRoom,
+  GLYPH_ON,
+  GLYPH_OFF,
+  GLYPH_REFRESH,
+  GLYPH_CHEVRON_RIGHT,
+  GLYPH_CHEVRON_DOWN,
+} = require(MODEL);
 
 test("anyRoomOn is false for empty, missing, or all-off rooms", () => {
   assert.equal(anyRoomOn([]), false);
@@ -60,15 +68,26 @@ test("plain removes tags and stray angle brackets, keeps the rest", () => {
   assert.equal(plain(42), "42");
 });
 
-test("sceneLabel joins name and room, plain-text safe", () => {
-  assert.equal(sceneLabel({ name: "Relax", room: "Living Room" }), "Relax · Living Room");
-  assert.equal(sceneLabel({ name: "Aurora" }), "Aurora");
-  assert.equal(sceneLabel({ name: "<b>x</b>", room: "<i>r</i>" }), "x · r");
-  assert.equal(sceneLabel(null), "");
+test("scenesForRoom keeps bridge order and only that room's scenes", () => {
+  const scenes = [
+    { id: "1", name: "Relax", room: "Bedroom" },
+    { id: "2", name: "Soho", room: "Salon" },
+    { id: "3", name: "Rest", room: "Bedroom" },
+    { id: "4", name: "Orphan", room: null },
+  ];
+  assert.deepEqual(
+    scenesForRoom(scenes, "Bedroom").map((s) => s.name),
+    ["Relax", "Rest"],
+  );
+  assert.deepEqual(scenesForRoom(scenes, "Bureau"), []);
+  assert.deepEqual(scenesForRoom(scenes, ""), []);
+  assert.deepEqual(scenesForRoom(null, "Bedroom"), []);
 });
 
-test("glyphs are the md lightbulb pair past U+FFFF", () => {
+test("glyphs are the md set past U+FFFF", () => {
   assert.equal(GLYPH_ON.codePointAt(0), 0xf0335);
   assert.equal(GLYPH_OFF.codePointAt(0), 0xf0e4f);
   assert.equal(GLYPH_REFRESH.codePointAt(0), 0xf0450);
+  assert.equal(GLYPH_CHEVRON_RIGHT.codePointAt(0), 0xf0142);
+  assert.equal(GLYPH_CHEVRON_DOWN.codePointAt(0), 0xf0140);
 });
