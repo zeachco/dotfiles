@@ -297,8 +297,9 @@ class NoteFlowTest(LoopTest):
 
 
 class PromptAssemblyTest(LoopTest):
-    def run_one_build(self, app):
+    def run_one_build(self, app, issues=""):
         """Drive S_TREE -> S_BUILD with a stubbed pi launch; return prompts."""
+        self.loop.fetch_trusted_issues = lambda: issues
         sink = []
         self.stub_start_pi(app, sink)
         app.step()  # S_TREE: clean tree -> S_BUILD
@@ -308,8 +309,7 @@ class PromptAssemblyTest(LoopTest):
 
     def test_base_prompt_carries_directive_and_issues(self):
         app = self.make_app(directive="focus on tests")
-        app.issue_block = "ISSUES-BLOCK\n\n"
-        (label, prompt), = self.run_one_build(app)
+        (label, prompt), = self.run_one_build(app, issues="ISSUES-BLOCK")
         self.assertEqual(label, "loop 1")
         self.assertIn("ISSUES-BLOCK", prompt)
         self.assertIn("Special directive for this run: focus on tests", prompt)
@@ -473,25 +473,63 @@ class KeyHandlingTest(LoopTest):
 
 
 class TrustedIssuesTest(LoopTest):
-    def make_fake_gh(self, body):
+    """The work queue: status Todo, assigned to the user, or the todo label."""
+
+    def make_fake_gh(self, issues, user="octocat", slug="acme/widgets",
+                     raw_json=None):
+        """A fake gh: user login, repo slug, and a REST issues payload.
+
+        `issues` is dumped as JSON; `raw_json` (when given) is written
+        verbatim instead, to test an unparsable response.
+        """
         fakebin = os.path.join(self.tmp.name, "fakebin")
         os.makedirs(fakebin, exist_ok=True)
+        issues_file = os.path.join(self.tmp.name, "issues.json")
+        with open(issues_file, "w") as f:
+            if raw_json is not None:
+                f.write(raw_json)
+            else:
+                json.dump(issues, f)
         gh = os.path.join(fakebin, "gh")
         with open(gh, "w") as f:
-            f.write("#!/bin/sh\n" + body + "\n")
+            f.write(
+                "#!/bin/sh\n"
+                'case "$1 $2" in\n'
+                '  "api user") echo "%s" ;;\n'
+                '  "repo view") echo "%s" ;;\n'
+                '  "api repos/"*) cat "%s" ;;\n'
+                "esac\n"
+                "exit 0\n" % (user, slug, issues_file))
         os.chmod(gh, 0o755)
         old_path = os.environ["PATH"]
         os.environ["PATH"] = fakebin + os.pathsep + old_path
         self.addCleanup(self._restore_env, "PATH", old_path)
 
-    def test_lists_issues_when_gh_and_a_remote_exist(self):
-        self.make_fake_gh(
-            'if [ "$1" = api ]; then echo octocat; '
-            "else echo '#1 Fix the thing'; echo '#2 Add a widget'; fi")
+    @staticmethod
+    def issue(number, title="issue", status="Backlog", labels=(),
+              assignees=(), author="someone"):
+        return {
+            "number": number, "title": title, "author": {"login": author},
+            "labels": [{"name": name} for name in labels],
+            "assignees": [{"login": login} for login in assignees],
+            "status": {"name": status} if status else None,
+        }
+
+    def test_selects_todo_status_assigned_or_todo_label(self):
+        self.make_fake_gh([
+            self.issue(1, "Todo by status", status="Todo"),
+            self.issue(2, "Assigned to me", assignees=("octocat",)),
+            self.issue(3, "Todo label", labels=("todo",)),
+            self.issue(4, "Authored by me but untouched"),  # not selected
+            self.issue(5, "Already in progress", status="In progress"),
+        ])
         self.git("remote", "add", "origin", "https://example.invalid/r.git")
         out = self.loop.fetch_trusted_issues()
-        self.assertIn("#1 Fix the thing", out)
-        self.assertIn("#2 Add a widget", out)
+        self.assertIn("#1 Todo by status", out)
+        self.assertIn("#2 Assigned to me", out)
+        self.assertIn("#3 Todo label", out)
+        self.assertNotIn("#4", out)
+        self.assertNotIn("#5", out)
 
     def test_no_gh_means_no_issue_list(self):
         self.loop.which = lambda name: None
@@ -499,8 +537,70 @@ class TrustedIssuesTest(LoopTest):
         self.assertEqual(self.loop.fetch_trusted_issues(), "")
 
     def test_no_remote_means_no_issue_list(self):
-        self.make_fake_gh("echo octocat")
+        self.make_fake_gh([])
         self.assertEqual(self.loop.fetch_trusted_issues(), "")
+
+    def test_unparsable_issue_list_is_ignored(self):
+        self.make_fake_gh(None, raw_json="not json at all")
+        self.git("remote", "add", "origin", "https://example.invalid/r.git")
+        self.assertEqual(self.loop.fetch_trusted_issues(), "")
+
+
+class IssueRefreshTest(LoopTest):
+    """The list is re-read before every run; the framing carries the status
+    rules that move an issue to In progress and to Done."""
+
+    def chat_text(self, app):
+        return "\n".join(text for _kind, _ts, text in app.chat.entries)
+
+    def test_the_list_is_refreshed_before_every_run(self):
+        app = self.make_app()
+        self.loop.fetch_trusted_issues = lambda: "#1 first"
+        sink = []
+
+        def fake_start(prompt, label):
+            sink.append((label, prompt))
+            if len(sink) == 1:
+                # A new issue appears while the first run works.
+                self.loop.fetch_trusted_issues = lambda: "#1 first\n#9 second"
+                app.state = app.S_PAUSE
+                app.pause_until = 0.0
+            else:
+                app.state = app.S_DONE
+        app.start_pi = fake_start
+        app.step()  # S_TREE -> S_BUILD
+        app.step()  # S_BUILD: run 1
+        self.assertIn("#1 first", sink[0][1])
+        self.assertNotIn("#9", sink[0][1])
+        app.step()  # S_PAUSE -> S_TREE
+        app.step()  # S_TREE -> S_BUILD
+        app.step()  # S_BUILD: run 2, after the refresh
+        self.assertIn("#9 second", sink[1][1])
+
+    def test_refresh_logs_only_when_the_list_changes(self):
+        app = self.make_app()
+        self.loop.fetch_trusted_issues = lambda: "#1 first"
+        app.refresh_issues()
+        self.assertIn("issues refreshed", self.chat_text(app))
+        before = self.chat_text(app)
+        app.refresh_issues()  # the same list: no new log line
+        self.assertEqual(before, self.chat_text(app))
+        self.loop.fetch_trusted_issues = lambda: ""
+        app.refresh_issues()
+        self.assertIn("no issue to work on", self.chat_text(app))
+
+    def test_the_framing_carries_the_issue_status_rules(self):
+        app = self.make_app()
+        self.loop.fetch_trusted_issues = lambda: "#1 Fix the thing"
+        sink = []
+        self.stub_start_pi(app, sink)
+        app.step()  # S_TREE -> S_BUILD
+        app.step()  # S_BUILD -> pi
+        prompt = sink[0][1]
+        self.assertIn("#1 Fix the thing", prompt)
+        self.assertIn('-f status="In progress"', prompt)
+        self.assertIn('-f status="Done"', prompt)
+        self.assertIn("Do not work on any other issue", prompt)
 
 
 class MainAndLoopBodyTest(LoopTest):
