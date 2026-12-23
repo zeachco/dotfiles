@@ -127,10 +127,11 @@ to keep stable.
 - **Enable an addon:** `cargo build --release --features <name>`. The
   framework-rgb feature needs no external dependencies (std + the crate's own
   serde); a box without `framework_tool` simply never enables it.
-- **`llamacpp/los/setup.sh`** turns `framework-rgb` on when `framework_tool`
-  is on PATH — the graceful skip the old `framework-ryzen/setup.sh` had — and
-  `los.sh` (the `los` wrapper) applies the same rule when it rebuilds from
-  source, so a source edit never drops the addon.
+- **`llamacpp/los/setup.sh`** turns `monitoring` on always (it needs no
+  hardware, only the request path every box runs) and `framework-rgb` on when
+  `framework_tool` is on PATH — the graceful skip the old
+  `framework-ryzen/setup.sh` had. `los.sh` (the `los` wrapper) applies the same
+  rules when it rebuilds from source, so a source edit never drops an addon.
 - **Tests without the hardware:** the pattern logic is pure and unit-tested
   (`cargo test --features framework-rgb`); the frame the ring would show is
   printable — see "Testing without the hardware" below.
@@ -183,6 +184,28 @@ Run the daemon with the feature on and the knob set; the frames follow the
 router state exactly as the LEDs would. The `echo` addon is the same idea at
 the whole-snapshot level: one journal line per meaningful change, no device at
 all.
+
+## monitoring (the traffic view)
+
+The `monitoring` addon is the ported `sniff_llms`: every chat that passes
+through los's request path (:7080), its full content and tool calls, search,
+and a usage dashboard — one fullscreen view inside the TUI, opened with **^M**
+(the ^P palette lists it too). Design record: `specs/monitoring.md`.
+
+- It compiles unconditionally (`--features monitoring` in setup.sh and los.sh):
+  no hardware dependency, no external crates beyond the core set.
+- Capture happens in the proxy: the request path already holds every body in
+  plaintext, so there is no packet capture, no ngrep, no elevation. Agent CLIs
+  (claude-code, codex) talk TLS straight to their providers; the addon tails
+  their transcript directories instead (`~/.claude/projects`,
+  `~/.codex/sessions`).
+- The daemon keeps chats in memory only; the usage TSV
+  (`~/.local/state/los/monitoring/usage.tsv`, imported from the old sniff store
+  on first run) is the one persisted artifact, plus explicit `d` dumps.
+- CLI: `los monitoring [status|snapshot|usage]` reads the live store over the
+  control socket. Runtime toggle: the usual `los addon monitoring off/on`.
+- Tests: `cargo test --features monitoring` (domain parsing, the store, the
+  tailers against fixture transcripts, and the view's rendering).
 
 ## Privileges
 
