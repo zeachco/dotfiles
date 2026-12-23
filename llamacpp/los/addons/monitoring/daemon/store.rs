@@ -152,6 +152,7 @@ impl Store {
         model: &str,
         backend: &str,
         name: Option<&str>,
+        source: Option<&std::path::Path>,
         replies: Vec<Reply>,
     ) {
         let Some(first) = replies.first() else {
@@ -178,6 +179,7 @@ impl Store {
                 if let Some(n) = name {
                     chat.name = Some(n.to_string());
                 }
+                chat.source = source.map(std::path::PathBuf::from);
                 self.place_chat(chat, None)
             }
         };
@@ -418,6 +420,12 @@ impl Store {
         &self.status
     }
 
+    /// Write one line to the status display without touching any chat (the
+    /// namer thread reports its outcome through this).
+    pub(crate) fn note_status(&mut self, msg: String) {
+        self.status = msg;
+    }
+
     pub(crate) fn chat(&self, id: &str) -> Option<&Chat> {
         self.chats.iter().find(|c| c.id() == id)
     }
@@ -441,6 +449,7 @@ impl Store {
                 turns: c.turns.len(),
                 running: c.is_running(),
                 cleanable: c.is_cleanable(),
+                source: c.source.clone(),
             })
             .collect()
     }
@@ -557,6 +566,9 @@ pub(crate) struct ChatMeta {
     pub(crate) turns: usize,
     pub(crate) running: bool,
     pub(crate) cleanable: bool,
+    /// The transcript file on disk, when the chat came from an agent tailer.
+    #[allow(dead_code)] // staged: the o key wires it (parity pass)
+    pub(crate) source: Option<std::path::PathBuf>,
 }
 
 #[cfg(test)]
@@ -605,6 +617,7 @@ mod tests {
             "claude-x",
             "anthropic",
             Some("my chat"),
+            None,
             vec![reply("msg_1", "first"), reply("msg_2", "second")],
         );
         assert_eq!(store.len(), 1);
@@ -621,8 +634,22 @@ mod tests {
     #[test]
     fn feeding_the_same_session_again_updates_the_same_chat() {
         let mut store = Store::new();
-        store.ingest_transcript("sess-1", "m", "anthropic", None, vec![reply("msg_1", "a")]);
-        store.ingest_transcript("sess-1", "m", "anthropic", None, vec![reply("msg_2", "b")]);
+        store.ingest_transcript(
+            "sess-1",
+            "m",
+            "anthropic",
+            None,
+            None,
+            vec![reply("msg_1", "a")],
+        );
+        store.ingest_transcript(
+            "sess-1",
+            "m",
+            "anthropic",
+            None,
+            None,
+            vec![reply("msg_2", "b")],
+        );
         assert_eq!(store.len(), 1, "one chat per session id");
         let chat = store.chat("msg_1").unwrap();
         assert_eq!(chat.turns.len(), 2);
@@ -631,11 +658,19 @@ mod tests {
     #[test]
     fn a_reply_with_the_last_id_fills_that_turn_not_a_new_one() {
         let mut store = Store::new();
-        store.ingest_transcript("s", "m", "anthropic", None, vec![reply("msg_1", "partial")]);
         store.ingest_transcript(
             "s",
             "m",
             "anthropic",
+            None,
+            None,
+            vec![reply("msg_1", "partial")],
+        );
+        store.ingest_transcript(
+            "s",
+            "m",
+            "anthropic",
+            None,
             None,
             vec![reply("msg_1", "complete")],
         );
@@ -656,7 +691,7 @@ mod tests {
         }];
         r.usage = Some(json!({"input_tokens": 5}));
         r.stop = Some("end_turn".into());
-        store.ingest_transcript("s", "m", "anthropic", None, vec![r]);
+        store.ingest_transcript("s", "m", "anthropic", None, None, vec![r]);
         let chat = store.chat("msg_1").unwrap();
         assert_eq!(chat.turns[0].tool_calls.len(), 1);
         assert_eq!(chat.turns[0].tool_calls[0].name, "bash");

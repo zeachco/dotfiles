@@ -27,6 +27,10 @@ pub(crate) struct Chat {
     /// subagent generation. Such chats are grouped under their parent tab
     /// instead of being merged into its message history.
     pub(crate) parent: Option<String>,
+    /// The transcript file this chat was read from, when it came from an
+    /// agent tailer (claude-code / codex). The view's `o` key opens it.
+    #[allow(dead_code)] // staged: the o key wires it (parity pass)
+    pub(crate) source: Option<std::path::PathBuf>,
     /// Last time a chunk arrived, used to bound subagent auto-grouping.
     pub(crate) last_activity: Instant,
     pub(crate) turns: Vec<Turn>,
@@ -49,6 +53,7 @@ impl Chat {
             thread,
             client,
             parent: None,
+            source: None,
             last_activity: Instant::now(),
             turns: vec![Turn::new(id, request)],
         }

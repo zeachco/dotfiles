@@ -113,6 +113,7 @@ fn ingest(store: &mut Store, path: &Path, state: &FileState, replies: Vec<Reply>
         state.model.as_deref().unwrap_or(""),
         "anthropic",
         None,
+        Some(path),
         replies,
     );
 }

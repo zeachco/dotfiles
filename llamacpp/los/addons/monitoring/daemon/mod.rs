@@ -120,8 +120,8 @@ impl MonitoringAddon {
     /// Apply one mutation (`do`), then reply with the fresh snapshot.
     fn mutate(&self, action: &str, req: &Value) -> Value {
         let id = req.get("id").and_then(|v| v.as_str()).unwrap_or("");
-        // Naming asks a local model, so it runs without the store lock held
-        // (the lock would otherwise block the consumer for the whole answer).
+        // Naming asks a local model and can take half a minute: it runs on its
+        // own thread and replies immediately (specs/monitoring.md, the R key).
         if action == "name" {
             return self.name_chat(id);
         }
@@ -129,6 +129,13 @@ impl MonitoringAddon {
         match action {
             "close" => store.close(id),
             "clean" => store.clean_finished(),
+            "autoclean" => {
+                let on = req
+                    .get("on")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(!store.auto_clean);
+                store.auto_clean = on;
+            }
             "rename" => {
                 let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 store.rename(id, name);
@@ -144,31 +151,43 @@ impl MonitoringAddon {
             "ungroup" => store.ungroup(id),
             other => return api::error_reply(format!("unknown monitoring action: {other}")),
         }
-        json!({"ok": true, "chats": Self::snapshot_chats(&store), "status": store.status()})
+        json!({"ok": true, "chats": Self::snapshot_chats(&store),
+                       "running": self.running.load(Ordering::Relaxed),
+                       "dropped": capture::dropped(),
+                       "auto_clean": store.auto_clean,
+                       "status": store.status()})
     }
 
     fn lock_store(&self) -> std::sync::MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Name one chat with a local model (the `name` op): build the prompt from
-    /// the chat, ask the namer endpoint, and store the name. Runs on the caller's
-    /// thread without the store lock; the view waits for the reply.
+    /// Name one chat with a local model (the R key / `name` op): build the
+    /// prompt now, ask the namer endpoint on a background thread, and reply at
+    /// once -- the answer can take ~30 s, far past any client's patience. When
+    /// it arrives the chat is renamed; the view sees the fresh name on its next
+    /// poll. A failure writes a line to the store's status instead.
     fn name_chat(&self, id: &str) -> Value {
         let (url, model) = namer_config();
         let prompt = match self.lock_store().chat(id) {
             Some(chat) => name_prompt(chat),
             None => return api::error_reply(format!("no chat with id {id}")),
         };
-        match run_namer(&url, &model, &prompt) {
+        let store = self.store.clone();
+        let thread_id = id.to_string();
+        let reply_model = model.clone();
+        std::thread::spawn(move || match run_namer(&url, &model, &prompt) {
             Ok(name) => {
-                let mut store = self.lock_store();
-                store.rename(id, &name);
-                json!({"ok": true, "id": id, "name": name,
-                       "chats": Self::snapshot_chats(&store)})
+                let mut store = store.lock().unwrap_or_else(|e| e.into_inner());
+                store.rename(&thread_id, &name);
             }
-            Err(e) => api::error_reply(e),
-        }
+            Err(e) => {
+                let mut store = store.lock().unwrap_or_else(|e| e.into_inner());
+                store.note_status(format!("ai-name failed: {e}"));
+            }
+        });
+        json!({"ok": true, "id": id, "naming": reply_model,
+               "status": format!("ai-naming {id} with {reply_model}")})
     }
 
     fn snapshot_chats(store: &Store) -> Vec<Value> {
@@ -178,7 +197,8 @@ impl MonitoringAddon {
             .map(|m: &ChatMeta| {
                 json!({"id": m.id, "name": m.name, "model": m.model, "backend": m.backend,
                        "parent": m.parent, "turns": m.turns, "running": m.running,
-                       "cleanable": m.cleanable})
+                       "cleanable": m.cleanable,
+                       "source": m.source.as_deref().map(|p| p.display().to_string())})
             })
             .collect()
     }
@@ -195,6 +215,7 @@ impl MonitoringAddon {
             .iter()
             .map(|t| {
                 json!({"id": t.id, "reasoning": t.reasoning, "answer": t.answer,
+                       "request": t.request,
                        "tool_calls": t.tool_calls.iter()
                            .map(|tc| json!({"id": tc.id, "name": tc.name, "arguments": tc.arguments}))
                            .collect::<Vec<_>>(),
@@ -202,7 +223,8 @@ impl MonitoringAddon {
             })
             .collect();
         json!({"id": c.id(), "name": c.name, "model": c.model, "backend": c.backend,
-               "parent": c.parent, "turns": turns, "transcript": transcript::render_chat(c)})
+               "parent": c.parent, "turns": turns, "transcript": transcript::render_chat(c),
+               "source": c.source.as_deref().map(|p| p.display().to_string())})
     }
 }
 

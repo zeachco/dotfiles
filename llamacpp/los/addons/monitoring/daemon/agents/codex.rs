@@ -127,6 +127,7 @@ fn ingest(
         state.model.as_deref().unwrap_or(""),
         "openai",
         name.as_deref(),
+        Some(path),
         replies,
     );
 }
