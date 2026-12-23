@@ -44,11 +44,31 @@ fn panel(title: String) -> Block<'static> {
 }
 
 fn draw_chats(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
-    let block = panel(format!(
+    // The title carries sniff's running tally plus the selected chat's pulse:
+    // how many chats, whether capture is on, and what is under the cursor with
+    // its chunk count.
+    // The pulse belongs to the loaded detail, and only while it matches the
+    // selection: a switching or missing detail must not print a stale count.
+    let matched = view
+        .detail
+        .as_ref()
+        .filter(|c| Some(c.id.as_str()) == view.current_id().as_deref());
+    let chunks = matched.map(|c| c.chunks).unwrap_or(0);
+    let mut title = format!(
         " monitoring — {} chats{} ",
         view.metas.len(),
         if view.running { "" } else { " (off)" }
-    ));
+    );
+    if let Some(chat) = matched {
+        title = format!(
+            " monitoring — {} chats{} · {} · {} chunks ",
+            view.metas.len(),
+            if view.running { "" } else { " (off)" },
+            trunc(&chat.id, 28),
+            chunks
+        );
+    }
+    let block = panel(title);
     frame.render_widget(block, area);
     let rows = Layout::default()
         .direction(Direction::Vertical)
@@ -661,6 +681,21 @@ mod tests {
         assert!(s.contains("Qwen3"), "the model: {s}");
         assert!(s.contains("Chunks: 2611"), "the chunk count: {s}");
         assert!(s.contains("stop"), "the finish state: {s}");
+    }
+
+    #[test]
+    fn the_title_carries_the_selection_and_its_chunk_count() {
+        let mut v = fixture();
+        let s = screen(&mut v, 200, 30);
+        assert!(s.contains("chat_1"), "the selected id in the title: {s}");
+        assert!(s.contains("2611 chunks"), "the chunk count: {s}");
+        // With nothing selected the title stays compact.
+        let mut v = fixture();
+        v.detail = None;
+        v.detail_id.clear();
+        let s = screen(&mut v, 200, 30);
+        assert!(s.contains("2 chats"), "{s}");
+        assert!(!s.contains("chunks"), "no pulse without a selection: {s}");
     }
 
     #[test]
