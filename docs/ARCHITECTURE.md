@@ -72,6 +72,7 @@ listen = false           # local speech-to-text behind `listen` (~200 MB faster-
 llamacpp = true          # the llama.cpp router + subsystem
 bigscreen = true         # Plasma Bigscreen (TV boxes)
 phone = true             # phone-as-webcam / second-screen bootstrap
+hue = true               # Philips Hue CLI + the Omarchy bar widget
 llamacpp_cap = 90        # percent of the machine the llama.cpp router can use (10-100)
 ```
 
@@ -85,8 +86,10 @@ file or key means legacy behaviour: install what the box supports.** Only an exp
   `esc` writes nothing (defaults stand, the ask comes back); enter with nothing selected
   writes everything off. No terminal or no fzf = silently skipped.
 - **The answers** gate the installs: `stack_enabled <id>` (utils.sh) guards the llama.cpp
-  subsystem in archlinux/osx variants, `vllm` and `tiles` on osx, `bigscreen` and `phone`
-  in the omarchy overlay, and the kokoro/listen runtimes in the shared profile. On local-LLM
+  subsystem in archlinux/osx variants, `vllm` and `tiles` on osx, `bigscreen`, `phone`
+  and `hue` in the omarchy overlay, and the kokoro/listen runtimes in the shared profile.
+  `hue` installs the openhue CLI binary and offers the bridge pairing; its bar widget
+  (plugins/olivier.hue) hides itself until a bridge is paired. On local-LLM
   hardware, every model fetch run offers an fzf picker with all missing recipe models,
   including heavy models. Choices are per-run and are not saved. `listen` is
   explicit-only: nothing installed it before the wizard, so only a written

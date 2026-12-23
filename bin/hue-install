@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Install openhue-cli, the Philips Hue CLI, from the official release binary.
+#
+# Called by variants/omarchy/setup.sh when the `hue` stack is on (profile.toml,
+# picked in the bin/dotfiles-stack wizard). The release tarball is a static Go
+# build with the binary at its root: no toolchain, no AUR build. The checksum
+# file ships beside the tarball and is verified before anything is installed.
+#
+# An existing openhue is left alone, like every other install helper here
+# (utils.sh `install`): remove the binary to pull a newer release on the next
+# run.
+#
+# After the install, when a real terminal is attached, the script offers to
+# pair with a bridge right away: `openhue setup` finds the bridge over mDNS
+# and asks you to press its link button. Unattended runs (cron update, Herdr
+# job workspaces) skip the offer and print the command instead.
+set -uo pipefail
+
+REPO="openhue/openhue-cli"
+DEST="/usr/local/bin/openhue"
+
+FAIL="\033[0;31m"
+PASS="\033[0;32m"
+WARN="\033[0;33m"
+INFO="\033[0;34m"
+NORM="\033[0m"
+
+die() {
+  echo -e "${FAIL}hue: $*${NORM}" >&2
+  exit 1
+}
+
+case "$(uname -m)" in
+x86_64) arch=x86_64 ;;
+aarch64) arch=arm64 ;;
+*) die "no openhue release binary for $(uname -m)" ;;
+esac
+
+command -v curl >/dev/null 2>&1 || die "curl is required"
+command -v python3 >/dev/null 2>&1 || die "python3 is required"
+
+if [[ -x "$DEST" ]] || command -v openhue >/dev/null 2>&1; then
+  echo -e "${INFO}openhue is already installed; removing it first refreshes on the next run${NORM}"
+else
+  echo -e "${INFO}finding the latest openhue release...${NORM}"
+  tag="$(
+    curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" |
+      python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])'
+  )" || die "could not read the latest release from GitHub"
+  [[ -n "$tag" ]] || die "empty release tag"
+
+  tmp="$(mktemp -d)" || die "mktemp failed"
+  # shellcheck disable=SC2064 # tmp is fixed at trap time on purpose
+  trap "rm -rf '$tmp'" EXIT
+
+  asset="openhue_Linux_${arch}.tar.gz"
+  echo -e "${INFO}downloading ${NORM}$tag $asset..."
+  curl -fsSL -o "$tmp/$asset" \
+    "https://github.com/$REPO/releases/download/$tag/$asset" ||
+    die "download failed"
+  curl -fsSL -o "$tmp/checksums.txt" \
+    "https://github.com/$REPO/releases/download/$tag/openhue_${tag}_checksums.txt" ||
+    die "checksum download failed"
+
+  # The checksums file lists "<sha256>  <asset>"; verify the exact line.
+  (cd "$tmp" && grep -F "  $asset" checksums.txt | sha256sum -c - >/dev/null) ||
+    die "checksum mismatch for $asset"
+
+  tar -xzf "$tmp/$asset" -C "$tmp" openhue || die "tarball has no openhue binary"
+
+  if [[ -w /usr/local/bin ]]; then
+    install -m 755 "$tmp/openhue" "$DEST" || die "install failed"
+  elif sudo -n true 2>/dev/null; then
+    sudo install -m 755 "$tmp/openhue" "$DEST" || die "install failed (sudo)"
+  else
+    # No passwordless sudo: fall back to the user-local bin (on PATH here).
+    # The bar widget calls openhue through PATH, so this works the same.
+    mkdir -p "$HOME/.local/bin"
+    install -m 755 "$tmp/openhue" "$HOME/.local/bin/openhue" || die "install failed"
+    echo -e "${WARN}installed to ~/.local/bin/openhue (no sudo for /usr/local/bin)${NORM}"
+  fi
+
+  "$DEST" version >/dev/null 2>&1 || die "the installed binary does not run"
+  echo -e "${PASS}installed ${NORM}$DEST ${INFO}($tag)${NORM}"
+fi
+
+# ---- pair, when someone is watching -------------------------------------------
+# `openhue setup` is interactive (mDNS browse, link-button prompt). Only offer
+# it with a terminal on stdin, and never inside the cron update (no TTY anyway)
+# or a Herdr job workspace (bin/dotfiles-job sets DOTFILES_JOB).
+command -v openhue >/dev/null 2>&1 || die "openhue is not on PATH after install"
+
+config_home="${XDG_CONFIG_HOME:-$HOME/.config}/openhue/config.yaml"
+if [[ ! -f "$HOME/.openhue/config.yaml" && ! -f "$config_home" ]]; then
+  if [[ -t 0 && -z "${DOTFILES_JOB:-}" && -z "${DOTFILES_UPDATE_NONINTERACTIVE:-}" ]]; then
+    echo -e "${INFO}openhue is not paired with a bridge yet.${NORM}"
+    read -r -p "Pair now? openhue setup looks for the bridge; press its link button when asked. [y/N] " answer
+    case "$answer" in
+    [yY] | [yY][eE][sS])
+      openhue setup
+      ;;
+    *)
+      echo "Later: run openhue setup in a terminal."
+      ;;
+    esac
+  else
+    echo "openhue is not paired yet. Run: openhue setup"
+  fi
+else
+  echo -e "${PASS}openhue is paired with a bridge.${NORM}"
+fi
