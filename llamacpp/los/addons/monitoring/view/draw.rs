@@ -159,10 +159,12 @@ fn draw_chats(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
             Span::styled("▏", ACCENT),
         ])
     } else {
+        // Kept short enough to survive a 140-column pane unclipped: the ?
+        // panel lists every binding, this line only the everyday ones.
         Line::from(vec![Span::styled(
-            " <-/> chat · ^v scroll · / search · n next running · x close · \
-               X clean · m merge · g/u group · t requests · d dump · o open · \
-               c autoclean · r rename · R AI-name · S usage · ? help · q/esc back ",
+            " <-/> chat · ^v scroll · / find · n busy · x X close/clean · \
+               m merge · g u group · t req · d o save/open · r R name · \
+               S stats · ? keys · q back ",
             DIM,
         )])
     };
