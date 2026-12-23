@@ -20,10 +20,12 @@
 //   los herdr startup   the herdr plugin's once-per-session hook
 //   los addons          the compiled-in addons and their state
 //   los addon <name> on|off
+//   los monitoring [status|snapshot|usage]
 //                       enable or disable one addon (the TUI's ^P palette)
 
 mod addons;
 mod api;
+mod capture;
 mod cli;
 mod config;
 mod daemon;
@@ -90,6 +92,9 @@ usage: los [command]
   addon <name> on|off
                    enable or disable one addon (the daemon's plugins; the
                    TUI's ^P palette opens the same toggles)
+  monitoring [status|snapshot|usage]
+                   the monitoring addon's captured chats and token usage;
+                   the full interactive view is the TUI's ^M
   overlay <event>
                    push an overlay event to the addons -- a temporary
                    animation that overrides the default pattern until it
@@ -116,6 +121,7 @@ fn main() {
         Some("serve") => serve::run(&args[1..]),
         Some("herdr") => cli::herdr_cmd(&args[1..]),
         Some("addons") => cli::addons(&args[1..]),
+        Some("monitoring") => cli::monitoring(&args[1..]),
         Some("addon") => cli::addon_cmd(&args[1..]),
         Some("overlay") => cli::overlay(&args[1..]),
         Some("-h") | Some("--help") | Some("help") => {

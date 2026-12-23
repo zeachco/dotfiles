@@ -25,6 +25,7 @@
 // See addons/README.md for the contributor guide.
 
 use crate::daemon::Snapshot;
+use serde_json::Value;
 
 /// One hardware-feedback addon.
 pub trait HardwareAddon: Send + Sync {
@@ -58,6 +59,16 @@ pub trait HardwareAddon: Send + Sync {
         Ok(())
     }
 
+    /// An optional control-API surface. The daemon's dispatch forwards a
+    /// request whose `op` names this addon to `api`, and the first `Some` is
+    /// the reply. Addons without a surface return `None` (the default) and the
+    /// daemon reports the op as unhandled. Keep it cheap and total: it runs on
+    /// the API thread and must never panic. The monitoring addon is the first
+    /// user (`{"op":"monitoring",...}`).
+    fn api(&self, _req: &Value) -> Option<Value> {
+        None
+    }
+
     /// Called when the addon is disabled at runtime -- the TUI's plugins popup
     /// (^P) or `los addon <name> off`: stop everything `start` began (threads,
     /// device handles) and leave the device in its off state. The default is a
@@ -82,6 +93,8 @@ pub fn registry() -> Vec<Box<dyn HardwareAddon>> {
     out.push(Box::new(framework_rgb::RgbAddon::new()));
     #[cfg(feature = "echo")]
     out.push(Box::new(echo::EchoAddon::new()));
+    #[cfg(feature = "monitoring")]
+    out.push(Box::new(monitoring::daemon::MonitoringAddon::new()));
     out
 }
 
@@ -94,3 +107,7 @@ pub mod framework_rgb;
 #[cfg(feature = "echo")]
 #[path = "../addons/echo/mod.rs"]
 pub mod echo;
+
+#[cfg(feature = "monitoring")]
+#[path = "../addons/monitoring/mod.rs"]
+pub mod monitoring;

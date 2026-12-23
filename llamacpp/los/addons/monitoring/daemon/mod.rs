@@ -1,0 +1,270 @@
+// The daemon side of the monitoring addon: NO ratatui, NO terminal, NO TUI
+// types (specs/monitoring.md). The chat store, the usage accumulator, and the
+// addon struct itself (start/stop, the consumer thread) live here.
+//
+// The addon is the glue between the capture queue (src/capture.rs) and the two
+// stores. `start` subscribes the queue and spawns two threads: a consumer that
+// drains records into the store and the usage accumulator, and a persister that
+// writes the usage TSV every 30 s. `stop` unsubscribes (which wakes the
+// consumer, whose `next` then returns None), sets the running flag false (which
+// ends the persister within a second), joins both, and saves one last time.
+// Both threads are bounded by design, so `stop` never hangs the daemon — the
+// addon rule.
+
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::addons::HardwareAddon;
+use crate::capture;
+
+pub mod store;
+pub mod usage;
+
+use super::domain::{chat::Chat, transcript};
+use crate::api;
+use store::{ChatMeta, Store};
+use usage::{Grain, Usage};
+
+/// How often the persister thread writes the usage TSV (when it changed).
+const PERSIST_SECS: u64 = 30;
+
+/// The monitoring addon: owns the chat store and the usage accumulator, and
+/// feeds them from the capture queue.
+pub struct MonitoringAddon {
+    store: Arc<Mutex<Store>>,
+    usage: Arc<Mutex<Usage>>,
+    running: Arc<AtomicBool>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl MonitoringAddon {
+    pub fn new() -> Self {
+        Self {
+            store: Arc::new(Mutex::new(Store::new())),
+            usage: Arc::new(Mutex::new(Usage::default())),
+            running: Arc::new(AtomicBool::new(false)),
+            threads: Mutex::new(Vec::new()),
+        }
+    }
+
+    // ---- the control-API surface (HardwareAddon::api) ------------------------------
+
+    /// Answer one `{"op":"monitoring", ...}` request. Reads pick a view with
+    /// `what`; mutations use `do`. Never panics; the store lock is only held
+    /// for the reply's duration, so the consumer is never blocked for long.
+    fn api_reply(&self, req: &Value) -> Value {
+        if let Some(action) = req.get("do").and_then(|v| v.as_str()) {
+            return self.mutate(action, req);
+        }
+        let what = req.get("what").and_then(|v| v.as_str()).unwrap_or("status");
+        let running = self.running.load(Ordering::Relaxed);
+        match what {
+            "status" => {
+                let store = self.lock_store();
+                json!({"ok": true, "running": running, "chats": store.len(),
+                       "dropped": capture::dropped(), "status": store.status()})
+            }
+            "snapshot" => {
+                let store = self.lock_store();
+                json!({"ok": true, "chats": Self::snapshot_chats(&store),
+                       "running": running, "dropped": capture::dropped()})
+            }
+            "chat" => {
+                let id = req.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let store = self.lock_store();
+                match store.chat(id) {
+                    Some(chat) => json!({"ok": true, "chat": Self::chat_json(chat)}),
+                    None => api::error_reply(format!("no chat with id {id}")),
+                }
+            }
+            "usage" => {
+                let grain_s = req.get("grain").and_then(|v| v.as_str()).unwrap_or("day");
+                let grain = match grain_s {
+                    "hour" => Grain::Hour,
+                    "week" => Grain::Week,
+                    "month" => Grain::Month,
+                    "all" | "forever" => Grain::All,
+                    _ => Grain::Day,
+                };
+                let mut usage = self.usage.lock().unwrap_or_else(|e| e.into_inner());
+                let rows = usage.rows(grain, &BTreeSet::new());
+                let rows: Vec<Value> = rows
+                    .iter()
+                    .map(|r| {
+                        json!({"period": r.period, "total": Self::counts_json(&r.total),
+                               "models": r.models.iter()
+                                   .map(|(m, c)| json!({"model": m, "requests": c.requests, "prompt": c.prompt, "generated": c.generated}))
+                                   .collect::<Vec<_>>()})
+                    })
+                    .collect();
+                json!({"ok": true, "grain": grain_s, "rows": rows})
+            }
+            other => api::error_reply(format!("unknown monitoring request: {other}")),
+        }
+    }
+
+    /// Apply one mutation (`do`), then reply with the fresh snapshot.
+    fn mutate(&self, action: &str, req: &Value) -> Value {
+        let id = req.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let mut store = self.lock_store();
+        match action {
+            "close" => store.close(id),
+            "clean" => store.clean_finished(),
+            "rename" => {
+                let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                store.rename(id, name);
+            }
+            "merge" => {
+                let into = req.get("into").and_then(|v| v.as_str()).unwrap_or("");
+                store.merge(id, into);
+            }
+            "group" => {
+                let parent = req.get("parent").and_then(|v| v.as_str()).unwrap_or("");
+                store.group(id, parent);
+            }
+            "ungroup" => store.ungroup(id),
+            other => return api::error_reply(format!("unknown monitoring action: {other}")),
+        }
+        json!({"ok": true, "chats": Self::snapshot_chats(&store), "status": store.status()})
+    }
+
+    fn lock_store(&self) -> std::sync::MutexGuard<'_, Store> {
+        self.store.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn snapshot_chats(store: &Store) -> Vec<Value> {
+        store
+            .metas()
+            .iter()
+            .map(|m: &ChatMeta| {
+                json!({"id": m.id, "name": m.name, "model": m.model, "backend": m.backend,
+                       "parent": m.parent, "turns": m.turns, "running": m.running,
+                       "cleanable": m.cleanable})
+            })
+            .collect()
+    }
+
+    fn counts_json(c: &usage::Counts) -> Value {
+        json!({"requests": c.requests, "prompt": c.prompt, "generated": c.generated})
+    }
+
+    /// One chat, whole: its turns (reasoning, answer, tool calls, finish, usage)
+    /// and a plain-text transcript render. The view renders from this.
+    fn chat_json(c: &Chat) -> Value {
+        let turns: Vec<Value> = c
+            .turns
+            .iter()
+            .map(|t| {
+                json!({"id": t.id, "reasoning": t.reasoning, "answer": t.answer,
+                       "tool_calls": t.tool_calls.iter()
+                           .map(|tc| json!({"id": tc.id, "name": tc.name, "arguments": tc.arguments}))
+                           .collect::<Vec<_>>(),
+                       "finish": t.finish, "usage": t.usage})
+            })
+            .collect();
+        json!({"id": c.id(), "name": c.name, "model": c.model, "backend": c.backend,
+               "parent": c.parent, "turns": turns, "transcript": transcript::render_chat(c)})
+    }
+}
+
+impl Default for MonitoringAddon {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HardwareAddon for MonitoringAddon {
+    fn name(&self) -> &str {
+        "monitoring"
+    }
+
+    fn start(&self) -> Result<(), String> {
+        if self.running.load(Ordering::Relaxed) {
+            return Ok(()); // already running: start is safe to call twice
+        }
+        self.running.store(true, Ordering::Relaxed);
+
+        // Load the usage history first (imports the old sniff store on first
+        // run), so the consumer records onto real history.
+        {
+            let mut usage = self.usage.lock().unwrap_or_else(|e| e.into_inner());
+            usage.load(usage::default_store());
+        }
+
+        // Subscribe the capture queue: from here the proxy publishes records.
+        capture::subscribe();
+
+        // Each closure gets its own cheap Arc clone (they outlive this frame).
+        let consumer_store = self.store.clone();
+        let consumer_usage = self.usage.clone();
+        let persister_usage = self.usage.clone();
+        let running = self.running.clone();
+
+        // The consumer: drains the queue until `unsubscribe` makes `next`
+        // return None. Each record feeds the usage accumulator first (it only
+        // needs the model and the usage), then the store (it takes the record).
+        let consumer = std::thread::spawn(move || {
+            while let Some(rec) = capture::next() {
+                {
+                    let mut u = consumer_usage.lock().unwrap_or_else(|e| e.into_inner());
+                    u.record(&rec);
+                }
+                {
+                    let mut s = consumer_store.lock().unwrap_or_else(|e| e.into_inner());
+                    s.ingest(rec);
+                }
+            }
+        });
+
+        // The persister: writes the usage TSV every PERSIST_SECS (only when it
+        // changed), checks the running flag every second so `stop` ends it
+        // promptly, and saves once more on the way out.
+        let persister = std::thread::spawn(move || {
+            while running.load(Ordering::Relaxed) {
+                for _ in 0..PERSIST_SECS {
+                    if !running.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                let mut u = persister_usage.lock().unwrap_or_else(|e| e.into_inner());
+                u.save(false);
+            }
+            let mut u = persister_usage.lock().unwrap_or_else(|e| e.into_inner());
+            u.save(true);
+        });
+
+        self.threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend([consumer, persister]);
+        Ok(())
+    }
+
+    fn stop(&self) -> Result<(), String> {
+        if !self.running.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        self.running.store(false, Ordering::Relaxed);
+        // Unsubscribe wakes the consumer (its next `next` returns None) and
+        // stops the proxy building tees.
+        capture::unsubscribe();
+        // Both threads are bounded: the consumer ends on the None, the
+        // persister within a second. Join them; a panicked thread is ignored
+        // (the addon rule: a failure here never takes the daemon down).
+        let mut threads = self.threads.lock().unwrap_or_else(|e| e.into_inner());
+        for thread in threads.drain(..) {
+            let _ = thread.join();
+        }
+        Ok(())
+    }
+
+    fn api(&self, req: &Value) -> Option<Value> {
+        Some(self.api_reply(req))
+    }
+}

@@ -568,6 +568,7 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
             "addons" => op_addons(&d),
             "addon" => op_addon(&d, &req),
             "overlay" => op_overlay(&d, &req),
+            "monitoring" => op_monitoring(&d, &req),
             _ => api::error_reply(format!("unknown op: {op}")),
         }
     }
@@ -644,6 +645,23 @@ fn op_addon(d: &Daemon, req: &Value) -> Value {
         if enable { "enabled" } else { "disabled" }
     ));
     json!({"ok": true})
+}
+
+/// The monitoring addon's control surface (`los monitoring`, and the TUI's
+/// monitoring view): route the request to the addon named "monitoring" and
+/// reply with whatever it returns. When the addon is not compiled in (the
+/// feature is off) or is off, say so -- the view degrades to a notice, never
+/// a crash. See specs/monitoring.md.
+fn op_monitoring(d: &Daemon, req: &Value) -> Value {
+    for addon in d.addons.iter() {
+        if addon.name() == "monitoring" {
+            return match addon.api(req) {
+                Some(reply) => reply,
+                None => api::error_reply("the monitoring addon is off"),
+            };
+        }
+    }
+    api::error_reply("monitoring is not compiled into this build")
 }
 
 /// Push one overlay event to every compiled-in addon (`los overlay <event>`).

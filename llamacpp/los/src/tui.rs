@@ -25,6 +25,23 @@ use crate::fmt::{self, gib};
 use crate::overrides::Overrides;
 use crate::{api, config, daemon, herdr, overrides, router, tts};
 
+// The monitoring view (^M) lives behind the `monitoring` feature: the view
+// type, its draw, and its key handler. The Kitty keyboard protocol flags
+// disambiguate Ctrl-M from Enter (specs/monitoring.md); herdr supports them,
+// and the palette's "monitoring" entry opens the view either way.
+#[cfg(feature = "monitoring")]
+use crate::addons::monitoring::view::{
+    MonitoringView, draw as draw_monitoring, handle_key as key_monitoring,
+};
+#[cfg(feature = "monitoring")]
+use ratatui::crossterm::event::{
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
+#[cfg(feature = "monitoring")]
+use ratatui::crossterm::execute;
+#[cfg(feature = "monitoring")]
+use ratatui::crossterm::terminal::supports_keyboard_enhancement;
+
 static GRN: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Green));
 static YEL: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Yellow));
 static RED: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Red));
@@ -138,6 +155,8 @@ enum Cmd {
     VoiceMute,
     VoiceClear,
     Quit,
+    #[cfg(feature = "monitoring")]
+    Monitoring,
 }
 
 /// (command, label, key shorthand). "" marks a command with no direct key
@@ -159,6 +178,12 @@ const COMMANDS: &[(Cmd, &str, &str)] = &[
     (Cmd::VoiceMute, "voice: mute/unmute the microphone", ""),
     (Cmd::VoiceClear, "voice: clear pending messages (micd)", ""),
     (Cmd::Quit, "quit", "esc · ^C · ^Q"),
+    #[cfg(feature = "monitoring")]
+    (
+        Cmd::Monitoring,
+        "monitoring: captured chats and usage",
+        "^M",
+    ),
 ];
 
 struct App {
@@ -205,6 +230,10 @@ struct App {
     /// by before ratatui takes the screen -- invisible in the TUI -- so the
     /// footer says it instead.
     sources_stale: bool,
+    /// The monitoring view (^M): None while closed, Some while open. The field
+    /// exists only with the `monitoring` feature.
+    #[cfg(feature = "monitoring")]
+    monitoring: Option<MonitoringView>,
 }
 
 impl App {
@@ -235,6 +264,8 @@ impl App {
             last_fetch: Instant::now() - Duration::from_secs(10),
             view_h: 10,
             sources_stale: sources_newer_than_build(),
+            #[cfg(feature = "monitoring")]
+            monitoring: None,
         }
     }
 
@@ -392,6 +423,13 @@ impl App {
         // there too), and the list is one local socket call.
         if self.show_plugins && self.daemon_up {
             self.fetch_plugins();
+        }
+        // While the monitoring view is open, keep it live: it pulls the chat
+        // list, the selected chat's content, and the usage rows from the
+        // daemon (throttled by this same 800ms gate).
+        #[cfg(feature = "monitoring")]
+        if let Some(view) = self.monitoring.as_mut() {
+            view.fetch();
         }
     }
 
@@ -556,8 +594,17 @@ impl App {
             Cmd::VoiceMute => self.cmd_voice(&["mute", "toggle"]),
             Cmd::VoiceClear => self.cmd_voice(&["clear"]),
             Cmd::Quit => return false,
+            #[cfg(feature = "monitoring")]
+            Cmd::Monitoring => self.open_monitoring(),
         }
         true
+    }
+
+    /// Open the monitoring view (^M, or the palette's "monitoring" entry): a
+    /// fresh view, fetched on the next loop. Behind the `monitoring` feature.
+    #[cfg(feature = "monitoring")]
+    fn open_monitoring(&mut self) {
+        self.monitoring = Some(MonitoringView::new());
     }
 
     // ---- the palette's commands: one method per command, so the palette
@@ -1276,6 +1323,11 @@ fn draw(frame: &mut Frame, app: &mut App) {
     }
     if app.show_plugins {
         draw_plugins(frame, area, app);
+    }
+    // The monitoring view is fullscreen: drawn last, over everything.
+    #[cfg(feature = "monitoring")]
+    if let Some(view) = app.monitoring.as_mut() {
+        draw_monitoring(frame, area, view);
     }
 }
 
@@ -2421,9 +2473,36 @@ pub fn run() -> i32 {
     claim_resources_agent();
     let mut app = App::new();
     let mut terminal: DefaultTerminal = ratatui::init();
+    // The Kitty keyboard protocol disambiguates Ctrl-M from Enter (specs/
+    // monitoring.md): without it Ctrl-M arrives as plain Enter. Push the flags
+    // when the terminal supports them, pop them on the way out. The palette's
+    // "monitoring" entry opens the view either way.
+    #[cfg(feature = "monitoring")]
+    push_keyboard_enhancement();
     let result = event_loop(&mut terminal, &mut app);
+    #[cfg(feature = "monitoring")]
+    pop_keyboard_enhancement();
     ratatui::restore();
     result
+}
+
+/// Ask the terminal to report Ctrl-M distinctly from Enter (Kitty keyboard
+/// protocol, the disambiguate-escape-codes flag). A no-op when the terminal
+/// does not support the protocol; the palette entry still opens the view.
+#[cfg(feature = "monitoring")]
+fn push_keyboard_enhancement() {
+    if supports_keyboard_enhancement().unwrap_or(false) {
+        let _ = execute!(
+            std::io::stdout(),
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        );
+    }
+}
+
+/// Clear the keyboard-enhancement flags pushed at startup.
+#[cfg(feature = "monitoring")]
+fn pop_keyboard_enhancement() {
+    let _ = execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
 }
 
 fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
@@ -2555,6 +2634,17 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
             continue;
         }
 
+        // The monitoring view (^M) is modal: while it is open it owns every
+        // key (its own map), and Esc at its root closes it back to the los main
+        // view -- it never quits los. Its data is refreshed in fetch().
+        #[cfg(feature = "monitoring")]
+        if let Some(view) = app.monitoring.as_mut() {
+            if key_monitoring(view, key) {
+                app.monitoring = None;
+            }
+            continue;
+        }
+
         // The global ops moved off plain letters: every printable character is
         // a filter character now. Each binding runs the same method the
         // ^P palette runs (COMMANDS names the shorthand).
@@ -2564,6 +2654,8 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                 KeyCode::Char('r') => app.cmd_restart_router(),
                 KeyCode::Char('u') => app.cmd_restart_los(),
                 KeyCode::Char('p') => app.open_palette(),
+                #[cfg(feature = "monitoring")]
+                KeyCode::Char('m') => app.open_monitoring(),
                 _ => {}
             }
             continue;

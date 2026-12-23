@@ -971,6 +971,91 @@ pub fn addons(_args: &[String]) -> i32 {
     }
 }
 
+/// `los monitoring [status|snapshot|usage]`: a quick look at what the
+/// monitoring addon has captured, for the shell. The full interactive view is
+/// the TUI's ^M. `snapshot` lists the chats, `usage` the per-day token table,
+/// `status` the addon's state.
+pub fn monitoring(args: &[String]) -> i32 {
+    let what = args.first().map(|s| s.as_str()).unwrap_or("snapshot");
+    let req = match what {
+        "usage" => json!({"op": "monitoring", "what": "usage", "grain": "day"}),
+        "status" => json!({"op": "monitoring", "what": "status"}),
+        _ => json!({"op": "monitoring", "what": "snapshot"}),
+    };
+    match call(req, Duration::from_secs(5)) {
+        Ok(v) if api::is_ok(&v) => {
+            match what {
+                "status" => {
+                    let running = v.get("running").and_then(|r| r.as_bool()).unwrap_or(false);
+                    let chats = v.get("chats").and_then(|c| c.as_u64()).unwrap_or(0);
+                    let dropped = v.get("dropped").and_then(|c| c.as_u64()).unwrap_or(0);
+                    println!(
+                        "monitoring: {} ({chats} chats, {dropped} dropped)",
+                        if running { "running" } else { "off" }
+                    );
+                }
+                "usage" => {
+                    let rows = v
+                        .get("rows")
+                        .and_then(|r| r.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    if rows.is_empty() {
+                        println!("no usage recorded yet");
+                    }
+                    for row in &rows {
+                        let period = row.get("period").and_then(|p| p.as_str()).unwrap_or("?");
+                        let reqs = row
+                            .pointer("/total/requests")
+                            .and_then(|n| n.as_u64())
+                            .unwrap_or(0);
+                        let prompt = row
+                            .pointer("/total/prompt")
+                            .and_then(|n| n.as_u64())
+                            .unwrap_or(0);
+                        let generated = row
+                            .pointer("/total/generated")
+                            .and_then(|n| n.as_u64())
+                            .unwrap_or(0);
+                        println!("{period}  {reqs} req  {prompt} prompt  {generated} generated");
+                    }
+                }
+                _ => {
+                    let chats = v
+                        .get("chats")
+                        .and_then(|c| c.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    if chats.is_empty() {
+                        println!("no chats captured yet");
+                    }
+                    for c in &chats {
+                        let id = c.get("id").and_then(|i| i.as_str()).unwrap_or("?");
+                        let model = c.get("model").and_then(|m| m.as_str()).unwrap_or("?");
+                        let turns = c.get("turns").and_then(|t| t.as_u64()).unwrap_or(0);
+                        let name = c.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                        let label = if name.is_empty() { id } else { name };
+                        println!("{label}  {model}  {turns} turns");
+                    }
+                    let dropped = v.get("dropped").and_then(|c| c.as_u64()).unwrap_or(0);
+                    if dropped > 0 {
+                        println!("{DIM}dropped {dropped} on a full queue{OFF}");
+                    }
+                }
+            }
+            0
+        }
+        Ok(v) => {
+            eprintln!("los monitoring: {}", api::err_of(&v));
+            1
+        }
+        Err(e) => {
+            eprintln!("los monitoring: the daemon is not running ({e})");
+            1
+        }
+    }
+}
+
 /// `los addon <name> on|off`: toggle one addon -- the same op the TUI's ^P
 /// popup sends. The daemon starts/stops it and rewrites the prefs file, so
 /// the state survives a restart.

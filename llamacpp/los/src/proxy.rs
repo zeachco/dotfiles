@@ -27,7 +27,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::util::log;
-use crate::{config, gpu, http, overrides, router, util};
+use crate::{capture, config, gpu, http, overrides, router, util};
 
 /// How long the router's model list is reused (the node autorouter's
 /// MODELS_CACHE_MS): routing decisions and slot views read it per request.
@@ -856,7 +856,7 @@ fn dispatch(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<Stri
             let mut up = forward(proxy, req, &req.target, &req.body)?;
             let what = format!("{} passthrough", up.status);
             let note = up.status.to_string();
-            raw_response(stream, &mut up, None).map_err(io_fail)?;
+            raw_response(stream, &mut up, None, None).map_err(io_fail)?;
             if !(200..300).contains(&up.status) {
                 return Err(Failed {
                     status: up.status,
@@ -944,6 +944,16 @@ fn tier_empty_error(t: &TierDecision) -> Failed {
 }
 
 fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, Failed> {
+    let started = Instant::now();
+    // The capture tee: built only when the monitoring addon is subscribed
+    // (specs/monitoring.md). The response paths append into it; the record is
+    // published after the answer is written, so the hot path never waits on
+    // the monitor. With no subscriber this is one atomic load.
+    let mut tee = if capture::should_capture(&req.method, &req.path) {
+        Some(capture::Tee::new())
+    } else {
+        None
+    };
     let parsed: Value = match serde_json::from_slice(&req.body) {
         Ok(v) => v,
         Err(_) => {
@@ -1044,14 +1054,21 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
     // back to the alias (SSE line by line, JSON whole); concrete ones pass
     // through raw. Both carry x-autorouter-target.
     let mut up = forward(proxy, req, &req.target, &forward_body)?;
+    let status = up.status;
     let mut usage = None;
     let outcome = match &rewrite {
-        Some(alias) if up.status == 200 && up.is_event_stream() => {
-            usage =
-                sse_rewrite(stream, &mut up, alias, header_target.as_deref()).map_err(io_fail)?;
-            format!("{} {}", label, up.status)
+        Some(alias) if status == 200 && up.is_event_stream() => {
+            usage = sse_rewrite(
+                stream,
+                &mut up,
+                alias,
+                header_target.as_deref(),
+                tee.as_mut(),
+            )
+            .map_err(io_fail)?;
+            format!("{} {}", label, status)
         }
-        Some(alias) if up.status == 200 => {
+        Some(alias) if status == 200 => {
             let body = up.read_whole().map_err(io_fail)?;
             let mut obj: Value =
                 serde_json::from_slice(&body).map_err(|e| io_fail(io::Error::other(e)))?;
@@ -1070,14 +1087,38 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
             .map_err(io_fail)?;
             stream.write_all(&out).map_err(io_fail)?;
             stream.flush().map_err(io_fail)?;
-            format!("{} {}", label, up.status)
+            if let Some(t) = tee.as_mut() {
+                t.append(&out);
+            }
+            format!("{} {}", label, status)
         }
         _ => {
             // An error status passes through as the router answered it.
-            raw_response(stream, &mut up, header_target.as_deref()).map_err(io_fail)?;
-            format!("{} {}", label, up.status)
+            raw_response(stream, &mut up, header_target.as_deref(), tee.as_mut())
+                .map_err(io_fail)?;
+            format!("{} {}", label, status)
         }
     };
+    // Publish the capture record: the tee owns the aggregated reply, the
+    // request body is copied (bounded), and the resolved model and usage come
+    // from the rewrite. The early returns above this line are failures the
+    // client never got an answer to; they are not captured.
+    if let Some(mut t) = tee.take() {
+        let model = header_target.clone().unwrap_or_else(|| label.clone());
+        capture::publish(capture::CaptureRecord {
+            ts: capture::now_secs(),
+            method: req.method.clone(),
+            path: req.path.clone(),
+            model,
+            alias: Some(label.clone()),
+            headers: req.headers.clone(),
+            status,
+            secs: started.elapsed().as_secs_f64(),
+            usage: usage.map(|u| (u.completion, u.prompt)),
+            request_body: capture::capped_body(&req.body),
+            response_body: t.take(),
+        });
+    }
     if let Some(u) = usage {
         return Ok(format!("{outcome} {}tok/{}pr", u.completion, u.prompt));
     }
@@ -1100,7 +1141,7 @@ fn model_load(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<St
     if id != "auto" && !config::tiers().iter().any(|(a, _)| *a == id) {
         let mut up = forward(proxy, req, "/models/load", &req.body)?;
         let status = up.status;
-        raw_response(stream, &mut up, None).map_err(io_fail)?;
+        raw_response(stream, &mut up, None, None).map_err(io_fail)?;
         return Ok(format!("model={id} {status}"));
     }
     if config::tiers().iter().any(|(a, _)| *a == id) {
@@ -1751,7 +1792,12 @@ fn forward(proxy: &Proxy, req: &Request, target: &str, body: &[u8]) -> Result<Up
 /// Copy an upstream response to the client as it came: the status line and
 /// headers verbatim (connection forced to close, the target header added when
 /// known), the body in its own framing -- chunk by chunk for a stream.
-fn raw_response(stream: &mut TcpStream, up: &mut Upstream, target: Option<&str>) -> io::Result<()> {
+fn raw_response(
+    stream: &mut TcpStream,
+    up: &mut Upstream,
+    target: Option<&str>,
+    mut tee: Option<&mut capture::Tee>,
+) -> io::Result<()> {
     let content_length = if up.chunked {
         None
     } else {
@@ -1771,6 +1817,9 @@ fn raw_response(stream: &mut TcpStream, up: &mut Upstream, target: Option<&str>)
         };
         while let Some(chunk) = dec.next_chunk()? {
             write_chunk(stream, &chunk)?;
+            if let Some(t) = tee.as_mut() {
+                t.append(&chunk);
+            }
         }
         write_chunk_end(stream)?;
     } else {
@@ -1789,6 +1838,9 @@ fn raw_response(stream: &mut TcpStream, up: &mut Upstream, target: Option<&str>)
                 break;
             }
             stream.write_all(&buf[..n])?;
+            if let Some(t) = tee.as_mut() {
+                t.append(&buf[..n]);
+            }
             left -= n;
         }
         if up.content_length.is_some() && left > 0 {
@@ -1934,6 +1986,7 @@ fn sse_rewrite(
     up: &mut Upstream,
     alias: &str,
     target: Option<&str>,
+    mut tee: Option<&mut capture::Tee>,
 ) -> io::Result<Option<Usage>> {
     write_head(stream, &up.status_line, &up.headers, None, true, target)?;
     let mut dec = ChunkDecoder {
@@ -1951,6 +2004,9 @@ fn sse_rewrite(
         }
         if !out.is_empty() {
             write_chunk(stream, out.as_bytes())?;
+            if let Some(t) = tee.as_mut() {
+                t.append_str(&out);
+            }
         }
     }
     // A final line without its newline still gets rewritten (the node
@@ -1958,6 +2014,9 @@ fn sse_rewrite(
     if !line_buf.is_empty() {
         let out = rewrite_sse_line(&line_buf, alias, &mut usage);
         write_chunk(stream, out.as_bytes())?;
+        if let Some(t) = tee.as_mut() {
+            t.append_str(&out);
+        }
     }
     write_chunk_end(stream)?;
     stream.flush()?;

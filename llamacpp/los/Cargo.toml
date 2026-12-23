@@ -10,6 +10,10 @@ edition = "2024"
 # los.sh's rebuild follows the same rule. See addons/README.md.
 framework-rgb = []
 echo = []
+# The traffic monitor (specs/monitoring.md): the capture tee, the chat and
+# usage stores, the control API, the `los monitoring` CLI and the TUI view.
+# No new dependencies.
+monitoring = []
 
 [dependencies]
 libc = "0.2.191"

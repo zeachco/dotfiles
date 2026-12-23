@@ -84,7 +84,8 @@ done
 # --- rust ----------------------------------------------------------------
 # One Rust crate ships: llamacpp/los (the daemon/TUI and its addons; the
 # Framework keyboard-LED addon lives in llamacpp/los/addons/ and compiles
-# behind a feature -- see llamacpp/los/addons/README.md). cargo is not on
+# behind a feature -- see llamacpp/los/addons/README.md; the traffic monitor
+# is the monitoring feature, specs/monitoring.md). cargo is not on
 # every box this gate runs on, so the crate is checked when it is present and
 # the sweep is noted as skipped when it is not -- los installs from source on
 # the two local-model boxes, which both have it. fmt --check parses only, no
@@ -102,7 +103,7 @@ if command -v cargo >/dev/null 2>&1; then
   cargo check --quiet --manifest-path "$crate/Cargo.toml" --all-targets 2>/dev/null \
     || { echo "CARGO FAIL: $crate"; fails=$((fails + 1)); }
   cargo check --quiet --manifest-path "$crate/Cargo.toml" --all-targets \
-    --features framework-rgb --features echo 2>/dev/null \
+    --features framework-rgb --features echo --features monitoring 2>/dev/null \
     || { echo "CARGO FAIL: $crate (addons)"; fails=$((fails + 1)); }
   # clippy is the Rust lint tier, the same role shellcheck and ruff play for
   # the other languages: warning level, the repo is clean at it, so a new
@@ -110,11 +111,11 @@ if command -v cargo >/dev/null 2>&1; then
   # One run with the addon features on covers core and addons -- the features
   # only add code here, so it cannot hide anything the plain sweep would catch.
   cargo clippy --quiet --manifest-path "$crate/Cargo.toml" --all-targets \
-    --features framework-rgb --features echo -- -D warnings >/dev/null 2>&1 \
+    --features framework-rgb --features echo --features monitoring -- -D warnings >/dev/null 2>&1 \
     || {
       echo "CLIPPY FAIL: $crate (missing component? rustup component add clippy)"
       cargo clippy --manifest-path "$crate/Cargo.toml" --all-targets \
-        --features framework-rgb --features echo -- -D warnings 2>&1 | head -n 20
+        --features framework-rgb --features echo --features monitoring -- -D warnings 2>&1 | head -n 20
       fails=$((fails + 1))
     }
 else
@@ -222,10 +223,10 @@ if [ "${1:-}" = "--tests" ]; then
   else
     echo "SKIP: cargo not found -- the los request-path suite is Rust and needs it"
   fi
-  echo "== llamacpp/los unit tests (daemon + addons: the framework-rgb ring pattern and the helper's frame validation; features on, Rust) =="
+  echo "== llamacpp/los unit tests (daemon + addons: the framework-rgb ring pattern, the helper's frame validation, the monitoring capture and stores; features on, Rust) =="
   if command -v cargo >/dev/null 2>&1; then
     cargo test --quiet --manifest-path llamacpp/los/Cargo.toml --bin los --bin los-rgb-helper \
-      --features framework-rgb --features echo || fails=$((fails + 1))
+      --features framework-rgb --features echo --features monitoring || fails=$((fails + 1))
   else
     echo "SKIP: cargo not found -- the los unit tests are Rust and need it"
   fi
