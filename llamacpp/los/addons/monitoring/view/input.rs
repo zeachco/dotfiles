@@ -286,8 +286,8 @@ fn rename_key(view: &mut MonitoringView, key: KeyEvent) -> bool {
 const WHEEL_STEP: u16 = 3;
 
 /// The view's mouse: the wheel scrolls whatever is showing, a left click on
-/// the chat list picks that row. Returns false -- the mouse never closes the
-/// view. Hit-testing uses the areas recorded on the last draw.
+/// the tab strip picks that tab. Returns false -- the mouse never closes the
+/// view. Hit-testing uses the spans recorded on the last draw.
 pub fn handle_mouse(
     view: &mut MonitoringView,
     mouse: ratatui::crossterm::event::MouseEvent,
@@ -302,19 +302,17 @@ pub fn handle_mouse(
             view.scroll = view.scroll.saturating_add(WHEEL_STEP);
         }
         MouseEventKind::Down(MouseButton::Left) => {
-            if let Some(area) = view.list_area
-                && mouse.column >= area.x
-                && mouse.column < area.x + area.width
+            if let Some(area) = view.strip_rect
                 && mouse.row >= area.y
                 && mouse.row < area.y + area.height
             {
-                let count = view.visible().len();
-                if count > 0 {
-                    // The list has no inner header: the first row sits at
-                    // the pane's top edge.
-                    let row = (mouse.row - area.y) as usize;
-                    view.selected = row.min(count - 1);
-                    view.action.clear();
+                // The drawn spans say which tab owns each column range.
+                for &(pos, start, end) in &view.tab_hits {
+                    if mouse.column >= start && mouse.column < end {
+                        view.selected = pos;
+                        view.action.clear();
+                        break;
+                    }
                 }
             }
         }
@@ -528,22 +526,27 @@ mod tests {
     }
 
     #[test]
-    fn a_click_on_the_list_picks_that_row() {
+    fn a_click_on_a_tab_picks_that_chat() {
         let mut v = view_with_two();
-        v.list_area = Some(Rect::new(0, 5, 40, 10));
-        handle_mouse(&mut v, mouse(MouseEventKind::Down(MouseButton::Left), 3, 7));
-        assert_eq!(v.selected, 2, "row 7 is the third row (area starts at 5)");
-        // A click past the last row stays on it; outside the area does nothing.
+        // The strip's recorded spans: tab 0 owns cols 0..22, tab 1 owns 23..45.
+        v.strip_rect = Some(Rect::new(0, 5, 120, 1));
+        v.tab_hits = vec![(0, 0, 22), (1, 23, 45)];
         handle_mouse(
             &mut v,
-            mouse(MouseEventKind::Down(MouseButton::Left), 3, 99),
+            mouse(MouseEventKind::Down(MouseButton::Left), 30, 5),
         );
-        assert_eq!(v.selected, 2);
+        assert_eq!(v.selected, 1, "column 30 is inside the second tab's span");
+        // Outside every span (or off the strip's row) changes nothing.
         handle_mouse(
             &mut v,
-            mouse(MouseEventKind::Down(MouseButton::Left), 80, 7),
+            mouse(MouseEventKind::Down(MouseButton::Left), 60, 5),
         );
-        assert_eq!(v.selected, 2);
+        assert_eq!(v.selected, 1);
+        handle_mouse(
+            &mut v,
+            mouse(MouseEventKind::Down(MouseButton::Left), 30, 9),
+        );
+        assert_eq!(v.selected, 1);
     }
 
     #[test]

@@ -1,8 +1,10 @@
-// The monitoring view's rendering: the chat list, the conversation content
-// with tool calls, the usage dashboard, and the help keymap. In the spirit of
-// sniff_llms's panes, rendered from the view's JSON types (the view never sees
-// the daemon's types). Drawn fullscreen over the los TUI while the view is
-// open; the caller clears the frame first.
+// The monitoring view's rendering, in sniff_llms's shape: a horizontal tab
+// strip of the captured chats across the top, then two panes — the timeline
+// (one aggregate entry per run of output: kind, size, generation time) and the
+// chat itself (a stats card over the full transcript with request sections).
+// Rendered from the view's JSON types (the view never sees the daemon's
+// types). Drawn fullscreen over the los TUI while the view is open; the caller
+// clears the frame first.
 
 use serde_json::Value;
 
@@ -11,15 +13,17 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
 
-use super::{Mode, MonitoringView, ViewTurn};
+use super::{Mode, MonitoringView, ViewSegment, ViewTurn};
 
 const DIM: Style = Style::new().fg(Color::DarkGray);
 const ACCENT: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
 const WARN: Style = Style::new().fg(Color::Yellow);
 const GOOD: Style = Style::new().fg(Color::Green);
+/// The selected tab's highlight: sniff marked it orange.
+const SEL: Style = Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);
 
 /// Draw the whole monitoring view into `area` (the full frame).
 pub fn draw(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
@@ -50,7 +54,8 @@ fn draw_chats(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1), // header / status
-            Constraint::Min(3),    // list + body
+            Constraint::Length(1), // tab strip
+            Constraint::Min(3),    // timeline + chat
             Constraint::Length(1), // filter line / hints
         ])
         .split(area);
@@ -86,18 +91,27 @@ fn draw_chats(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
     };
     frame.render_widget(Paragraph::new(header), rows[0]);
 
-    // Body: chat list on the left, the conversation on the right.
+    // The tab strip: one tab per visible chat, the selection highlighted.
+    let strip = rows[1];
+    view.strip_rect = Some(strip);
+    draw_tabs(frame, strip, view);
+
+    // Below: the timeline pane (left) and the chat pane (right). The chat pane
+    // holds the stats card over the transcript.
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(34), Constraint::Percentage(66)])
-        .split(rows[1]);
-    // The body pane's inner height, for the page step: PgUp/PgDn always move
-    // one screenful (the los main list records its height the same way).
-    view.page_h = Some(cols[1].height.saturating_sub(2).max(1));
-    // The list's area, for mouse click hit-testing.
-    view.list_area = Some(cols[0]);
-    draw_list(frame, cols[0], view);
-    draw_body(frame, cols[1], view);
+        .constraints([Constraint::Percentage(30), Constraint::Percentage(70)])
+        .split(rows[2]);
+    let chat_parts = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(6), Constraint::Min(3)])
+        .split(cols[1]);
+    // The transcript pane's inner height, for the page step: PgUp/PgDn always
+    // move one screenful (the los main list records its height the same way).
+    view.page_h = Some(chat_parts[1].height.saturating_sub(2).max(1));
+    draw_timeline(frame, cols[0], view);
+    draw_stats(frame, chat_parts[0], view);
+    draw_body(frame, chat_parts[1], view);
 
     // Footer: the rename or filter prompt while one is being typed, else the
     // key hints.
@@ -122,33 +136,155 @@ fn draw_chats(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
             DIM,
         )])
     };
-    frame.render_widget(Paragraph::new(footer), rows[2]);
+    frame.render_widget(Paragraph::new(footer), rows[3]);
 }
 
-fn draw_list(frame: &mut Frame, area: Rect, view: &MonitoringView) {
+/// The tab strip: every visible chat as one truncated tab (`id… ●` when it is
+/// still generating), the selection highlighted yellow like sniff's. Tabs that
+/// do not fit are counted into a `+N` overflow chip at the right edge. The
+/// drawn column spans land in `tab_hits` for mouse click hit-testing.
+fn draw_tabs(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
+    view.tab_hits.clear();
     let visible = view.visible();
-    let items: Vec<ListItem> = visible
-        .iter()
-        .map(|&i| {
-            let m = &view.metas[i];
-            let name = m.name.as_deref().unwrap_or(&m.id);
-            let dot = if m.running { "● " } else { "  " };
-            let dot_style = if m.running { GOOD } else { DIM };
-            ListItem::new(Line::from(vec![
-                Span::styled(dot, dot_style),
-                Span::styled(trunc(name, 18), Style::default()),
-                Span::styled(format!(" {}", trunc(&m.model, 14)), DIM),
-                Span::styled(format!(" {}t", m.turns), DIM),
-            ]))
-        })
-        .collect();
-    let mut state = ListState::default();
-    state.select(Some(view.selected.min(items.len().saturating_sub(1))));
-    let list = List::new(items)
-        .block(Block::default().borders(Borders::RIGHT).border_style(DIM))
-        .highlight_style(ACCENT)
-        .highlight_symbol("▶ ");
-    frame.render_stateful_widget(list, area, &mut state);
+    if visible.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(" no chats match the filter", DIM))),
+            area,
+        );
+        return;
+    }
+    // Fixed-width cells so the hit-test math stays trivial: each tab owns
+    // exactly `TAB_W` columns plus its separator.
+    const TAB_W: u16 = 22;
+    let mut spans: Vec<Span> = Vec::new();
+    let mut shown = 0usize;
+    let mut col = 0u16;
+    for (pos, &i) in visible.iter().enumerate() {
+        let fits = col + TAB_W < area.width.saturating_sub(4);
+        if !fits {
+            break;
+        }
+        let m = &view.metas[i];
+        let label = m.name.as_deref().unwrap_or(&m.id);
+        let dot = if m.running { "●" } else { " " };
+        let cell = format!(" {}{} {}", trunc(label, TAB_W as usize - 4), dot, " ");
+        let style = if pos == view.selected {
+            SEL
+        } else {
+            Style::default()
+        };
+        spans.push(Span::styled(cell, style));
+        view.tab_hits.push((pos, col, col + TAB_W));
+        col += TAB_W + 1;
+        shown += 1;
+    }
+    let rest = visible.len() - shown;
+    if rest > 0 {
+        spans.push(Span::styled(format!(" +{rest}"), DIM));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// The timeline pane: the selected chat's output runs as sniff's aggregate
+/// entries — `▶ thinking 2399tok 22m46s` — one line per segment, newest at the
+/// bottom, with the active run marked.
+fn draw_timeline(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
+    let mut lines: Vec<Line> = Vec::new();
+    match &view.detail {
+        None => lines.push(Line::from(Span::styled(" no chat selected", DIM))),
+        Some(chat) => {
+            let total = chat.turns.iter().map(|t| t.segments.len()).sum::<usize>();
+            if total == 0 {
+                lines.push(Line::from(Span::styled(" no output yet", DIM)));
+            }
+            let mut idx = 0usize;
+            for (n, turn) in chat.turns.iter().enumerate() {
+                for seg in &turn.segments {
+                    idx += 1;
+                    lines.push(segment_line(seg, idx == total, n + 1));
+                }
+            }
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(lines)
+            .scroll((view.scroll, 0))
+            .block(panel(" timeline ".to_string())),
+        area,
+    );
+}
+
+/// One timeline entry: the run marker, the kind (or the tool name), the token
+/// estimate, and the generation time. The last entry of a still-streaming chat
+/// gets the ▶ marker; finished ones get ·.
+fn segment_line(seg: &ViewSegment, active: bool, turn: usize) -> Line<'static> {
+    let marker = if active { "▶" } else { "·" };
+    let kind = match seg.tool.as_deref() {
+        Some(name) => format!("tool {name}"),
+        None => seg.kind.clone(),
+    };
+    let toks = seg.chars / 4;
+    let secs = fmt_secs(seg.secs);
+    let style = match seg.kind.as_str() {
+        "thinking" => Style::new().fg(Color::Magenta),
+        "tool" => WARN,
+        _ => Style::default(),
+    };
+    Line::from(vec![
+        Span::styled(format!(" {marker} "), DIM),
+        Span::styled(format!("{kind:<10}"), style),
+        Span::styled(format!("{:>6}tok ", toks), DIM),
+        Span::styled(format!("{secs:>8}  t{turn}"), DIM),
+    ])
+}
+
+/// Seconds as sniff writes them: `46s`, `22m46s`, `1h02m`.
+fn fmt_secs(s: u64) -> String {
+    if s < 60 {
+        format!("{s}s")
+    } else if s < 3600 {
+        format!("{}m{:02}s", s / 60, s % 60)
+    } else {
+        format!("{}h{:02}m", s / 3600, (s % 3600) / 60)
+    }
+}
+
+/// The stats card above the transcript: the metadata block sniff showed —
+/// ID, model, backend, finish state, chunk count.
+fn draw_stats(frame: &mut Frame, area: Rect, view: &MonitoringView) {
+    let lines = match &view.detail {
+        None => vec![Line::from(Span::styled(" no chat selected", DIM))],
+        Some(chat) => vec![
+            Line::from(vec![
+                Span::styled("ID:     ", DIM),
+                Span::styled(trunc(&chat.id, 60), Style::default()),
+            ]),
+            Line::from(vec![
+                Span::styled("Model:  ", DIM),
+                Span::styled(chat.model.clone(), Style::default()),
+                Span::styled(
+                    format!("  Backend: {}", chat.backend.as_deref().unwrap_or("?")),
+                    DIM,
+                ),
+            ]),
+            Line::from(vec![
+                Span::styled("Finish: ", DIM),
+                Span::styled(
+                    chat.finish.as_deref().unwrap_or("streaming").to_string(),
+                    if chat.finish.is_some() {
+                        Style::default()
+                    } else {
+                        GOOD.add_modifier(Modifier::BOLD)
+                    },
+                ),
+                Span::styled(format!("  Chunks: {}", chat.chunks), DIM),
+            ]),
+        ],
+    };
+    frame.render_widget(
+        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).border_style(DIM)),
+        area,
+    );
 }
 
 fn draw_body(frame: &mut Frame, area: Rect, view: &MonitoringView) {
@@ -156,11 +292,6 @@ fn draw_body(frame: &mut Frame, area: Rect, view: &MonitoringView) {
     match &view.detail {
         None => lines.push(Line::from(Span::styled(" no chat selected", DIM))),
         Some(chat) => {
-            lines.push(Line::from(vec![
-                Span::styled(trunc(&chat.id, 40), ACCENT),
-                Span::styled(format!("  {}", chat.model), DIM),
-            ]));
-            lines.push(Line::from(""));
             for (n, turn) in chat.turns.iter().enumerate() {
                 lines.extend(turn_lines(n + 1, turn, view.show_requests));
             }
@@ -228,8 +359,8 @@ fn turn_lines(n: usize, turn: &ViewTurn, show_requests: bool) -> Vec<Line<'stati
     for call in &turn.tool_calls {
         let args = call.arguments.replace('\n', " ");
         out.push(Line::from(vec![
-            Span::styled("  ▸ ", Style::new().fg(Color::Yellow)),
-            Span::styled(call.name.clone(), Style::new().fg(Color::Yellow)),
+            Span::styled("  ▸ ", WARN),
+            Span::styled(call.name.clone(), WARN),
             Span::styled(format!(" {}", trunc(&args, 60)), DIM),
         ]));
     }
@@ -345,7 +476,8 @@ fn trunc(s: &str, max: usize) -> String {
 mod tests {
     use super::*;
     use crate::addons::monitoring::view::{
-        Mode, UsageModel, UsageRow, UsageTotal, ViewChat, ViewMeta, ViewToolCall, ViewTurn,
+        Mode, UsageModel, UsageRow, UsageTotal, ViewChat, ViewMeta, ViewSegment, ViewToolCall,
+        ViewTurn,
     };
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -358,7 +490,6 @@ mod tests {
                 name: Some("first chat".into()),
                 model: "Qwen3".into(),
                 backend: None,
-                turns: 2,
                 running: false,
                 source: None,
             },
@@ -367,7 +498,6 @@ mod tests {
                 name: None,
                 model: "Gemma4".into(),
                 backend: None,
-                turns: 1,
                 running: true,
                 source: None,
             },
@@ -376,6 +506,9 @@ mod tests {
             id: "chat_1".into(),
             name: Some("first chat".into()),
             model: "Qwen3".into(),
+            backend: Some("llama.cpp".into()),
+            chunks: 2611,
+            finish: Some("stop".into()),
             transcript: None,
             source: None,
             turns: vec![ViewTurn {
@@ -383,6 +516,20 @@ mod tests {
                 request: None,
                 reasoning: "hmm let me think".into(),
                 answer: "the answer text".into(),
+                segments: vec![
+                    ViewSegment {
+                        kind: "thinking".into(),
+                        chars: 9596,
+                        secs: 1366,
+                        tool: None,
+                    },
+                    ViewSegment {
+                        kind: "answer".into(),
+                        chars: 60,
+                        secs: 9,
+                        tool: None,
+                    },
+                ],
                 tool_calls: vec![ViewToolCall {
                     id: "c1".into(),
                     name: "bash".into(),
@@ -402,14 +549,10 @@ mod tests {
     }
 
     #[test]
-    fn the_chats_view_renders_the_list_and_the_content() {
+    fn the_strip_shows_a_tab_per_chat_and_the_body_the_content() {
         let mut v = fixture();
-        let s = screen(&mut v, 120, 30);
-        assert!(
-            s.contains("first chat"),
-            "the list shows the chat name: {s}"
-        );
-        assert!(s.contains("Qwen3"), "the list shows the model: {s}");
+        let s = screen(&mut v, 160, 30);
+        assert!(s.contains("first chat"), "the strip shows the tab: {s}");
         assert!(
             s.contains("the answer text"),
             "the body shows the answer: {s}"
@@ -419,15 +562,35 @@ mod tests {
     }
 
     #[test]
+    fn the_timeline_lists_the_aggregate_entries() {
+        let mut v = fixture();
+        let s = screen(&mut v, 160, 30);
+        assert!(s.contains("timeline"), "the pane is titled: {s}");
+        assert!(s.contains("thinking"), "the thinking run: {s}");
+        assert!(s.contains("2399tok"), "the token estimate: {s}");
+        assert!(s.contains("22m46s"), "the generation time: {s}");
+    }
+
+    #[test]
+    fn the_stats_card_shows_sniff_s_metadata() {
+        let mut v = fixture();
+        let s = screen(&mut v, 160, 30);
+        assert!(s.contains("ID:"), "{s}");
+        assert!(s.contains("Qwen3"), "the model: {s}");
+        assert!(s.contains("Chunks: 2611"), "the chunk count: {s}");
+        assert!(s.contains("stop"), "the finish state: {s}");
+    }
+
+    #[test]
     fn the_body_says_so_when_no_chat_is_selected() {
         let mut v = fixture();
         v.detail = None;
-        let s = screen(&mut v, 120, 30);
+        let s = screen(&mut v, 160, 30);
         assert!(s.contains("no chat selected"), "{s}");
     }
 
     #[test]
-    fn the_filter_narrows_the_list() {
+    fn the_filter_narrows_the_strip() {
         let mut v = fixture();
         v.filter = "gemma".into();
         let vis = v.visible();
@@ -437,6 +600,11 @@ mod tests {
         let mut v = fixture();
         v.filter = "!gemma".into();
         assert_eq!(v.visible().len(), 1, "the non-gemma chat remains");
+        // The strip renders the narrowed set and the empty case says so.
+        let mut v = fixture();
+        v.filter = "nothing matches this".into();
+        let s = screen(&mut v, 160, 30);
+        assert!(s.contains("no chats match the filter"), "{s}");
     }
 
     #[test]
@@ -462,7 +630,7 @@ mod tests {
         assert!(s.contains("usage"), "{s}");
         assert!(s.contains("period"), "the table header: {s}");
         assert!(s.contains("2026-12-22"), "the row period: {s}");
-        assert!(s.contains("Qwen3"), "the top model: {s}");
+        assert!(s.contains("Qwen3"), "the model row: {s}");
     }
 
     #[test]
@@ -472,11 +640,11 @@ mod tests {
         v.detail.as_mut().unwrap().turns[0].request = Some(json!({"messages": [
             {"role": "user", "content": "explain this repo"}
         ]}));
-        let shown = screen(&mut v, 140, 30);
+        let shown = screen(&mut v, 160, 30);
         assert!(shown.contains("request:"), "t shows requests: {shown}");
         assert!(shown.contains("user: explain this repo"), "{shown}");
         v.show_requests = false;
-        let hidden = screen(&mut v, 140, 30);
+        let hidden = screen(&mut v, 160, 30);
         assert!(!hidden.contains("request:"), "t hides requests: {hidden}");
     }
 
@@ -484,7 +652,7 @@ mod tests {
     fn the_action_line_shows_over_the_daemon_status() {
         let mut v = fixture();
         v.action = "merged 3 turns into chat_1".into();
-        let s = screen(&mut v, 140, 30);
+        let s = screen(&mut v, 160, 30);
         assert!(s.contains("merged 3 turns"), "{s}");
     }
 
@@ -496,5 +664,12 @@ mod tests {
         assert!(s.contains("select a chat"), "{s}");
         assert!(s.contains("usage dashboard"), "{s}");
         assert!(s.contains("back to the los main view"), "{s}");
+    }
+
+    #[test]
+    fn seconds_render_like_sniff_writes_them() {
+        assert_eq!(fmt_secs(46), "46s");
+        assert_eq!(fmt_secs(1366), "22m46s");
+        assert_eq!(fmt_secs(3720), "1h02m");
     }
 }

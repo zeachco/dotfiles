@@ -48,8 +48,6 @@ pub struct ViewMeta {
     #[serde(default)]
     pub backend: Option<String>,
     #[serde(default)]
-    pub turns: u32,
-    #[serde(default)]
     pub running: bool,
     /// The transcript file on disk, when the chat came from an agent tailer
     /// (claude-code / codex); the `o` key opens it.
@@ -84,6 +82,24 @@ pub struct ViewTurn {
     pub tool_calls: Vec<ViewToolCall>,
     #[serde(default)]
     pub finish: Option<String>,
+    /// The output runs, oldest first: the timeline pane lists them.
+    #[serde(default)]
+    pub segments: Vec<ViewSegment>,
+}
+
+/// One run of output inside a turn (the timeline pane's raw material): the
+/// kind, the character count (tokens estimated at 4 chars/token), the wall-clock
+/// seconds it took, and the tool-call name for tool runs.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ViewSegment {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub chars: u64,
+    #[serde(default)]
+    pub secs: u64,
+    #[serde(default)]
+    pub tool: Option<String>,
 }
 
 /// One chat, whole (the API's `chat` entry): its turns and their content.
@@ -97,7 +113,15 @@ pub struct ViewChat {
     #[serde(default)]
     pub model: String,
     #[serde(default)]
+    pub backend: Option<String>,
+    #[serde(default)]
     pub turns: Vec<ViewTurn>,
+    /// Total streamed chunks across the turns; the stats card shows it.
+    #[serde(default)]
+    pub chunks: u64,
+    /// The finish state of the whole chat (its last turn's finish reason).
+    #[serde(default)]
+    pub finish: Option<String>,
     /// The plain-text render of the whole chat; `d` dumps it to a file.
     #[serde(default)]
     pub transcript: Option<String>,
@@ -194,9 +218,12 @@ pub struct MonitoringView {
     /// The body pane's drawn height in rows, set on every draw: the page step,
     /// so PgUp/PgDn always move one screenful (the los main list does the same).
     pub page_h: Option<u16>,
-    /// The chat list's drawn area, set on every draw: mouse clicks hit-test
-    /// against it to pick a row.
-    pub list_area: Option<ratatui::layout::Rect>,
+    /// The tab strip's drawn area, set on every draw: mouse clicks hit-test
+    /// against it to pick a tab.
+    pub strip_rect: Option<ratatui::layout::Rect>,
+    /// Each visible tab's column span `[start, end)` paired with its index in
+    /// the visible list, set on every draw beside `strip_rect`.
+    pub tab_hits: Vec<(usize, u16, u16)>,
 }
 
 impl Default for MonitoringView {
@@ -230,7 +257,8 @@ impl MonitoringView {
             group_mark: None,
             renaming: None,
             page_h: None,
-            list_area: None,
+            strip_rect: None,
+            tab_hits: Vec::new(),
         }
     }
 
