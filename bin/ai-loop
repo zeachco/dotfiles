@@ -44,10 +44,12 @@ via `gh`). These go into the prompt of every pi run; no other issue is
 worked on. No remote, no `gh`, or no auth means no issue list.
 
 Every iteration:
-  1. Checks the working tree. If files are uncommitted and the previous run
-     timed out, it tries to commit them ("ai-loop: leftover changes from the
-     timed-out run"). If changes remain after that, or the previous run did
-     not time out, the loop stops with a warning that names the reason.
+  1. Checks the working tree. Uncommitted changes never stop the loop: it
+     first looks at why the previous run left them (a rejected commit,
+     usually a git hook, is logged with its message), then commits them, or
+     discards them when the commit fails. It moves on once the branch is
+     clean. It only stops when the tree cannot be cleaned: a rebase or merge
+     in progress, or both the commit and the discard failed.
   2. Builds the prompt (issues + queued notes + directive + base prompt, or
      the refactor skill every REFACTOR_COMMITS commits) and starts a fresh
      pi session (pi --mode json) on the current branch, in its own process
@@ -175,6 +177,14 @@ def git(*args):
     return proc.returncode, proc.stdout.strip()
 
 
+def git_full(*args):
+    """Like git() but also returns stderr; hook failures print there."""
+    proc = subprocess.run(
+        ["git", *args], cwd=REPO, capture_output=True, text=True
+    )
+    return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+
+
 def fetch_trusted_issues():
     """Open issues of this repo the user owns or approved (todo label)."""
     if which("gh") is None:
@@ -283,6 +293,9 @@ class App:
         self.base_branch = "?"
         self.run_prompt = ""
         self.last_error = ""     # last error event of the current pi run
+        self.commit_calls = {}     # toolCallId -> command, for git commits
+        self.commit_rejected = ""  # why the last run's git commit failed
+        self.tree_note = ""        # loop context for the next run's prompt
         self.exit_notice = ""    # printed to stderr after the TUI ends
         self.current_action = ""  # spinner text: what the running pi is doing
         self.action_since = 0.0
@@ -460,44 +473,165 @@ class App:
                      if self.directive else "")
         return self.issue_block + user_block + directive + self.base_prompt
 
-    def check_tree(self):
-        """The pre-run tree check: move to S_BUILD, or stop at S_DONE.
+    def mid_git_operation(self):
+        """True when a rebase, merge, revert or cherry-pick is in progress.
 
-        Uncommitted changes stop the loop, unless the previous run timed out,
-        then the leftovers are committed first. Subclasses that own extra
-        files in the tree commit them here, then call super().
+        Committing or discarding in that state would corrupt the operation,
+        so the tree check leaves it alone.
+        """
+        rc, gitdir = git("rev-parse", "--absolute-git-dir")
+        if rc != 0 or not gitdir:
+            return False
+        p = Path(gitdir)
+        return any((p / name).exists() for name in
+                   ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+                    "rebase-merge", "rebase-apply", "BISECT_LOG"))
+
+    def active_hooks(self):
+        """The git hooks that are not .sample files; hooks can reject commits."""
+        rc, hooks_dir = git("rev-parse", "--git-path", "hooks")
+        if rc != 0 or not hooks_dir:
+            return []
+        path = Path(hooks_dir)
+        if not path.is_absolute():
+            path = Path(REPO) / path
+        if not path.is_dir():
+            return []
+        return sorted(f.name for f in path.iterdir()
+                      if f.is_file() and not f.name.endswith(".sample"))
+
+    def look_why_uncommitted(self):
+        """Log why the previous run left its changes uncommitted."""
+        if self.commit_rejected:
+            self.log(f"loop {self.run + 1}: the previous run's git commit was "
+                     f"rejected; that is why the changes are uncommitted: "
+                     f"{self.commit_rejected}")
+            hooks = self.active_hooks()
+            if hooks:
+                self.log(f"loop {self.run + 1}: active git hooks: "
+                         + ", ".join(hooks))
+        elif self.timed_out:
+            self.log(f"loop {self.run + 1}: the previous run timed out; its "
+                     "changes were left uncommitted mid-work")
+
+    def commit_leftovers(self):
+        """Commit every uncommitted change; True when the commit succeeded."""
+        reason = ("leftover changes from the timed-out run"
+                  if self.timed_out else
+                  "uncommitted changes left by the previous run")
+        git("add", "-A")
+        rc, out, err = git_full("commit", "-m", f"{self.name}: {reason}")
+        if rc == 0:
+            _, head = git("log", "-1", "--format=%h %s")
+            self.log(f"loop {self.run + 1}: committed the leftovers as {head}")
+            if self.commit_rejected:
+                self.tree_note = (
+                    f"Note from the loop: the previous run's git commit was "
+                    f"rejected ({self.commit_rejected}), but the loop "
+                    f"committed the changes as {head}. Do not redo that "
+                    "work.\n\n")
+            else:
+                self.tree_note = (
+                    f"Note from the loop: the previous run left changes "
+                    f"uncommitted; the loop committed them as {head}. Do "
+                    "not redo that work.\n\n")
+            return True
+        detail = (err or out)[:300]
+        self.error(f"loop {self.run + 1}: could not commit the leftovers: "
+                   f"{detail}")
+        return False
+
+    def discard_leftovers(self, status):
+        """Throw the uncommitted changes away; True when the tree is clean.
+
+        The diff and the untracked file list go to the log first, so the
+        discarded work can be recovered by reading the log.
+        """
+        _, diff, _ = git_full("diff", "HEAD")
+        if diff:
+            lines = diff.splitlines()
+            shown = "\n".join(lines[:200])
+            if len(lines) > 200:
+                shown += f"\n... ({len(lines) - 200} more lines)"
+            self.log("discarding this diff:\n" + shown)
+        untracked = [line[3:] for line in status.splitlines()
+                     if line.startswith("??")]
+        if untracked:
+            self.log("discarding untracked files:\n    "
+                     + "\n    ".join(untracked))
+        rc, out, err = git_full("reset", "--hard", "HEAD")
+        if rc != 0:
+            self.error(f"loop {self.run + 1}: git reset --hard failed: "
+                       f"{(err or out)[:300]}")
+            return False
+        rc, out, err = git_full("clean", "-fd")
+        if rc != 0:
+            self.error(f"loop {self.run + 1}: git clean failed: "
+                       f"{(err or out)[:300]}")
+            return False
+        rc, status2 = git("status", "--porcelain")
+        if rc == 0 and status2:
+            self.error(f"loop {self.run + 1}: the tree is still dirty after "
+                       "the discard")
+            return False
+        self.log(f"loop {self.run + 1}: the leftover changes were discarded; "
+                 "the branch is clean")
+        rejected = (f" ({self.commit_rejected})" if self.commit_rejected
+                    else "")
+        self.tree_note = (
+            "Note from the loop: the previous run left changes uncommitted "
+            f"and they could not be committed{rejected}. The loop discarded "
+            "them to keep the branch clean. If a git hook rejected the "
+            "commit, investigate and fix it before you commit again.\n\n")
+        return True
+
+    def check_tree(self):
+        """The pre-run tree check: clean the tree, then move to S_BUILD.
+
+        Uncommitted changes no longer stop the loop: it looks at why the
+        previous run left them, commits them, or discards them when the
+        commit fails (a rejecting hook, for example). It only stops when the
+        tree cannot be cleaned: a rebase or merge in progress, or both the
+        commit and the discard failed. Subclasses that own extra files in the
+        tree commit them here, then call super().
         """
         rc, status = git("status", "--porcelain")
         if rc != 0:
             self.log(f"loop {self.run + 1}: WARNING could not read git status; "
                      "continuing without the tree check")
-        if rc == 0 and status:
-            if self.timed_out:
-                self.log(f"loop {self.run + 1}: previous run timed out, "
-                         "committing leftover changes")
-                git("add", "-A")
-                rc2, out2 = git("commit", "-m",
-                                f"{self.name}: leftover changes from the timed-out run")
-                if rc2 == 0:
-                    self.log(f"loop {self.run + 1}: leftover changes committed")
-                else:
-                    self.error(f"loop {self.run + 1}: could not commit leftover "
-                               f"changes: {out2}")
-            rc, status = git("status", "--porcelain")
-            if rc == 0 and status:
-                self.error(f"loop {self.run + 1}: WARNING early exit: the repo has "
-                           "uncommitted changes (staged, unstaged, or untracked), "
-                           f"so {self.name} stops instead of starting a new run.")
-                for line in status.splitlines():
-                    self.log("    " + line)
-                self.error(f"Commit or stash the changes, then run {self.name} again.")
-                self.exit_notice = (
-                    f"{self.name}: WARNING early exit: the repo has uncommitted "
-                    f"changes, so {self.name} stopped instead of starting a new "
-                    "run. Commit or stash them, then run it again.")
-                self.state = self.S_DONE
-                return
-        self.state = self.S_BUILD
+            self.state = self.S_BUILD
+            return
+        if not status:
+            self.state = self.S_BUILD
+            return
+        self.log(f"loop {self.run + 1}: the tree is dirty before the run "
+                 "starts:")
+        for line in status.splitlines():
+            self.log("    " + line)
+        if self.mid_git_operation():
+            self.error(f"loop {self.run + 1}: git is mid rebase/merge; the "
+                       "loop will not commit or discard. Resolve it, then "
+                       f"run {self.name} again.")
+            self.exit_notice = (
+                f"{self.name}: WARNING early exit: git is mid rebase/merge, "
+                f"so {self.name} stopped instead of starting a new run. "
+                "Resolve it, then run it again.")
+            self.state = self.S_DONE
+            return
+        self.look_why_uncommitted()
+        if self.commit_leftovers():
+            self.state = self.S_BUILD
+            return
+        if self.discard_leftovers(status):
+            self.state = self.S_BUILD
+            return
+        self.error(f"loop {self.run + 1}: could not commit or discard the "
+                   "leftover changes, so the loop stops.")
+        self.exit_notice = (
+            f"{self.name}: WARNING early exit: the leftover changes could "
+            f"neither be committed nor discarded, so {self.name} stopped "
+            "instead of starting a new run.")
+        self.state = self.S_DONE
 
     # ---- pi runs -------------------------------------------------------
     def start_pi(self, prompt, label):
@@ -506,6 +640,8 @@ class App:
         self.proc_start = time.monotonic()
         self.proc_timed_out = False
         self.last_error = ""
+        self.commit_calls = {}
+        self.commit_rejected = ""
         self.current_action = ""
         self.todos = []
         _, self.before_head = git("rev-parse", "HEAD")
@@ -555,9 +691,24 @@ class App:
                     print(f"[action] {summary}", flush=True)
                 if ev.get("toolName") == "todo":
                     self._apply_todo_args(ev.get("args") or {})
+                if ev.get("toolName") == "bash":
+                    cmd = str((ev.get("args") or {}).get("command", ""))
+                    if "git" in cmd and "commit" in cmd:
+                        self.commit_calls[ev.get("toolCallId")] = cmd
             elif etype == "tool_execution_end":
                 if ev.get("toolName") == "todo":
                     self._apply_todo_result(ev.get("result") or {})
+                if (ev.get("toolName") == "bash"
+                        and ev.get("toolCallId") in self.commit_calls):
+                    self.commit_calls.pop(ev.get("toolCallId"))
+                    if ev.get("isError"):
+                        detail = message_text(
+                            (ev.get("result") or {}).get("content"))
+                        self.commit_rejected = (detail.strip()
+                                                or "git commit failed")[:300]
+                        self.out_q.put("NOTE: a git commit of the run was "
+                                       "rejected: "
+                                       + self.commit_rejected.splitlines()[0])
             elif etype == "message_end":
                 msg = ev.get("message") or {}
                 if msg.get("role") == "assistant":
@@ -678,6 +829,9 @@ class App:
         elif self.state == self.S_BUILD:
             self.run += 1
             user_block = self.build_user_block()
+            note, self.tree_note = self.tree_note, ""
+            if note:
+                user_block = (user_block + note) if user_block else note
             if (self.refactor_enabled and REFACTOR_COMMITS > 0
                     and self.total_commits >= self.next_refactor):
                 prompt = "/skill:zeachco-refactor-simplify"

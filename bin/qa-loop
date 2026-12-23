@@ -21,7 +21,9 @@ are the same code. On top of that, this loop:
     issues, so a project without GitHub is not a qa-loop project;
   * creates the `qa` label once, only when it is missing;
   * commits whatever the agent leaves under .agents/ before each tree check,
-    so the run-app skill it writes survives;
+    so the run-app skill it writes survives; the shared tree check then
+    commits or discards any other leftover, so a dirty tree never stops the
+    loop;
   * never runs the periodic refactor pass, and never runs the code-review
     skill at the commit cap (both are dotfiles skills that do not exist in
     arbitrary projects).
@@ -79,7 +81,7 @@ QA_BASE_PROMPT = """You are the QA agent for this repository. You have zero know
 
 Rules:
 - Change code only to fix a listed open issue. Steps 2 to 4 do not touch code.
-- Commit every fix. The loop stops before the next pass when the tree is dirty.
+- Commit every fix. If your commit fails (a git hook can reject it), say why in your summary; the loop commits or discards whatever you leave uncommitted before the next pass.
 - Use the skill's start and stop commands. Stop a server you started before you finish, unless the skill says to keep it running. Never touch a server you did not start.
 - End every pass with one summary line for the loop log: issues filed, issues fixed, flows explored."""
 

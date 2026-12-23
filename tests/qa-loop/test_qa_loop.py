@@ -308,16 +308,36 @@ class SkillCommitTest(LoopTest):
         self.assertEqual(self.git("log", "-1", "--format=%s"),
                          "qa-loop: run-app skill update")
 
-    def test_dirty_code_tree_still_stops_the_loop(self):
+    def test_dirty_code_tree_is_committed_and_the_loop_moves_on(self):
         app = self.make_app()
         self.write(".agents/skills/run-app/SKILL.md", "skill\n")
         self.write("src/app.py", "dirty\n")
         app.check_tree()
-        # The skill was committed, but the dirty code tree stops the loop.
+        # The skill was committed first, then the leftover code changes.
         self.assertEqual(self.git("log", "-1", "--format=%s"),
+                         "qa-loop: uncommitted changes left by the previous run")
+        self.assertEqual(self.git("log", "-1", "--format=%s", "HEAD~1"),
                          "qa-loop: run-app skill update")
-        self.assertEqual(app.state, self.qa.ai_loop.App.S_DONE)
-        self.assertIn("uncommitted changes", app.exit_notice)
+        self.assertEqual(app.state, self.qa.ai_loop.App.S_BUILD)
+        self.assertEqual(app.exit_notice, "")
+
+    def test_rejected_commit_discards_and_moves_on(self):
+        app = self.make_app()
+        hooks = os.path.join(self.repo, ".git", "hooks")
+        os.makedirs(hooks, exist_ok=True)
+        hook = os.path.join(hooks, "pre-commit")
+        with open(hook, "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        os.chmod(hook, 0o755)
+        self.write("src/app.py", "dirty\n")
+        app.check_tree()
+        # The hook blocks the commit; the loop discards and moves on.
+        self.assertEqual(app.state, self.qa.ai_loop.App.S_BUILD)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "src",
+                                                     "app.py")))
+        self.assertIn("Note from the loop", app.tree_note)
+        self.assertIn("discarded", app.tree_note)
 
     def test_ignored_agents_folder_is_left_alone(self):
         app = self.make_app()

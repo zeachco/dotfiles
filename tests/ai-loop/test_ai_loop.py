@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Test suite for bin/ai-loop: the pure helpers, the chat log, the queued-note
 flow (inline injection, specs/todo plan files, the inline fallback), the prompt
-assembly, the pi JSON event handling, and the startup gates. Everything runs
-against temp git trees and a fake `gh` on PATH -- no pi session, no network,
-no TTY needed.
+assembly, the pi JSON event handling, the tree cleanup, and the startup gates.
+Everything runs against temp git trees and a fake `gh` on PATH -- no pi
+session, no network, no TTY needed.
 
 The chat-log tests pin the scroll contract the TUI hint line promises:
 PageUp/PageDown must survive incoming pi output. Before the fix these tests
@@ -332,14 +332,119 @@ class PromptAssemblyTest(LoopTest):
         self.assertTrue(prompt.startswith("/skill:zeachco-refactor-simplify"))
         self.assertIn("a side quest", prompt)
 
-    def test_dirty_tree_stops_the_loop(self):
+
+class TreeCleanupTest(LoopTest):
+    """The pre-run tree check cleans the tree instead of stopping the loop."""
+
+    def chat_text(self, app):
+        return "\n".join(text for _kind, _ts, text in app.chat.entries)
+
+    def stub_hook(self, body):
+        """A pre-commit hook that always fails, to force the commit to fail."""
+        hooks = os.path.join(self.repo, ".git", "hooks")
+        os.makedirs(hooks, exist_ok=True)
+        path = os.path.join(hooks, "pre-commit")
+        with open(path, "w") as f:
+            f.write(body)
+        os.chmod(path, 0o755)
+
+    def test_dirty_tree_is_committed_and_the_loop_moves_on(self):
         app = self.make_app()
         self.write("uncommitted.txt", "dirty\n")
         sink = []
         self.stub_start_pi(app, sink)
-        app.step()  # S_TREE finds the dirty tree
+        app.step()  # S_TREE: dirty tree -> commit the leftovers -> S_BUILD
+        self.assertEqual(app.state, self.loop.App.S_BUILD)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(self.git("log", "-1", "--format=%s"),
+                         "ai-loop: uncommitted changes left by the previous run")
+        self.assertIn("committed the leftovers", self.chat_text(app))
+        app.step()  # S_BUILD -> start_pi; the stub ends the loop
+        self.assertEqual(len(sink), 1)
+
+    def test_the_note_reaches_the_next_run_prompt(self):
+        app = self.make_app()
+        self.write("wip.txt", "wip\n")
+        sink = []
+        self.stub_start_pi(app, sink)
+        app.step()  # dirty -> committed -> S_BUILD
+        app.step()  # S_BUILD -> pi
+        (_label, prompt), = sink
+        self.assertIn("Note from the loop", prompt)
+        self.assertIn("Do not redo that work", prompt)
+
+    def test_timed_out_leftovers_keep_their_message(self):
+        app = self.make_app()
+        app.timed_out = True
+        self.write("wip.txt", "wip\n")
+        sink = []
+        self.stub_start_pi(app, sink)
+        app.step()
+        self.assertEqual(app.state, self.loop.App.S_BUILD)
+        self.assertEqual(self.git("log", "-1", "--format=%s"),
+                         "ai-loop: leftover changes from the timed-out run")
+
+    def test_a_rejected_git_commit_in_the_run_is_remembered(self):
+        app = self.make_app()
+        app.handle_event({"type": "tool_execution_start", "toolCallId": "c1",
+                          "toolName": "bash",
+                          "args": {"command": "git commit -m wip"}})
+        app.handle_event({"type": "tool_execution_end", "toolCallId": "c1",
+                          "toolName": "bash", "isError": True,
+                          "result": {"content": [{"type": "text",
+                                                  "text": "pre-commit hook failed"}]}})
+        self.assertIn("pre-commit hook failed", app.commit_rejected)
+        # A failed non-commit bash call is not a rejected commit.
+        app.handle_event({"type": "tool_execution_start", "toolCallId": "c2",
+                          "toolName": "bash", "args": {"command": "ls"}})
+        app.handle_event({"type": "tool_execution_end", "toolCallId": "c2",
+                          "toolName": "bash", "isError": True,
+                          "result": {"content": []}})
+        self.assertEqual(app.commit_rejected, "pre-commit hook failed")
+
+    def test_the_rejection_reason_is_logged_before_cleanup(self):
+        app = self.make_app()
+        app.commit_rejected = "pre-commit hook failed"
+        self.write("wip.txt", "wip\n")
+        sink = []
+        self.stub_start_pi(app, sink)
+        app.step()
+        self.assertIn("git commit was rejected", self.chat_text(app))
+        # The commit succeeds here (no hook); the note carries the reason.
+        self.assertIn("pre-commit hook failed", app.tree_note)
+
+    def test_rejected_commit_discards_and_moves_on(self):
+        app = self.make_app()
+        self.stub_hook("#!/bin/sh\nexit 1\n")
+        self.write("doomed.txt", "never committed\n")
+        sink = []
+        self.stub_start_pi(app, sink)
+        app.step()  # S_TREE: the commit fails (hook), the discard cleans
+        self.assertEqual(app.state, self.loop.App.S_BUILD)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "doomed.txt")))
+        text = self.chat_text(app)
+        self.assertIn("could not commit the leftovers", text)
+        self.assertIn("were discarded", text)
+        app.step()  # S_BUILD -> pi
+        (_label, prompt), = sink
+        self.assertIn("Note from the loop", prompt)
+        self.assertIn("discarded", prompt)
+
+    def test_mid_merge_stops_the_loop(self):
+        app = self.make_app()
+        merge_head = os.path.join(self.repo, ".git", "MERGE_HEAD")
+        with open(merge_head, "w") as f:
+            f.write(self.git("rev-parse", "HEAD") + "\n")
+        self.write("conflict.txt", "x\n")
+        sink = []
+        self.stub_start_pi(app, sink)
+        app.step()
         self.assertEqual(app.state, self.loop.App.S_DONE)
         self.assertEqual(sink, [])  # no pi run started
+        self.assertIn("mid rebase/merge", app.exit_notice)
+        # The dirty tree was left alone: the file is still there.
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "conflict.txt")))
 
 
 class KeyHandlingTest(LoopTest):
