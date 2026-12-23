@@ -180,7 +180,19 @@ fn chats_key(view: &mut MonitoringView, key: KeyEvent) -> bool {
     }
 }
 
+/// The dashboard's arrows follow sniff's two columns: up/down move the cursor
+/// inside the focused column (the period tab IS the selection; the model rows
+/// are picked with space/enter), Tab and <-/> hand the arrows to the other
+/// column, `g` hides or shows the model column, and the page keys scroll the
+/// table. (sniff's handle_usage_key.)
 fn usage_key(view: &mut MonitoringView, key: KeyEvent) -> bool {
+    // Row counts each column can hold right now; the cursor clamps to them.
+    let grain_count = GRAINS.len();
+    let model_count = if view.usage_by_model {
+        view.usage_models.len() + 2 // plus select all / select none
+    } else {
+        0
+    };
     match key.code {
         KeyCode::Esc | KeyCode::Char('S') | KeyCode::Char('q') => {
             view.mode = Mode::Chats;
@@ -188,39 +200,113 @@ fn usage_key(view: &mut MonitoringView, key: KeyEvent) -> bool {
             false
         }
         KeyCode::Up | KeyCode::Char('k') => {
-            view.scroll = view.scroll.saturating_sub(1);
+            if view.usage_focus_period {
+                // In the period column the cursor is the selection: moving it
+                // changes the grain at once (sniff's rule).
+                view.usage_cursor = view.usage_cursor.saturating_sub(1);
+                set_grain(view, view.usage_cursor);
+            } else {
+                view.usage_cursor = view.usage_cursor.saturating_sub(1);
+            }
             false
         }
         KeyCode::Down | KeyCode::Char('j') => {
-            view.scroll = view.scroll.saturating_add(1);
+            let last = if view.usage_focus_period {
+                grain_count - 1
+            } else {
+                model_count.saturating_sub(1)
+            };
+            if view.usage_cursor < last {
+                view.usage_cursor += 1;
+                if view.usage_focus_period {
+                    set_grain(view, view.usage_cursor);
+                }
+            }
             false
         }
-        KeyCode::PageUp => {
-            view.scroll = view.scroll.saturating_sub(page_step(view));
-            false
-        }
-        KeyCode::PageDown => {
-            view.scroll = view.scroll.saturating_add(page_step(view));
-            false
-        }
-        KeyCode::Home => {
-            view.scroll = 0;
-            false
-        }
-        KeyCode::End => {
-            view.scroll = BOTTOM;
+        KeyCode::Tab | KeyCode::Right => {
+            // Hand the arrows to the other column (Tab) or step the grain when
+            // the period column already holds them (<-/> also steps, los rule).
+            if key.code == KeyCode::Tab && view.usage_by_model {
+                view.usage_focus_period = !view.usage_focus_period;
+                view.usage_cursor = 0;
+            } else if view.usage_focus_period {
+                step_grain(view, 1);
+                view.usage_cursor = view.usage_cursor.min(grain_count - 1);
+            } else if view.usage_by_model {
+                view.usage_focus_period = true;
+                view.usage_cursor = 0;
+            }
             false
         }
         KeyCode::Left => {
-            step_grain(view, -1);
+            if !view.usage_focus_period && view.usage_by_model {
+                view.usage_focus_period = true;
+                view.usage_cursor = 0;
+            } else {
+                step_grain(view, -1);
+                view.usage_cursor = view.usage_cursor.min(grain_count - 1);
+            }
             false
         }
-        KeyCode::Right => {
-            step_grain(view, 1);
+        KeyCode::Char(' ') | KeyCode::Enter => {
+            if !view.usage_focus_period && view.usage_by_model {
+                pick_model_row(view);
+            }
+            false
+        }
+        KeyCode::Char('g') => {
+            view.usage_by_model = !view.usage_by_model;
+            view.usage_focus_period = true;
+            view.usage_cursor = view.usage_cursor.min(grain_count - 1);
+            false
+        }
+        KeyCode::PageUp => {
+            view.usage_scroll = view.usage_scroll.saturating_sub(table_page(view));
+            false
+        }
+        KeyCode::PageDown => {
+            view.usage_scroll = view.usage_scroll.saturating_add(table_page(view));
+            false
+        }
+        KeyCode::Home => {
+            view.usage_scroll = 0;
+            false
+        }
+        KeyCode::End => {
+            view.usage_scroll = u16::MAX / 2;
             false
         }
         _ => false,
     }
+}
+
+/// Apply the model row under the cursor: a model toggles its checkbox, the
+/// "select all"/"select none" rows act on the whole set. (sniff's pick.)
+fn pick_model_row(view: &mut MonitoringView) {
+    match view.usage_cursor {
+        row if row < view.usage_models.len() => {
+            let model = view.usage_models[row].clone();
+            view.toggle_model(&model);
+        }
+        row if row == view.usage_models.len() => view.select_all_models(),
+        row if row == view.usage_models.len() + 1 => view.select_none_models(),
+        _ => {}
+    }
+}
+
+/// Point the grain at row `index` of the tab order.
+fn set_grain(view: &mut MonitoringView, index: usize) {
+    if let Some(g) = GRAINS.get(index) {
+        view.usage_grain = (*g).to_string();
+        view.usage_stale = true;
+        view.usage_scroll = 0;
+    }
+}
+
+/// One screen of the table, from its drawn height when known.
+fn table_page(view: &MonitoringView) -> u16 {
+    view.usage_table_h.unwrap_or(10).saturating_sub(1).max(1)
 }
 
 /// While the search prompt is open: Esc clears the filter (sniff's rule),
@@ -293,16 +379,46 @@ pub fn handle_mouse(
     mouse: ratatui::crossterm::event::MouseEvent,
 ) -> bool {
     use ratatui::crossterm::event::{MouseButton, MouseEventKind};
+    // While the dashboard is open, the wheel scrolls its table and clicks pick
+    // tabs and checkboxes (sniff's rule); otherwise they scroll the body.
+    let dashboard = matches!(view.mode, Mode::Usage);
     match mouse.kind {
         MouseEventKind::ScrollUp => {
-            view.follow = false;
-            view.scroll = view.scroll.saturating_sub(WHEEL_STEP);
+            if dashboard {
+                view.usage_scroll = view.usage_scroll.saturating_sub(WHEEL_STEP);
+            } else {
+                view.follow = false;
+                view.scroll = view.scroll.saturating_sub(WHEEL_STEP);
+            }
         }
         MouseEventKind::ScrollDown => {
-            view.scroll = view.scroll.saturating_add(WHEEL_STEP);
+            if dashboard {
+                view.usage_scroll = view.usage_scroll.saturating_add(WHEEL_STEP);
+            } else {
+                view.scroll = view.scroll.saturating_add(WHEEL_STEP);
+            }
         }
         MouseEventKind::Down(MouseButton::Left) => {
-            if let Some(area) = view.strip_rect
+            if dashboard {
+                // A period tab click selects the grain at once; a model row
+                // click toggles its checkbox (the last two rows act on all).
+                for (row, hit) in view.usage_tab_hits.iter().enumerate() {
+                    if point_in(hit, mouse) {
+                        set_grain(view, row);
+                        view.usage_focus_period = true;
+                        view.usage_cursor = row;
+                        return false;
+                    }
+                }
+                for (row, hit) in view.usage_model_hits.iter().enumerate() {
+                    if point_in(hit, mouse) {
+                        view.usage_focus_period = false;
+                        view.usage_cursor = row;
+                        pick_model_row(view);
+                        return false;
+                    }
+                }
+            } else if let Some(area) = view.strip_rect
                 && mouse.row >= area.y
                 && mouse.row < area.y + area.height
             {
@@ -319,6 +435,14 @@ pub fn handle_mouse(
         _ => {}
     }
     false
+}
+
+/// Whether a mouse point lands inside a drawn rect.
+fn point_in(hit: &ratatui::layout::Rect, mouse: ratatui::crossterm::event::MouseEvent) -> bool {
+    mouse.column >= hit.x
+        && mouse.column < hit.x + hit.width
+        && mouse.row >= hit.y
+        && mouse.row < hit.y + hit.height
 }
 
 /// One page of scrolling, measured from the body pane's drawn height when the
@@ -484,8 +608,9 @@ fn step_grain(view: &mut MonitoringView, dir: isize) {
     let len = GRAINS.len() as isize;
     let next = (cur as isize + dir).rem_euclid(len) as usize;
     view.usage_grain = GRAINS[next].to_string();
+    view.usage_cursor = next;
     view.usage_stale = true;
-    view.scroll = 0;
+    view.usage_scroll = 0;
 }
 #[cfg(test)]
 mod tests {
@@ -547,6 +672,35 @@ mod tests {
             mouse(MouseEventKind::Down(MouseButton::Left), 30, 9),
         );
         assert_eq!(v.selected, 1);
+    }
+
+    #[test]
+    fn in_the_dashboard_down_selects_the_next_grain() {
+        use crate::addons::monitoring::view::Mode;
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState};
+        let key = |code| KeyEvent {
+            code,
+            modifiers: KeyModifiers::NONE,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        };
+        let mut v = view_with_two();
+        v.mode = Mode::Usage;
+        assert_eq!(v.usage_grain, "day");
+        handle_key(&mut v, key(KeyCode::Down));
+        assert_eq!(v.usage_grain, "week", "down moves the grain selection");
+        handle_key(&mut v, key(KeyCode::Up));
+        assert_eq!(v.usage_grain, "day");
+        // Tab hands the arrows to the model column; space picks a row.
+        v.usage_models = vec!["a".into(), "b".into()];
+        handle_key(&mut v, key(KeyCode::Tab));
+        assert!(!v.usage_focus_period);
+        handle_key(&mut v, key(KeyCode::Char(' ')));
+        assert_eq!(v.usage_off, ["a"], "space toggled the first model off");
+        // g hides the column and returns focus to the tabs.
+        handle_key(&mut v, key(KeyCode::Char('g')));
+        assert!(!v.usage_by_model);
+        assert!(v.usage_focus_period);
     }
 
     #[test]

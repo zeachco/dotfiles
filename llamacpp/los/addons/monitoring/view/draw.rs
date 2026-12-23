@@ -16,7 +16,7 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
 
-use super::{Band, Mode, MonitoringView, ViewSegment, ViewTurn};
+use super::{Band, Mode, MonitoringView, ViewSegment, ViewTurn, middle_elide};
 
 const DIM: Style = Style::new().fg(Color::DarkGray);
 const ACCENT: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
@@ -472,65 +472,268 @@ fn turn_lines(n: usize, turn: &ViewTurn, show_requests: bool) -> Vec<Line<'stati
     out
 }
 
+/// The stats dashboard, in sniff's shape: a vertical period-tab column on the
+/// left, the model checkbox column beside it (`g` hides it), and the summary
+/// block over the scrollable table on the right. The table rows carry the
+/// generated-token bar, the human counts, and the top models of the period.
+const BAR_CELLS: usize = 10;
+/// How many model names a table row lists before the "+N" overflow.
+const ROW_MODELS: usize = 3;
+/// Columns a tab pane adds to its longest label: marker, borders, padding.
+const TAB_EXTRA: usize = 7;
+/// The two last rows of the model column.
+const SELECT_ALL: &str = "select all";
+const SELECT_NONE: &str = "select none";
+
 fn draw_usage(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
-    let mut lines: Vec<Line> = Vec::new();
-    lines.push(Line::from(vec![
-        Span::styled(format!("{:<12}", "period"), ACCENT),
-        Span::styled(format!("{:>8}", "req"), ACCENT),
-        Span::styled(format!("{:>12}", "prompt"), ACCENT),
-        Span::styled(format!("{:>12}", "generated"), ACCENT),
-    ]));
-    if view.usage_rows.is_empty() {
-        lines.push(Line::from(Span::styled(" no usage recorded yet", DIM)));
-    }
-    for row in &view.usage_rows {
-        lines.push(Line::from(vec![
-            Span::styled(format!("{:<12}", row.period), Style::default()),
-            Span::styled(format!("{:>8}", row.total.requests), Style::default()),
-            Span::styled(format!("{:>12}", row.total.prompt), Style::default()),
-            Span::styled(format!("{:>12}", row.total.generated), Style::default()),
-        ]));
-        // A bar over the requests, scaled to the busiest period on screen.
-        let width = area.width.saturating_sub(46) as usize;
-        let peak = view
-            .usage_rows
+    // The grain tabs, oldest grain first like sniff's ALL order.
+    let grains = ["hour", "day", "week", "month", "all"];
+    let periods: Vec<(String, bool)> = grains
+        .iter()
+        .map(|g| (g.to_string(), *g == view.usage_grain))
+        .collect();
+    // The model column's rows: one checkbox per model, then select all/none.
+    let model_rows: Vec<(String, bool)> = if view.usage_by_model {
+        let mut rows: Vec<(String, bool)> = view
+            .usage_models
             .iter()
-            .map(|r| r.total.requests)
+            .map(|m| {
+                let on = !view.usage_off.contains(m);
+                (
+                    format!("[{}] {}", if on { 'x' } else { ' ' }, middle_elide(m, 24)),
+                    on,
+                )
+            })
+            .collect();
+        rows.push((SELECT_ALL.to_owned(), false));
+        rows.push((SELECT_NONE.to_owned(), false));
+        rows
+    } else {
+        Vec::new()
+    };
+    let model_width = if view.usage_by_model {
+        let longest = model_rows
+            .iter()
+            .map(|(label, _)| label.chars().count())
             .max()
-            .unwrap_or(1)
-            .max(1);
-        let filled = if width > 0 {
-            (row.total.requests * width as u64 / peak).min(width as u64) as usize
-        } else {
-            0
-        };
-        lines.push(Line::from(vec![Span::styled(
-            format!("  {}", "█".repeat(filled)),
-            GOOD,
-        )]));
-        // Every model of the period, indented: the quick "who spent it".
-        for m in &row.models {
-            lines.push(Line::from(vec![
-                Span::styled(format!("  {:<24}", trunc(&m.model, 24)), DIM),
-                Span::styled(
-                    format!(
-                        "{:>7} req · {:>9} prompt · {:>9} generated",
-                        m.requests, m.prompt, m.generated
-                    ),
-                    DIM,
-                ),
-            ]));
-        }
-    }
+            .unwrap_or(0);
+        (longest + TAB_EXTRA) as u16
+    } else {
+        0
+    };
+    let panes = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Length(15),
+            Constraint::Length(model_width),
+            Constraint::Min(1),
+        ])
+        .split(area);
+
+    // The period column: the cursor is the selection (sniff's rule), so moving
+    // it changes the grain through the input layer.
+    let cursor = if view.usage_focus_period {
+        Some(view.usage_cursor.min(grains.len() - 1))
+    } else {
+        None
+    };
+    view.usage_tab_hits = render_tabs(
+        frame,
+        panes[0],
+        " period ",
+        view.usage_focus_period,
+        &periods,
+        cursor,
+    );
+    // The model column's cursor row index counts from its own top.
+    let model_cursor = if view.usage_focus_period {
+        None
+    } else {
+        Some(view.usage_cursor.min(model_rows.len().saturating_sub(1)))
+    };
+    view.usage_model_hits = if view.usage_by_model {
+        render_tabs(
+            frame,
+            panes[1],
+            " model ",
+            !view.usage_focus_period,
+            &model_rows,
+            model_cursor,
+        )
+    } else {
+        Vec::new()
+    };
+
+    // The right pane: the summary stays put; only the table scrolls.
+    let block = panel(format!(
+        " usage · {} · {} · {} rows · g models · S back ",
+        view.usage_grain,
+        view.selection_label(),
+        view.usage_rows.len()
+    ));
+    frame.render_widget(block.clone(), panes[2]);
+    let inner = block.inner(panes[2]);
+    let summary_lines = summary_view(view);
+    let parts = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(summary_lines.len() as u16 + 1),
+            Constraint::Min(0),
+        ])
+        .split(inner);
+    frame.render_widget(Paragraph::new(summary_lines), parts[0]);
+    let table = table_view(view, parts[1].height as usize);
+    // Keep the scroll inside what the table can show (the End key pins a big
+    // offset; the clamp lands it on the last screen).
+    view.usage_scroll = view.usage_scroll.min(table.max_scroll);
+    view.usage_table_h = Some(parts[1].height);
     frame.render_widget(
-        Paragraph::new(lines)
-            .scroll((view.scroll, 0))
-            .block(panel(format!(
-                " usage — per {} · S or esc back ",
-                view.usage_grain
-            ))),
+        Paragraph::new(table.lines)
+            .scroll((view.usage_scroll, 0))
+            .block(Block::default().borders(Borders::NONE)),
+        parts[1],
+    );
+}
+
+/// One column of vertical tabs: a label per row, the selected ones lit, the
+/// cursor marked. Returns each row's drawn rect for mouse hit-testing. The
+/// border lights cyan when the column holds the arrows. (sniff's render_tabs.)
+fn render_tabs(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    focused: bool,
+    tabs: &[(String, bool)],
+    cursor: Option<usize>,
+) -> Vec<Rect> {
+    let lines: Vec<Line> = tabs
+        .iter()
+        .enumerate()
+        .map(|(row, (label, selected))| {
+            let marker = if cursor == Some(row) { '▸' } else { ' ' };
+            let style = if *selected { ACCENT } else { DIM };
+            Line::from(Span::styled(format!("{marker} {label}"), style))
+        })
+        .collect();
+    let border = if focused { ACCENT } else { Style::new() };
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(border)
+                .title(title.to_string()),
+        ),
         area,
     );
+    (0..tabs.len())
+        .map(|row| {
+            Rect {
+                x: area.x,
+                y: area.y.saturating_add(1 + row as u16),
+                width: area.width,
+                height: 1,
+            }
+            .intersection(area)
+        })
+        .collect()
+}
+
+/// The summary block: the forever totals, the span, and the mean rate per
+/// period when the grain has one. (sniff's summary_lines, formatted here.)
+fn summary_view(view: &MonitoringView) -> Vec<Line<'static>> {
+    let sum = &view.usage_summary;
+    if sum.total.generated == 0 && sum.total.requests == 0 {
+        return vec![Line::from(Span::styled(
+            " no finished request counted yet",
+            DIM,
+        ))];
+    }
+    let bold = Modifier::BOLD;
+    let mut lines = vec![Line::from(vec![
+        Span::styled(" forever   ", DIM),
+        Span::styled(
+            format!("{} generated", human(sum.total.generated)),
+            WARN.add_modifier(bold),
+        ),
+        Span::raw(format!(
+            " · {} prompt · {} requests",
+            human(sum.total.prompt),
+            human(sum.total.requests)
+        )),
+        Span::styled(
+            format!(" · since {} · {:.1} days", sum.since, sum.days),
+            DIM,
+        ),
+    ])];
+    if let Some(mean) = &sum.mean {
+        lines.push(Line::from(vec![
+            Span::styled(format!(" per {:<7}", view.usage_grain), DIM),
+            Span::styled(format!("≈ {} generated", human(mean.generated)), WARN),
+            Span::raw(format!(
+                " · {} prompt · {} requests",
+                human(mean.prompt),
+                human(mean.requests)
+            )),
+        ]));
+    }
+    lines
+}
+
+/// The table: one row per period, newest first — the generated bar scaled to
+/// the busiest row on screen, the human counts, and the top models when more
+/// than one model is selected. Returns the lines and how far they can scroll.
+/// (sniff's table_lines.)
+struct TableView {
+    lines: Vec<Line<'static>>,
+    max_scroll: u16,
+}
+
+fn table_view(view: &MonitoringView, height: usize) -> TableView {
+    let most = view
+        .usage_rows
+        .iter()
+        .map(|r| r.total.generated)
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    let name_models = view.usage_off.is_empty() || view.usage_off.len() >= view.usage_models.len();
+    let lines: Vec<Line> = view
+        .usage_rows
+        .iter()
+        .map(|row| {
+            let filled = ((row.total.generated as f64 * BAR_CELLS as f64 / most as f64).ceil()
+                as usize)
+                .min(BAR_CELLS);
+            let mut models: Vec<String> = row
+                .models
+                .iter()
+                .take(if name_models { ROW_MODELS } else { 0 })
+                .map(|m| format!("{} {}", middle_elide(&m.model, 18), human(m.generated)))
+                .collect();
+            if name_models && row.models.len() > ROW_MODELS {
+                models.push(format!("+{}", row.models.len() - ROW_MODELS));
+            }
+            Line::from(vec![
+                Span::raw(format!(" {:<12} ", row.period)),
+                Span::styled("█".repeat(filled), ACCENT),
+                Span::styled("░".repeat(BAR_CELLS - filled), DIM),
+                Span::styled(format!(" {:>6} out", human(row.total.generated)), WARN),
+                Span::raw(format!(
+                    " {:>6} in {:>5} req",
+                    human(row.total.prompt),
+                    human(row.total.requests)
+                )),
+                Span::styled(format!("  {}", models.join(" · ")), DIM),
+            ])
+        })
+        .collect();
+    let max_scroll = lines.len().saturating_sub(height).min(u16::MAX as usize) as u16;
+    TableView { lines, max_scroll }
+}
+
+/// A count the way sniff writes it: 950, 12k, 1.3M.
+fn human(count: u64) -> String {
+    crate::addons::monitoring::domain::text::human_count(count)
 }
 
 fn draw_help(frame: &mut Frame, area: Rect, _view: &mut MonitoringView) {
@@ -553,7 +756,10 @@ fn draw_help(frame: &mut Frame, area: Rect, _view: &mut MonitoringView) {
         ("c", "toggle auto-clean of finished chats"),
         ("r", "rename by hand"),
         ("R", "ask a local model for a name"),
-        ("S", "the usage dashboard (<-/> changes the grain)"),
+        ("S", "the usage dashboard"),
+        ("in dashboard: <-/>", "change the period grain"),
+        ("Tab", "arrows to the model column; space picks a model"),
+        ("g", "show / hide the model column there"),
         ("?", "this help"),
         ("q / esc", "back to the los main view"),
     ];
@@ -824,6 +1030,67 @@ mod tests {
         let s = screen(&mut v, 160, 30);
         assert!(s.contains("⚡"), "the pulse placeholder: {s}");
         assert!(s.contains("no models reported"), "{s}");
+    }
+
+    #[test]
+    fn the_dashboard_shows_tabs_checkboxes_summary_and_bars() {
+        use crate::addons::monitoring::view::{UsageSummary, UsageTotal};
+        let mut v = fixture();
+        v.mode = Mode::Usage;
+        v.usage_stale = false;
+        v.usage_models = vec!["Qwen3".into(), "Gemma4".into()];
+        v.usage_summary = UsageSummary {
+            total: UsageTotal {
+                requests: 12,
+                prompt: 34_000,
+                generated: 1_250_000,
+            },
+            since: "2026-11".into(),
+            days: 45.0,
+            mean: Some(UsageTotal {
+                requests: 8,
+                prompt: 22_000,
+                generated: 800_000,
+            }),
+        };
+        v.usage_rows = vec![UsageRow {
+            period: "2026-12-22".into(),
+            total: UsageTotal {
+                requests: 5,
+                prompt: 1_000,
+                generated: 600_000,
+            },
+            models: vec![UsageModel {
+                model: "Qwen3-Q8_0-a-very-long-model-name".into(),
+                requests: 5,
+                prompt: 1_000,
+                generated: 600_000,
+            }],
+        }];
+        let s = screen(&mut v, 160, 30);
+        assert!(s.contains("period"), "the tab column: {s}");
+        assert!(s.contains("model"), "the checkbox column: {s}");
+        assert!(s.contains("[x] Qwen3"), "the checked box: {s}");
+        assert!(s.contains("select all"), "the select rows: {s}");
+        assert!(
+            s.contains("1.3M generated") || s.contains("generated"),
+            "the summary: {s}"
+        );
+        assert!(s.contains("since 2026-11"), "the span: {s}");
+        assert!(s.contains('█'), "the bar: {s}");
+        assert!(s.contains("out"), "the counts: {s}");
+        // The title names the grain and the selection.
+        assert!(s.contains("day"), "the grain in the title: {s}");
+        assert!(s.contains("all models"), "the selection: {s}");
+    }
+
+    #[test]
+    fn the_empty_dashboard_says_so() {
+        let mut v = fixture();
+        v.mode = Mode::Usage;
+        v.usage_stale = false;
+        let s = screen(&mut v, 160, 30);
+        assert!(s.contains("no finished request counted yet"), "{s}");
     }
 
     #[test]

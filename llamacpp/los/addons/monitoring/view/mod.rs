@@ -18,6 +18,7 @@
 
 use std::time::Duration;
 
+use ratatui::layout::Rect;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -144,9 +145,13 @@ pub struct UsageTotal {
 pub struct UsageModel {
     #[serde(default)]
     pub model: String,
+    // The compact table row shows the generated count only (sniff's shape);
+    // the other two ride along in the JSON for future rows.
     #[serde(default)]
+    #[allow(dead_code)] // staged: unwired (module header)
     pub requests: u64,
     #[serde(default)]
+    #[allow(dead_code)] // staged: unwired (module header)
     pub prompt: u64,
     #[serde(default)]
     pub generated: u64,
@@ -180,6 +185,19 @@ pub struct BandRow {
 
 /// The router's live pulse for the band: throughput, its history (oldest
 /// first), and one row per model. Refreshed with every list fetch.
+/// The dashboard's summary block, as the API computes it.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UsageSummary {
+    #[serde(default)]
+    pub total: UsageTotal,
+    #[serde(default)]
+    pub since: String,
+    #[serde(default)]
+    pub days: f64,
+    #[serde(default)]
+    pub mean: Option<UsageTotal>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Band {
     #[serde(default)]
@@ -254,6 +272,27 @@ pub struct MonitoringView {
     pub tab_hits: Vec<(usize, u16, u16)>,
     /// The dashboard band data, refreshed with every list fetch.
     pub band: Band,
+    // ---- the stats dashboard (sniff's shape) --------------------------------
+    /// Every model of the whole history, alphabetical: the checkbox column.
+    pub usage_models: Vec<String>,
+    /// The models the cursor has deselected (the off set). Empty shows all.
+    pub usage_off: Vec<String>,
+    /// Which column holds the arrows: the period tabs or the model checkboxes.
+    pub usage_focus_period: bool,
+    /// The row under the marker in the focused column.
+    pub usage_cursor: usize,
+    /// Whether the model column shows at all (`g` toggles it, sniff's rule).
+    pub usage_by_model: bool,
+    /// The summary block's numbers, from the last usage fetch.
+    pub usage_summary: UsageSummary,
+    /// The table's scroll within the dashboard, kept apart from the body's.
+    pub usage_scroll: u16,
+    /// Each period tab's and each model row's drawn rect, for mouse clicks.
+    pub usage_tab_hits: Vec<Rect>,
+    pub usage_model_hits: Vec<Rect>,
+    /// The table pane's drawn height in rows, set on every draw: the page
+    /// step inside the dashboard.
+    pub usage_table_h: Option<u16>,
 }
 
 impl Default for MonitoringView {
@@ -290,6 +329,18 @@ impl MonitoringView {
             strip_rect: None,
             tab_hits: Vec::new(),
             band: Band::default(),
+            usage_models: Vec::new(),
+            usage_off: Vec::new(),
+            usage_focus_period: true,
+            // The cursor starts on the initial grain ("day"), so the first
+            // arrow move steps FROM where the dashboard shows.
+            usage_cursor: 1,
+            usage_by_model: true,
+            usage_summary: UsageSummary::default(),
+            usage_scroll: 0,
+            usage_tab_hits: Vec::new(),
+            usage_model_hits: Vec::new(),
+            usage_table_h: None,
         }
     }
 
@@ -426,7 +477,8 @@ impl MonitoringView {
         if !self.usage_stale {
             return;
         }
-        let req = json!({"op": "monitoring", "what": "usage", "grain": self.usage_grain});
+        let req = json!({"op": "monitoring", "what": "usage", "grain": self.usage_grain,
+                         "off": self.usage_off});
         match api::call(&config::socket_path(), req, API_TIMEOUT) {
             Ok(v) if ok(&v) => {
                 if let Some(rows) = v.get("rows").and_then(|r| r.as_array()) {
@@ -435,12 +487,85 @@ impl MonitoringView {
                         .filter_map(|r| serde_json::from_value::<UsageRow>(r.clone()).ok())
                         .collect();
                 }
+                if let Some(models) = v.get("models").and_then(|m| m.as_array()) {
+                    self.usage_models = models
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect();
+                }
+                if let Some(summary) = v.get("summary")
+                    && let Ok(parsed) = serde_json::from_value::<UsageSummary>(summary.clone())
+                {
+                    self.usage_summary = parsed;
+                }
                 self.usage_stale = false;
             }
             Ok(v) => self.error = Some(err_of(&v)),
             Err(e) => self.error = Some(e),
         }
     }
+
+    /// Deselect or reselect one model (the checkbox column's pick): a change
+    /// marks the rows stale so the next fetch refilters them.
+    pub fn toggle_model(&mut self, model: &str) {
+        match self.usage_off.iter().position(|m| m == model) {
+            Some(at) => {
+                self.usage_off.remove(at);
+            }
+            None => self.usage_off.push(model.to_owned()),
+        }
+        self.usage_stale = true;
+        self.usage_scroll = 0;
+    }
+
+    /// Select every model (the column's "select all" row).
+    pub fn select_all_models(&mut self) {
+        self.usage_off.clear();
+        self.usage_stale = true;
+        self.usage_scroll = 0;
+    }
+
+    /// Deselect every model (the column's "select none" row).
+    pub fn select_none_models(&mut self) {
+        self.usage_off = self.usage_models.clone();
+        self.usage_stale = true;
+        self.usage_scroll = 0;
+    }
+
+    /// The label the dashboard title shows for the selection: "all models",
+    /// "no model", one elided name, or "N models".
+    pub fn selection_label(&self) -> String {
+        if self.usage_off.is_empty() {
+            "all models".to_owned()
+        } else if self.usage_models.len() <= self.usage_off.len() {
+            "no model".to_owned()
+        } else if self.usage_models.len() - self.usage_off.len() == 1 {
+            let kept = self
+                .usage_models
+                .iter()
+                .find(|m| !self.usage_off.contains(m))
+                .cloned()
+                .unwrap_or_default();
+            middle_elide(&kept, 24)
+        } else {
+            format!("{} models", self.usage_models.len() - self.usage_off.len())
+        }
+    }
+}
+
+/// Elide the middle of a long name, keeping both ends visible (sniff's rule):
+/// `very-long-model-name…tail`.
+pub(crate) fn middle_elide(s: &str, max: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max || max < 5 {
+        return s.to_string();
+    }
+    let left = (max - 3) / 2;
+    let right = max - 3 - left;
+    let head: String = chars[..left].iter().collect();
+    let tail: String = chars[chars.len() - right..].iter().collect();
+    format!("{head}…{tail}")
 }
 
 fn ok(v: &Value) -> bool {
