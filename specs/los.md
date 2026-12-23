@@ -14,10 +14,10 @@ when the router restarts, and shows the whole picture.
 llamacpp/los/
   Cargo.toml
   build.rs       the version stamp: crate version + git describe + build time
-  addons/        the hardware-feedback addons (feature-gated, issue #5):
-                 README.md is the contributor guide; one folder per addon
-                 (framework-rgb/, echo/), each compiled into the daemon
-                 behind its feature -- see "Addons" below
+  addons/        the addons (feature-gated): README.md is the contributor
+                 guide; one folder per addon (framework-rgb/, echo/,
+                 monitoring/), each compiled into the daemon behind its
+                 feature -- see "Addons" below
   src/
     main.rs      CLI dispatch + the version constants
     config.rs    every knob and path, one decision each
@@ -79,6 +79,7 @@ the whole tick is a handful of small requests.
 | `los herdr startup` | The herdr plugin's once-per-session hook: open the monitoring tab unless a `resources` agent exists. |
 | `los addons` | The compiled-in addons and their state (on/off). |
 | `los addon <name> on\|off` | Enable or disable one addon (the TUI's ^P command palette opens the same toggles; the state persists across daemon restarts). |
+| `los monitoring [status\|snapshot\|usage]` | Read the monitoring addon's live store over the control socket: capture state + chat count, the chat list, or the usage rows (see [Addons](#addons)). |
 
 Client behavior: every verb asks the daemon first (one process drives the box,
 one load gate). When the daemon is not there, the read-only verbs and
@@ -182,8 +183,9 @@ RAM and disk. Loads requested through the API wait on the gate; unloads do not.
 
 ## Addons
 
-Hardware feedback -- the Framework keyboard-LED ring today -- is an **addon**:
-a feature-gated module inside the los crate, in its own folder
+Hardware feedback -- the Framework keyboard-LED ring -- and traffic
+monitoring are both **addons**: feature-gated modules inside the los crate,
+in their own folder
 (`llamacpp/los/addons/<name>/`), registered in `src/addons.rs`. The daemon
 calls `start()` once before its loop, then `on_tick(&snapshot)` after every
 full gather; the addon renders the box from that snapshot and never polls the
@@ -228,6 +230,18 @@ already collected in-process (issue #5, which absorbed the old
   and leaves the device in its off state -- the ring shows white at the lowest
   intensity) and `start()` again on enable. A disable survives a daemon
   restart. See `addons/README.md` "Runtime enable/disable".
+- **Monitoring (the traffic view):** the `monitoring` addon is the ported
+  `sniff_llms` -- every chat through the request path (:7080), its full
+  content and tool calls, search, agent transcripts (claude-code / codex are
+  tailed from their transcript directories, since those CLIs talk TLS
+  straight to their providers), AI naming, and a usage dashboard with
+  period/model filters. It compiles unconditionally (no hardware dependency);
+  the TUI opens it fullscreen with **^M** (^P lists it too), `esc` returns to
+  the main view. Design record: `specs/monitoring.md`; contributor guide:
+  `addons/README.md` "monitoring". Chats are memory-only; the usage TSV
+  (`.../los/monitoring/usage.tsv`, imported from the old sniff store on first
+  run) is the one persisted artifact. Usage counting runs with the daemon,
+  whether or not anyone has the view open.
 - **Testing without the hardware:** `LOS_RGB_DRY_RUN=1` prints the frames to
   the journal instead of writing them; the `echo` addon (feature `echo`) logs
   one snapshot line per change with no device at all. The pattern logic is
@@ -277,6 +291,7 @@ flight, from any client), `tok_s` (generation speed, null without `--metrics`),
 | `${XDG_STATE_HOME:-~/.local/state}/los/resident` | daemon (snapshot), `los snapshot` | the replay | the resident ids |
 | `${XDG_CACHE_HOME:-~/.cache}/los/resident.tsv` | daemon (measured) | the replay, the TUI's fit verdict, **pi's llamacpp-discover.ts** | id → bytes pinned as GTT |
 | `${XDG_STATE_HOME:-~/.local/state}/los/addons.json` | the daemon (addon toggles) | the daemon at startup | the disabled addon names (`LOS_ADDON_PREFS` overrides) |
+| `${XDG_STATE_HOME:-~/.local/state}/los/monitoring/usage.tsv` | the daemon (monitoring addon, every 30 s when changed) | the monitoring addon, `los monitoring usage` | hour x model usage totals (requests, prompt, generated); imports the retired sniff store on first run |
 
 All writes are atomic (tmp + rename). The cache path is part of the interface:
 the pi extension reads it for its memory gate.
@@ -328,7 +343,8 @@ model loaded or unloaded, shows up within a second without the TUI asking.
   discoverable from here. Entries: stop the router, start the router
   (`los stop`/`los start` behind the scenes), restart the router (`^R`),
   drain idle (`^D`), restart the los daemon (`^U`), plugins (the addons
-  popup), quit (`esc`/`^C`/`^Q`). There is no F1 binding any more.
+  popup), monitoring (the ^M traffic view), quit (`esc`/`^C`/`^Q`). There is
+  no F1 binding any more.
 - **Action menu (`enter` on a row):** load or unload, plus three autorouter
   actions for a model row — "set as the auto default", "auto-load on/off",
   "in/out of auto-lama" — plus "delete files", which frees the model's disk
@@ -524,3 +540,4 @@ router itself is unaffected).
 | `_models.sh` (the id/status reader) | `los models` (daemon or direct) |
 | nvtop beside the menu | the GPU header in the TUI |
 | `framework-rgb@<user>.service` (the root daemon, `framework-ryzen/`) | the framework-rgb addon (`addons/framework-rgb/`) + the `los-rgb-helper` root write path (issue #5) |
+| `sniff_llms` (~/dev/sniff_llms, the ngrep traffic monitor) | the monitoring addon (`addons/monitoring/`, specs/monitoring.md): capture at the proxy instead of packets, ^M in the TUI, `los monitoring` on the CLI |

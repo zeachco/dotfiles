@@ -71,7 +71,7 @@
     <!-- Long agent turns: do not let the HTTP layer cut a generation short. -->
     <string>-to</string>
     <string>3600</string>
-    <!-- /metrics: consumed by sniff_llms, and where spec-decode accept rates live. -->
+    <!-- /metrics: consumed by los (tok/s in the daemon and TUI), and where spec-decode accept rates live. -->
     <string>--metrics</string>
   </array>
 
