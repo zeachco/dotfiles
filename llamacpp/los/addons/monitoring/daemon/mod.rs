@@ -49,6 +49,33 @@ pub struct MonitoringAddon {
     usage: Arc<Mutex<Usage>>,
     running: Arc<AtomicBool>,
     threads: Mutex<Vec<JoinHandle<()>>>,
+    /// The router's live pulse for the view's dashboard band, refreshed every
+    /// tick: throughput, its history, and one row per model. The daemon owns
+    /// the snapshot; the addon only keeps the slice the band draws, so the
+    /// view never polls the router itself (the addon rule).
+    band: Arc<Mutex<Band>>,
+}
+
+/// How many throughput samples the sparkline keeps.
+const BAND_HISTORY: usize = 60;
+
+/// The dashboard band's data: one refresh per tick, cheap to build.
+#[derive(Default)]
+pub struct Band {
+    pub tok_s: Option<f64>,
+    pub history: Vec<f64>,
+    pub rows: Vec<BandRow>,
+}
+
+/// One model's row in the band: its id, state, slot meter when probed, and
+/// context window when known.
+#[derive(Clone)]
+pub struct BandRow {
+    pub id: String,
+    pub state: String,
+    pub busy: Option<usize>,
+    pub total: Option<usize>,
+    pub n_ctx: Option<i64>,
 }
 
 impl MonitoringAddon {
@@ -58,6 +85,7 @@ impl MonitoringAddon {
             usage: Arc::new(Mutex::new(Usage::default())),
             running: Arc::new(AtomicBool::new(false)),
             threads: Mutex::new(Vec::new()),
+            band: Arc::new(Mutex::new(Band::default())),
         }
     }
 
@@ -76,12 +104,14 @@ impl MonitoringAddon {
             "status" => {
                 let store = self.lock_store();
                 json!({"ok": true, "running": running, "chats": store.len(),
-                       "dropped": capture::dropped(), "status": store.status()})
+                       "dropped": capture::dropped(), "status": store.status(),
+                       "band": Self::band_json(&self.band)})
             }
             "snapshot" => {
                 let store = self.lock_store();
                 json!({"ok": true, "chats": Self::snapshot_chats(&store),
-                       "running": running, "dropped": capture::dropped()})
+                       "running": running, "dropped": capture::dropped(),
+                       "band": Self::band_json(&self.band)})
             }
             "chat" => {
                 let id = req.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -201,6 +231,16 @@ impl MonitoringAddon {
                        "source": m.source.as_deref().map(|p| p.display().to_string())})
             })
             .collect()
+    }
+
+    /// The band as JSON: throughput, its history, and the model rows.
+    fn band_json(band: &Mutex<Band>) -> Value {
+        let band = band.lock().unwrap_or_else(|e| e.into_inner());
+        json!({"tok_s": band.tok_s, "history": band.history,
+               "rows": band.rows.iter()
+                   .map(|r| json!({"id": r.id, "state": r.state, "busy": r.busy,
+                                   "total": r.total, "n_ctx": r.n_ctx}))
+                   .collect::<Vec<_>>()})
     }
 
     fn counts_json(c: &usage::Counts) -> Value {
@@ -360,6 +400,24 @@ impl HardwareAddon for MonitoringAddon {
             let _ = thread.join();
         }
         Ok(())
+    }
+
+    fn on_tick(&self, snap: &crate::daemon::Snapshot) {
+        let mut band = self.band.lock().unwrap_or_else(|e| e.into_inner());
+        band.tok_s = snap.tok_s;
+        let start = snap.tok_s_history.len().saturating_sub(BAND_HISTORY);
+        band.history = snap.tok_s_history[start..].to_vec();
+        band.rows = snap
+            .models
+            .iter()
+            .map(|m| BandRow {
+                id: m.id.clone(),
+                state: m.state.clone(),
+                busy: m.slots.as_ref().map(|s| s.busy),
+                total: m.slots.as_ref().map(|s| s.total),
+                n_ctx: m.n_ctx,
+            })
+            .collect();
     }
 
     fn api(&self, req: &Value) -> Option<Value> {

@@ -162,6 +162,34 @@ pub struct UsageRow {
     pub models: Vec<UsageModel>,
 }
 
+/// One model's row in the dashboard band: id, state, slot meter when probed,
+/// context window when known.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BandRow {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub busy: Option<u64>,
+    #[serde(default)]
+    pub total: Option<u64>,
+    #[serde(default)]
+    pub n_ctx: Option<i64>,
+}
+
+/// The router's live pulse for the band: throughput, its history (oldest
+/// first), and one row per model. Refreshed with every list fetch.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Band {
+    #[serde(default)]
+    pub tok_s: Option<f64>,
+    #[serde(default)]
+    pub history: Vec<f64>,
+    #[serde(default)]
+    pub rows: Vec<BandRow>,
+}
+
 // ---- the view state --------------------------------------------------------
 
 /// What the view is showing: the chat list, the usage dashboard, or help.
@@ -224,6 +252,8 @@ pub struct MonitoringView {
     /// Each visible tab's column span `[start, end)` paired with its index in
     /// the visible list, set on every draw beside `strip_rect`.
     pub tab_hits: Vec<(usize, u16, u16)>,
+    /// The dashboard band data, refreshed with every list fetch.
+    pub band: Band,
 }
 
 impl Default for MonitoringView {
@@ -259,6 +289,7 @@ impl MonitoringView {
             page_h: None,
             strip_rect: None,
             tab_hits: Vec::new(),
+            band: Band::default(),
         }
     }
 
@@ -328,6 +359,11 @@ impl MonitoringView {
                 self.dropped = v.get("dropped").and_then(|d| d.as_u64()).unwrap_or(0);
                 if let Some(on) = v.get("auto_clean").and_then(Value::as_bool) {
                     self.auto_clean = on;
+                }
+                if let Some(band) = v.get("band")
+                    && let Ok(parsed) = serde_json::from_value::<Band>(band.clone())
+                {
+                    self.band = parsed;
                 }
                 if let Some(chats) = v.get("chats").and_then(|c| c.as_array()) {
                     self.metas = chats

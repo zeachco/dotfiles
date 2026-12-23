@@ -16,7 +16,7 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
 
-use super::{Mode, MonitoringView, ViewSegment, ViewTurn};
+use super::{Band, Mode, MonitoringView, ViewSegment, ViewTurn};
 
 const DIM: Style = Style::new().fg(Color::DarkGray);
 const ACCENT: Style = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
@@ -54,6 +54,7 @@ fn draw_chats(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1), // header / status
+            Constraint::Length(2), // dashboard band: pulse + model rows
             Constraint::Length(1), // tab strip
             Constraint::Min(3),    // timeline + chat
             Constraint::Length(1), // filter line / hints
@@ -91,8 +92,17 @@ fn draw_chats(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
     };
     frame.render_widget(Paragraph::new(header), rows[0]);
 
+    // The dashboard band: sniff's top two rows — the throughput pulse over the
+    // model rows. Data comes from the daemon's own snapshot via the API.
+    let band_rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Length(1)])
+        .split(rows[1]);
+    draw_pulse(frame, band_rows[0], &view.band);
+    draw_model_rows(frame, band_rows[1], &view.band);
+
     // The tab strip: one tab per visible chat, the selection highlighted.
-    let strip = rows[1];
+    let strip = rows[2];
     view.strip_rect = Some(strip);
     draw_tabs(frame, strip, view);
 
@@ -101,7 +111,7 @@ fn draw_chats(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(30), Constraint::Percentage(70)])
-        .split(rows[2]);
+        .split(rows[3]);
     let chat_parts = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(6), Constraint::Min(3)])
@@ -136,7 +146,79 @@ fn draw_chats(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
             DIM,
         )])
     };
-    frame.render_widget(Paragraph::new(footer), rows[3]);
+    frame.render_widget(Paragraph::new(footer), rows[4]);
+}
+
+/// The pulse row: ⚡ tok/s, the sparkline of its history, and the box-wide
+/// totals (busy/total slots across loaded models). Dimmed when the router has
+/// nothing to report.
+fn draw_pulse(frame: &mut Frame, area: Rect, band: &Band) {
+    let mut spans: Vec<Span> = Vec::new();
+    match band.tok_s {
+        Some(t) => {
+            spans.push(Span::styled(format!(" ⚡ {:.1} tok/s ", t), GOOD));
+        }
+        None => spans.push(Span::styled(" ⚡ ——— ", DIM)),
+    }
+    if !band.history.is_empty() {
+        spans.push(Span::styled(sparkline(&band.history), ACCENT));
+        spans.push(Span::styled("  ", DIM));
+    }
+    let (busy, total): (u64, u64) = band.rows.iter().fold((0, 0), |(b, t), r| {
+        (b + r.busy.unwrap_or(0), t + r.total.unwrap_or(0))
+    });
+    if total > 0 {
+        spans.push(Span::styled(
+            format!("{busy}/{total} slots",),
+            if busy > 0 { WARN } else { DIM },
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// The block glyphs of a sparkline, one per sample, scaled to the peak.
+fn sparkline(history: &[f64]) -> String {
+    const GLYPHS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let peak = history.iter().cloned().fold(0f64, f64::max).max(1e-9);
+    history
+        .iter()
+        .map(|v| GLYPHS[(*v / peak * 7.0).clamp(0.0, 7.0) as usize])
+        .collect()
+}
+
+/// The model rows: one compact entry per model — id, state, slot meter, ctx —
+/// packed left to right and truncated at the pane's edge. Sleeping models stay
+/// dim; the generating ones light up.
+fn draw_model_rows(frame: &mut Frame, area: Rect, band: &Band) {
+    let mut spans: Vec<Span> = Vec::new();
+    let mut used = 0u16;
+    for r in &band.rows {
+        let dot = if r.state == "loaded" { "●" } else { "○" };
+        let meter = match (r.busy, r.total) {
+            (Some(b), Some(t)) => format!(" {b}/{t}"),
+            _ => String::new(),
+        };
+        let ctx = r
+            .n_ctx
+            .map(|c| format!(" {}k", c / 1000))
+            .unwrap_or_default();
+        let cell = format!("{} {}{}{} ", dot, trunc(&r.id, 24), meter, ctx);
+        let w = cell.chars().count() as u16;
+        if used + w > area.width {
+            break;
+        }
+        let style = match r.state.as_str() {
+            "loaded" => Style::default(),
+            "loading" => WARN,
+            _ => DIM,
+        };
+        spans.push(Span::styled(cell, style));
+        used += w;
+    }
+    if spans.is_empty() {
+        spans.push(Span::styled(" no models reported", DIM));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 /// The tab strip: every visible chat as one truncated tab (`id… ●` when it is
@@ -664,6 +746,47 @@ mod tests {
         assert!(s.contains("select a chat"), "{s}");
         assert!(s.contains("usage dashboard"), "{s}");
         assert!(s.contains("back to the los main view"), "{s}");
+    }
+
+    #[test]
+    fn the_band_shows_the_pulse_and_the_model_rows() {
+        use crate::addons::monitoring::view::{Band, BandRow};
+        let mut v = fixture();
+        v.band = Band {
+            tok_s: Some(47.8),
+            history: vec![10.0, 20.0, 47.8, 5.0],
+            rows: vec![
+                BandRow {
+                    id: "Qwen4-35B".into(),
+                    state: "loaded".into(),
+                    busy: Some(7),
+                    total: Some(8),
+                    n_ctx: Some(409_000),
+                },
+                BandRow {
+                    id: "sleeping-model".into(),
+                    state: "sleeping".into(),
+                    busy: None,
+                    total: None,
+                    n_ctx: None,
+                },
+            ],
+        };
+        let s = screen(&mut v, 160, 30);
+        assert!(s.contains("47.8 tok/s"), "the pulse: {s}");
+        assert!(s.contains("7/8 slots"), "the slot total: {s}");
+        assert!(s.contains("Qwen4-35B"), "the model row: {s}");
+        assert!(s.contains("409k"), "the ctx: {s}");
+        // The sparkline renders one glyph per sample.
+        assert!(s.contains('▁') || s.contains('█'), "the sparkline: {s}");
+    }
+
+    #[test]
+    fn the_pulse_says_so_without_a_router() {
+        let mut v = fixture();
+        let s = screen(&mut v, 160, 30);
+        assert!(s.contains("⚡"), "the pulse placeholder: {s}");
+        assert!(s.contains("no models reported"), "{s}");
     }
 
     #[test]
