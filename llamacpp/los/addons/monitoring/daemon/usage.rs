@@ -365,6 +365,16 @@ fn without<'a>(hours: &'a Hours, off: &BTreeSet<String>) -> std::borrow::Cow<'a,
 /// the save bookkeeping. `Default`; the addon wraps it in Arc<Mutex<..>>.
 /// (sniff's `Usage`, re-based: the journal/metrics plumbing and every TUI
 /// field are gone -- the feed is `record`, the state is just the totals.)
+/// The summary block's raw numbers: whole-history totals, the first period,
+/// the span in days, and the optional mean rate per period.
+#[derive(Debug, Default, PartialEq)]
+pub struct Summary {
+    pub total: Counts,
+    pub since: String,
+    pub days: f64,
+    pub mean: Option<Counts>,
+}
+
 pub struct Usage {
     /// What the store held when the program started (or was imported).
     stored: Hours,
@@ -481,9 +491,49 @@ impl Usage {
         rows
     }
 
+    /// What the dashboard's summary block shows: the whole-history totals
+    /// with the deselected models removed, the first counted period, the span
+    /// in days, and the mean rate per period of the asked grain (None for the
+    /// whole history, which has no mean per period). (sniff's `summary_lines`
+    /// numbers, computed here so the view only formats.)
+    pub fn summary(&mut self, grain: Grain, off: &BTreeSet<String>) -> Summary {
+        let hours = without(self.hours(), off);
+        let hours = hours.as_ref();
+        let mut total = Counts::default();
+        for counts in hours.values() {
+            total.requests += counts.requests;
+            total.prompt += counts.prompt;
+            total.generated += counts.generated;
+        }
+        let Some(((first_hour, _), _)) = hours.first_key_value() else {
+            return Summary::default();
+        };
+        let ((last_hour, _), _) = hours.last_key_value().expect("first implies last");
+        let since = grain.period(first_hour);
+        // The days the history covers, ends included: one hour at one instant
+        // is still one day, and the rate division never meets a zero.
+        let days = match (day_and_hour(first_hour), day_and_hour(last_hour)) {
+            (Some((a, _)), Some((b, _))) => (b - a + 1).max(1) as f64,
+            _ => 1.0,
+        };
+        let mean = grain.hours().map(|period_hours| {
+            let scale = period_hours / (days * 24.0);
+            Counts {
+                requests: (total.requests as f64 * scale).round() as u64,
+                prompt: (total.prompt as f64 * scale).round() as u64,
+                generated: (total.generated as f64 * scale).round() as u64,
+            }
+        });
+        Summary {
+            total,
+            since,
+            days,
+            mean,
+        }
+    }
+
     /// The models of the whole history, in alphabetical order. (sniff's
     /// `models`, unchanged.)
-    #[allow(dead_code)] // staged: the view's model filter uses it in P4
     pub fn models(&mut self) -> Vec<String> {
         let names: BTreeSet<&String> = self.hours().keys().map(|(_, model)| model).collect();
         let mut names: Vec<String> = names.into_iter().cloned().collect();
@@ -552,6 +602,60 @@ mod tests {
                 generated,
             },
         }
+    }
+
+    /// Fill the store through the sample path (the tests below read grain
+    /// rollups, not timestamps).
+    fn filled(entries: &[(&str, &str, u64)]) -> Usage {
+        let mut usage = Usage::default();
+        for &(hour, model, generated) in entries {
+            usage.apply(sample(hour, model, generated));
+        }
+        usage
+    }
+
+    #[test]
+    fn the_summary_totals_the_filtered_history() {
+        let mut usage = filled(&[
+            ("2026-12-01T08", "big", 100),
+            ("2026-12-01T09", "big", 50),
+            ("2026-12-03T08", "small", 25),
+        ]);
+        let off: BTreeSet<String> = ["small".to_owned()].into_iter().collect();
+        let all = usage.summary(Grain::All, &off);
+        assert_eq!(
+            all.total.generated, 150,
+            "only the kept models count: {all:?}"
+        );
+        assert_eq!(all.total.requests, 2);
+        assert_eq!(all.since, "2026", "the forever grain names by year");
+        assert_eq!(all.days, 1.0, "the filter left only Dec 1 behind");
+        assert_eq!(all.mean, None, "the whole history has no mean per period");
+
+        // Unfiltered: Dec 1 through Dec 3 covers three days.
+        let full = usage.summary(Grain::Day, &BTreeSet::new());
+        assert_eq!(full.total.generated, 175);
+        assert_eq!(full.days, 3.0);
+        assert!(full.mean.is_some(), "a grain period carries a mean rate");
+    }
+
+    #[test]
+    fn an_empty_store_summarizes_to_zeros() {
+        let mut usage = Usage::default();
+        let summary = usage.summary(Grain::Week, &BTreeSet::new());
+        assert_eq!(summary.total, Counts::default());
+        assert!(summary.since.is_empty());
+        assert_eq!(summary.mean, None);
+    }
+
+    #[test]
+    fn the_model_list_is_alphabetical_and_complete() {
+        let mut usage = filled(&[
+            ("2026-12-01T08", "zeta", 1),
+            ("2026-12-01T08", "Alpha", 1),
+            ("2026-12-02T08", "zeta", 1),
+        ]);
+        assert_eq!(usage.models(), ["Alpha", "zeta"], "case-insensitive order");
     }
 
     #[test]

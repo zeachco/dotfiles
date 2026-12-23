@@ -130,8 +130,22 @@ impl MonitoringAddon {
                     "all" | "forever" => Grain::All,
                     _ => Grain::Day,
                 };
+                // The view's model column sends the deselected names; an empty
+                // (or missing) list shows every model.
+                let off: BTreeSet<String> = req
+                    .get("off")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let mut usage = self.usage.lock().unwrap_or_else(|e| e.into_inner());
-                let rows = usage.rows(grain, &BTreeSet::new());
+                let rows = usage.rows(grain, &off);
+                let summary = usage.summary(grain, &off);
+                let models = usage.models();
                 let rows: Vec<Value> = rows
                     .iter()
                     .map(|r| {
@@ -141,7 +155,12 @@ impl MonitoringAddon {
                                    .collect::<Vec<_>>()})
                     })
                     .collect();
-                json!({"ok": true, "grain": grain_s, "rows": rows})
+                json!({"ok": true, "grain": grain_s, "rows": rows,
+                       "models": models,
+                       "summary": {"total": Self::counts_json(&summary.total),
+                                    "since": summary.since,
+                                    "days": summary.days,
+                                    "mean": summary.mean.as_ref().map(Self::counts_json)}})
             }
             other => api::error_reply(format!("unknown monitoring request: {other}")),
         }
