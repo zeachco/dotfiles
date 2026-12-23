@@ -27,7 +27,7 @@ pub mod namer;
 pub mod store;
 pub mod usage;
 
-use super::domain::{chat::Chat, transcript};
+use super::domain::{chat::Chat, transcript, turn::SegKind};
 use crate::api;
 use agents::{claudecode, codex};
 use namer::{name_prompt, namer_config, run_namer};
@@ -219,11 +219,27 @@ impl MonitoringAddon {
                        "tool_calls": t.tool_calls.iter()
                            .map(|tc| json!({"id": tc.id, "name": tc.name, "arguments": tc.arguments}))
                            .collect::<Vec<_>>(),
+                       // The timeline pane's raw material: one entry per run of
+                       // output, with the character count (token estimate at 4
+                       // chars/token) and the wall-clock seconds it took.
+                       "segments": t.segments.iter()
+                           .map(|sg| json!({"kind": match sg.kind {
+                               SegKind::Thinking => "thinking",
+                               SegKind::Answer => "answer",
+                               SegKind::Tool => "tool",
+                               SegKind::Encrypted => "encrypted",
+                           },
+                           "chars": sg.chars, "secs": sg.secs(),
+                           "tool": sg.tool_call.and_then(|i| t.tool_calls.get(i))
+                               .map(|tc| tc.name.clone())}))
+                           .collect::<Vec<_>>(),
                        "finish": t.finish, "usage": t.usage})
             })
             .collect();
         json!({"id": c.id(), "name": c.name, "model": c.model, "backend": c.backend,
-               "parent": c.parent, "turns": turns, "transcript": transcript::render_chat(c),
+               "parent": c.parent, "turns": turns,
+               "chunks": c.chunks(), "finish": c.finish(),
+               "transcript": transcript::render_chat(c),
                "source": c.source.as_deref().map(|p| p.display().to_string())})
     }
 }
@@ -348,5 +364,36 @@ impl HardwareAddon for MonitoringAddon {
 
     fn api(&self, req: &Value) -> Option<Value> {
         Some(self.api_reply(req))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The chat JSON carries what the sniff-shaped view draws: the chunk count
+    /// and finish state for the meta card, one entry per output segment for
+    /// the timeline pane.
+    #[test]
+    fn chat_json_carries_chunks_finish_and_segments() {
+        let mut chat = Chat::new(
+            "resp_1".into(),
+            None,
+            "Qwen4".into(),
+            "los".into(),
+            None,
+            None,
+        );
+        chat.backend = Some("llama.cpp".into());
+        let v = json!({"choices": [{"delta": {"content": "hi"}, "finish_reason": "stop"}]});
+        chat.turns[0].apply_chunk(&v);
+        let j = MonitoringAddon::chat_json(&chat);
+        assert_eq!(j["chunks"], 1, "the chunk count: {j}");
+        assert_eq!(j["finish"], "stop", "the finish state: {j}");
+        let segs = j["turns"][0]["segments"].as_array().expect("segments");
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0]["kind"], "answer");
+        assert_eq!(segs[0]["chars"], 2);
+        assert!(segs[0]["secs"].is_number());
     }
 }

@@ -36,11 +36,23 @@ pub(crate) enum SegKind {
 pub(crate) struct Segment {
     pub(crate) kind: SegKind,
     pub(crate) chars: usize,
+    /// When the first character of this run arrived; the timeline pane measures
+    /// the run's generation time against it.
+    pub(crate) started: Instant,
     pub(crate) ended: Option<Instant>,
     /// For tool segments: index into `Turn::tool_calls` of the call that
     /// generated the segment, so the timeline can anchor to the call's line
     /// in the body panel.
     pub(crate) tool_call: Option<usize>,
+}
+
+impl Segment {
+    /// How long this segment took to generate, in whole seconds: first
+    /// character to end, or first character to now while it still streams.
+    pub(crate) fn secs(&self) -> u64 {
+        let end = self.ended.unwrap_or_else(Instant::now);
+        end.saturating_duration_since(self.started).as_secs()
+    }
 }
 
 /// One HTTP response (one response id) inside a conversation. A chat can hold
@@ -96,6 +108,7 @@ impl Turn {
         self.segments.push(Segment {
             kind,
             chars,
+            started: Instant::now(),
             ended: None,
             tool_call: None,
         });
