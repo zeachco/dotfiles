@@ -32,7 +32,10 @@ use crate::{api, config, daemon, herdr, overrides, router, tts};
 #[cfg(feature = "monitoring")]
 use crate::addons::monitoring::view::{
     MonitoringView, draw as draw_monitoring, handle_key as key_monitoring,
+    handle_mouse as mouse_monitoring,
 };
+#[cfg(feature = "monitoring")]
+use ratatui::crossterm::event::{DisableMouseCapture, EnableMouseCapture};
 #[cfg(feature = "monitoring")]
 use ratatui::crossterm::event::{
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
@@ -2479,7 +2482,14 @@ pub fn run() -> i32 {
     // "monitoring" entry opens the view either way.
     #[cfg(feature = "monitoring")]
     push_keyboard_enhancement();
+    // The monitoring view takes mouse clicks and wheel scrolls (specs/
+    // monitoring.md): capture the mouse for the whole session; the main view
+    // ignores mouse events, so nothing else changes.
+    #[cfg(feature = "monitoring")]
+    let _ = execute!(std::io::stdout(), EnableMouseCapture);
     let result = event_loop(&mut terminal, &mut app);
+    #[cfg(feature = "monitoring")]
+    let _ = execute!(std::io::stdout(), DisableMouseCapture);
     #[cfg(feature = "monitoring")]
     pop_keyboard_enhancement();
     ratatui::restore();
@@ -2516,8 +2526,19 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
         if !event::poll(Duration::from_millis(250)).unwrap_or(false) {
             continue;
         }
-        let Event::Key(key) = event::read().unwrap_or(Event::Resize(0, 0)) else {
-            continue;
+        let key = match event::read().unwrap_or(Event::Resize(0, 0)) {
+            // The monitoring view owns the mouse while it is open: the wheel
+            // scrolls, a click on the list picks a row. It never closes from
+            // a mouse event, so no return path here.
+            #[cfg(feature = "monitoring")]
+            Event::Mouse(mouse) => {
+                if let Some(view) = app.monitoring.as_mut() {
+                    mouse_monitoring(view, mouse);
+                }
+                continue;
+            }
+            Event::Key(key) => key,
+            _ => continue,
         };
         if key.kind != KeyEventKind::Press {
             continue;

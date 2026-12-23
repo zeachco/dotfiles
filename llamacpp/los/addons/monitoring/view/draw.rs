@@ -4,6 +4,8 @@
 // the daemon's types). Drawn fullscreen over the los TUI while the view is
 // open; the caller clears the frame first.
 
+use serde_json::Value;
+
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
@@ -53,11 +55,16 @@ fn draw_chats(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
         ])
         .split(area);
 
-    // Header: the daemon's status line + any error.
+    // Header: an error wins; then the last action's line (sniff's status);
+    // then the daemon's status + drop count, dimmed.
     let header = match &view.error {
         Some(e) => Line::from(vec![
             Span::styled(" ! ", WARN),
             Span::styled(e.clone(), WARN),
+        ]),
+        None if !view.action.is_empty() => Line::from(vec![
+            Span::styled(" ", ACCENT),
+            Span::styled(view.action.clone(), ACCENT),
         ]),
         None => {
             let dropped = if view.dropped > 0 {
@@ -65,10 +72,15 @@ fn draw_chats(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
             } else {
                 String::new()
             };
+            let clean = if view.auto_clean {
+                ""
+            } else {
+                "  ·  auto-clean off"
+            };
             Line::from(vec![
                 Span::styled(" ", DIM),
                 Span::styled(view.status.clone(), DIM),
-                Span::styled(dropped, DIM),
+                Span::styled(format!("{dropped}{clean}"), DIM),
             ])
         }
     };
@@ -79,11 +91,24 @@ fn draw_chats(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(34), Constraint::Percentage(66)])
         .split(rows[1]);
+    // The body pane's inner height, for the page step: PgUp/PgDn always move
+    // one screenful (the los main list records its height the same way).
+    view.page_h = Some(cols[1].height.saturating_sub(2).max(1));
+    // The list's area, for mouse click hit-testing.
+    view.list_area = Some(cols[0]);
     draw_list(frame, cols[0], view);
     draw_body(frame, cols[1], view);
 
-    // Footer: the filter prompt while editing, else the key hints.
-    let footer = if view.filter_edit {
+    // Footer: the rename or filter prompt while one is being typed, else the
+    // key hints.
+    let footer = if let Some(buf) = view.renaming.as_ref() {
+        Line::from(vec![
+            Span::styled("rename ", ACCENT),
+            Span::raw(buf.clone()),
+            Span::styled("▏", ACCENT),
+            Span::styled("  enter commit · esc cancel", DIM),
+        ])
+    } else if view.filter_edit {
         Line::from(vec![
             Span::styled("/", ACCENT),
             Span::raw(view.filter.clone()),
@@ -91,7 +116,9 @@ fn draw_chats(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
         ])
     } else {
         Line::from(vec![Span::styled(
-            " / search · S usage · ? help · x close chat · ↑↓ select · esc back ",
+            " <-/> chat · ^v scroll · / search · n next running · x close · \
+               X clean · m merge · g/u group · t requests · d dump · o open · \
+               c autoclean · r rename · R AI-name · S usage · ? help · q/esc back ",
             DIM,
         )])
     };
@@ -135,7 +162,7 @@ fn draw_body(frame: &mut Frame, area: Rect, view: &MonitoringView) {
             ]));
             lines.push(Line::from(""));
             for (n, turn) in chat.turns.iter().enumerate() {
-                lines.extend(turn_lines(n + 1, turn));
+                lines.extend(turn_lines(n + 1, turn, view.show_requests));
             }
         }
     }
@@ -146,14 +173,41 @@ fn draw_body(frame: &mut Frame, area: Rect, view: &MonitoringView) {
     frame.render_widget(para, area);
 }
 
-/// One turn's content: a divider, then reasoning, answer, and tool calls.
-fn turn_lines(n: usize, turn: &ViewTurn) -> Vec<Line<'static>> {
+/// One turn's content: a divider, then (behind the `t` toggle) the request
+/// messages, reasoning, answer, and tool calls.
+fn turn_lines(n: usize, turn: &ViewTurn, show_requests: bool) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     let finish = turn.finish.as_deref().unwrap_or("");
     out.push(Line::from(vec![
         Span::styled(format!("── turn {n} "), DIM),
         Span::styled(finish.to_string(), DIM),
     ]));
+    if show_requests
+        && let Some(messages) = turn
+            .request
+            .as_ref()
+            .and_then(|r| r.get("messages"))
+            .and_then(Value::as_array)
+    {
+        out.push(Line::from(Span::styled(
+            "request:",
+            Style::new().fg(Color::Blue),
+        )));
+        for m in messages {
+            let role = m.get("role").and_then(Value::as_str).unwrap_or("?");
+            let text = match m.get("content") {
+                Some(Value::String(s)) => s.clone(),
+                Some(other) => other.to_string(),
+                None => String::new(),
+            };
+            for l in trunc(&text.replace('\n', " "), 200).lines() {
+                out.push(Line::from(Span::styled(
+                    format!("  {role}: {l}"),
+                    Style::new().fg(Color::DarkGray),
+                )));
+            }
+        }
+    }
     if !turn.reasoning.is_empty() {
         out.push(Line::from(Span::styled(
             "thinking:",
@@ -201,14 +255,32 @@ fn draw_usage(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
             Span::styled(format!("{:>12}", row.total.prompt), Style::default()),
             Span::styled(format!("{:>12}", row.total.generated), Style::default()),
         ]));
-        // The top model of the period, indented, for a quick "who spent it".
-        if let Some(top) = row.models.first() {
+        // A bar over the requests, scaled to the busiest period on screen.
+        let width = area.width.saturating_sub(46) as usize;
+        let peak = view
+            .usage_rows
+            .iter()
+            .map(|r| r.total.requests)
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let filled = if width > 0 {
+            (row.total.requests * width as u64 / peak).min(width as u64) as usize
+        } else {
+            0
+        };
+        lines.push(Line::from(vec![Span::styled(
+            format!("  {}", "█".repeat(filled)),
+            GOOD,
+        )]));
+        // Every model of the period, indented: the quick "who spent it".
+        for m in &row.models {
             lines.push(Line::from(vec![
-                Span::styled(format!("  {:<10}", trunc(&top.model, 10)), DIM),
+                Span::styled(format!("  {:<24}", trunc(&m.model, 24)), DIM),
                 Span::styled(
                     format!(
-                        "{} req · {} prompt · {} generated",
-                        top.requests, top.prompt, top.generated
+                        "{:>7} req · {:>9} prompt · {:>9} generated",
+                        m.requests, m.prompt, m.generated
                     ),
                     DIM,
                 ),
@@ -230,14 +302,25 @@ fn draw_help(frame: &mut Frame, area: Rect, _view: &mut MonitoringView) {
     let block = panel(" monitoring help · any key back ".to_string());
     frame.render_widget(block, area);
     let keys = [
-        ("↑ / ↓ / k / j", "select a chat"),
-        ("PgUp / PgDn", "scroll the conversation"),
-        ("Home / End", "top / bottom of the conversation"),
+        ("<- / >", "select a chat"),
+        ("^ / v", "scroll the conversation"),
+        ("PgUp / PgDn", "page through the conversation"),
+        ("Home / End", "top / follow the bottom"),
+        ("n", "jump to the next running chat"),
         ("/", "search (multi-word AND, !word excludes)"),
-        ("S", "toggle the usage dashboard"),
+        ("t", "show / hide the request sections"),
         ("x", "close the selected chat"),
+        ("X", "clean the finished chats"),
+        ("m", "merge into the chat on the left"),
+        ("g / u", "group under a marked parent / ungroup"),
+        ("d", "dump the chat to ~/chat-id-<id>.log"),
+        ("o", "open the transcript file in an editor"),
+        ("c", "toggle auto-clean of finished chats"),
+        ("r", "rename by hand"),
+        ("R", "ask a local model for a name"),
+        ("S", "the usage dashboard (<-/> changes the grain)"),
         ("?", "this help"),
-        ("esc", "back to the los main view"),
+        ("q / esc", "back to the los main view"),
     ];
     let mut lines: Vec<Line> = Vec::new();
     for (key, what) in keys {
@@ -277,6 +360,7 @@ mod tests {
                 backend: None,
                 turns: 2,
                 running: false,
+                source: None,
             },
             ViewMeta {
                 id: "chat_2".into(),
@@ -285,14 +369,18 @@ mod tests {
                 backend: None,
                 turns: 1,
                 running: true,
+                source: None,
             },
         ];
         v.detail = Some(ViewChat {
             id: "chat_1".into(),
             name: Some("first chat".into()),
             model: "Qwen3".into(),
+            transcript: None,
+            source: None,
             turns: vec![ViewTurn {
                 id: "t1".into(),
+                request: None,
                 reasoning: "hmm let me think".into(),
                 answer: "the answer text".into(),
                 tool_calls: vec![ViewToolCall {
@@ -375,6 +463,29 @@ mod tests {
         assert!(s.contains("period"), "the table header: {s}");
         assert!(s.contains("2026-12-22"), "the row period: {s}");
         assert!(s.contains("Qwen3"), "the top model: {s}");
+    }
+
+    #[test]
+    fn request_sections_follow_the_t_toggle() {
+        use serde_json::json;
+        let mut v = fixture();
+        v.detail.as_mut().unwrap().turns[0].request = Some(json!({"messages": [
+            {"role": "user", "content": "explain this repo"}
+        ]}));
+        let shown = screen(&mut v, 140, 30);
+        assert!(shown.contains("request:"), "t shows requests: {shown}");
+        assert!(shown.contains("user: explain this repo"), "{shown}");
+        v.show_requests = false;
+        let hidden = screen(&mut v, 140, 30);
+        assert!(!hidden.contains("request:"), "t hides requests: {hidden}");
+    }
+
+    #[test]
+    fn the_action_line_shows_over_the_daemon_status() {
+        let mut v = fixture();
+        v.action = "merged 3 turns into chat_1".into();
+        let s = screen(&mut v, 140, 30);
+        assert!(s.contains("merged 3 turns"), "{s}");
     }
 
     #[test]

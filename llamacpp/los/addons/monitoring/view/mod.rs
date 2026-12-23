@@ -28,7 +28,7 @@ mod draw;
 mod input;
 
 pub use draw::draw;
-pub use input::handle_key;
+pub use input::{handle_key, handle_mouse};
 
 /// How long a control-API call may take before the view gives up on it. The
 /// view polls about once a second, so a slow call must not stall the loop.
@@ -51,6 +51,10 @@ pub struct ViewMeta {
     pub turns: u32,
     #[serde(default)]
     pub running: bool,
+    /// The transcript file on disk, when the chat came from an agent tailer
+    /// (claude-code / codex); the `o` key opens it.
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -69,6 +73,9 @@ pub struct ViewTurn {
     #[serde(default)]
     #[allow(dead_code)] // staged: unwired (module header)
     pub id: String,
+    /// The request that led to this turn (its messages), shown behind `t`.
+    #[serde(default)]
+    pub request: Option<Value>,
     #[serde(default)]
     pub reasoning: String,
     #[serde(default)]
@@ -91,6 +98,12 @@ pub struct ViewChat {
     pub model: String,
     #[serde(default)]
     pub turns: Vec<ViewTurn>,
+    /// The plain-text render of the whole chat; `d` dumps it to a file.
+    #[serde(default)]
+    pub transcript: Option<String>,
+    /// The transcript file on disk, when the chat came from an agent tailer.
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -163,6 +176,27 @@ pub struct MonitoringView {
     pub dropped: u64,
     /// The last fetch error, shown in the status line; cleared on success.
     pub error: Option<String>,
+    /// The last action's message ("closed and forgot X", "merged 3 turns ..."),
+    /// shown in the header like sniff's status line. Empty when nothing
+    /// happened yet.
+    pub action: String,
+    /// Whether the body shows the request sections (`t` toggles). On by default.
+    pub show_requests: bool,
+    /// True while End holds the body at its bottom; any scroll-up cancels it.
+    pub follow: bool,
+    /// The daemon's auto-clean state (freshened from every reply).
+    pub auto_clean: bool,
+    /// The two-step group mark (`g`): the parent chat id, waiting for the
+    /// child to be selected before the second `g`.
+    pub group_mark: Option<String>,
+    /// The rename prompt (`r`): the buffer being typed. None when closed.
+    pub renaming: Option<String>,
+    /// The body pane's drawn height in rows, set on every draw: the page step,
+    /// so PgUp/PgDn always move one screenful (the los main list does the same).
+    pub page_h: Option<u16>,
+    /// The chat list's drawn area, set on every draw: mouse clicks hit-test
+    /// against it to pick a row.
+    pub list_area: Option<ratatui::layout::Rect>,
 }
 
 impl Default for MonitoringView {
@@ -189,6 +223,14 @@ impl MonitoringView {
             running: false,
             dropped: 0,
             error: None,
+            action: String::new(),
+            show_requests: true,
+            follow: false,
+            auto_clean: true,
+            group_mark: None,
+            renaming: None,
+            page_h: None,
+            list_area: None,
         }
     }
 
@@ -256,6 +298,9 @@ impl MonitoringView {
                 self.error = None;
                 self.running = v.get("running").and_then(|r| r.as_bool()).unwrap_or(false);
                 self.dropped = v.get("dropped").and_then(|d| d.as_u64()).unwrap_or(0);
+                if let Some(on) = v.get("auto_clean").and_then(Value::as_bool) {
+                    self.auto_clean = on;
+                }
                 if let Some(chats) = v.get("chats").and_then(|c| c.as_array()) {
                     self.metas = chats
                         .iter()
@@ -292,6 +337,24 @@ impl MonitoringView {
             }
             Ok(v) => self.error = Some(err_of(&v)),
             Err(_) => {} // a transient miss keeps the previous detail
+        }
+    }
+
+    /// Send one mutation (`do`) to the daemon and record its outcome in the
+    /// action line. The snapshot comes back with the reply, so a following
+    /// fetch is immediate; errors land in the action line, not the error slot
+    /// (the error slot means "the daemon is unreachable").
+    pub fn mutate(&mut self, req: Value) {
+        match api::call(&config::socket_path(), req, API_TIMEOUT) {
+            Ok(v) if ok(&v) => {
+                self.action = v
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+            }
+            Ok(v) => self.action = err_of(&v),
+            Err(e) => self.action = e,
         }
     }
 
