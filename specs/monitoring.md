@@ -5,9 +5,8 @@ los, its full content and tool calls, its search, and the usage dashboard —
 one view inside the los TUI, opened with **^M**. This spec is the source of
 truth; the code follows it.
 
-Monitoring replaces `~/dev/sniff_llms` (a standalone ngrep-based TUI). That
-repo is retired once this port lands; nothing here depends on it after the
-port.
+Monitoring replaces the standalone ngrep-based TUI `sniff_llms`, which is
+retired; nothing here depends on it.
 
 ## Why los, not ngrep
 

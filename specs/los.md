@@ -540,4 +540,4 @@ router itself is unaffected).
 | `_models.sh` (the id/status reader) | `los models` (daemon or direct) |
 | nvtop beside the menu | the GPU header in the TUI |
 | `framework-rgb@<user>.service` (the root daemon, `framework-ryzen/`) | the framework-rgb addon (`addons/framework-rgb/`) + the `los-rgb-helper` root write path (issue #5) |
-| `sniff_llms` (~/dev/sniff_llms, the ngrep traffic monitor) | the monitoring addon (`addons/monitoring/`, specs/monitoring.md): capture at the proxy instead of packets, ^M in the TUI, `los monitoring` on the CLI |
+| `sniff_llms` (the retired ngrep traffic monitor) | the monitoring addon (`addons/monitoring/`, specs/monitoring.md): capture at the proxy instead of packets, ^M in the TUI, `los monitoring` on the CLI |
