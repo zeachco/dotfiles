@@ -12,6 +12,8 @@
 
 use crate::addons::monitoring::domain::{chat::Chat, json, subagent, text, turn::Turn, wire};
 use crate::capture::CaptureRecord;
+
+use super::agents::Reply;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -135,6 +137,74 @@ impl Store {
         }
         let mut buf = String::from_utf8_lossy(body).into_owned();
         wire::extract_objects(&mut buf)
+    }
+
+    /// Fold agent-transcript replies into a chat, keyed by its session id
+    /// (kept in the chat's `thread` identity). A reply whose id differs from
+    /// the last turn's opens a new turn; the same id fills the last one. This
+    /// is the transcript counterpart of `ingest`: claude-code and codex write
+    /// their conversations to disk and los's proxy cannot see that TLS traffic,
+    /// so the tailers parse the files into `Reply`s. Mirrors sniff's
+    /// apply_reply / apply_codex_reply.
+    pub(crate) fn ingest_transcript(
+        &mut self,
+        session_id: &str,
+        model: &str,
+        backend: &str,
+        name: Option<&str>,
+        replies: Vec<Reply>,
+    ) {
+        let Some(first) = replies.first() else {
+            return; // nothing to fold in
+        };
+        // The session id is the chat's stable identity; the turns keep their
+        // own reply ids for the continue-or-open rule below.
+        let index = match self
+            .chats
+            .iter()
+            .position(|c| c.thread.as_deref() == Some(session_id))
+        {
+            Some(i) => i,
+            None => {
+                let mut chat = Chat::new(
+                    first.id.clone(),
+                    Some(first.request.clone()),
+                    model.to_string(),
+                    "agent".to_string(),
+                    Some(session_id.to_string()),
+                    None,
+                );
+                chat.backend = Some(backend.to_string());
+                if let Some(n) = name {
+                    chat.name = Some(n.to_string());
+                }
+                self.place_chat(chat, None)
+            }
+        };
+        let chat = &mut self.chats[index];
+        chat.last_activity = Instant::now();
+        if !model.is_empty() {
+            chat.model = model.to_string();
+        }
+        if let Some(n) = name {
+            chat.name = Some(n.to_string());
+        }
+        for reply in replies {
+            let opens_turn = chat.turns.last().map(|t| t.id != reply.id).unwrap_or(true);
+            if opens_turn {
+                chat.turns
+                    .push(Turn::new(reply.id.clone(), Some(reply.request.clone())));
+            }
+            let turn = chat.turns.last_mut().expect("a chat has a turn");
+            turn.reasoning = reply.reasoning;
+            turn.answer = reply.answer;
+            turn.tool_calls = reply.tool_calls;
+            turn.usage = reply.usage;
+            if let Some(stop) = reply.stop {
+                turn.finish = Some(stop);
+            }
+        }
+        self.enforce_caps();
     }
 
     /// A response id seen for the first time: continue an existing chat, or
@@ -519,6 +589,79 @@ mod tests {
 
     fn answer_resp(id: &str, text: &str) -> Value {
         json!({"id": id, "model": "Qwen3", "choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": "stop"}]})
+    }
+
+    fn reply(id: &str, answer: &str) -> Reply {
+        let mut r = Reply::new(id);
+        r.answer = answer.to_string();
+        r
+    }
+
+    #[test]
+    fn transcript_replies_build_one_chat_with_turns() {
+        let mut store = Store::new();
+        store.ingest_transcript(
+            "sess-1",
+            "claude-x",
+            "anthropic",
+            Some("my chat"),
+            vec![reply("msg_1", "first"), reply("msg_2", "second")],
+        );
+        assert_eq!(store.len(), 1);
+        let chat = store
+            .chat("msg_1")
+            .expect("the chat, keyed by its first reply id");
+        assert_eq!(chat.turns.len(), 2);
+        assert_eq!(chat.turns[0].answer, "first");
+        assert_eq!(chat.turns[1].answer, "second");
+        assert_eq!(chat.name.as_deref(), Some("my chat"));
+        assert_eq!(chat.backend.as_deref(), Some("anthropic"));
+    }
+
+    #[test]
+    fn feeding_the_same_session_again_updates_the_same_chat() {
+        let mut store = Store::new();
+        store.ingest_transcript("sess-1", "m", "anthropic", None, vec![reply("msg_1", "a")]);
+        store.ingest_transcript("sess-1", "m", "anthropic", None, vec![reply("msg_2", "b")]);
+        assert_eq!(store.len(), 1, "one chat per session id");
+        let chat = store.chat("msg_1").unwrap();
+        assert_eq!(chat.turns.len(), 2);
+    }
+
+    #[test]
+    fn a_reply_with_the_last_id_fills_that_turn_not_a_new_one() {
+        let mut store = Store::new();
+        store.ingest_transcript("s", "m", "anthropic", None, vec![reply("msg_1", "partial")]);
+        store.ingest_transcript(
+            "s",
+            "m",
+            "anthropic",
+            None,
+            vec![reply("msg_1", "complete")],
+        );
+        let chat = store.chat("msg_1").unwrap();
+        assert_eq!(chat.turns.len(), 1);
+        assert_eq!(chat.turns[0].answer, "complete");
+    }
+
+    #[test]
+    fn tool_calls_and_usage_land_on_the_turn() {
+        use crate::addons::monitoring::domain::turn::ToolCall;
+        let mut store = Store::new();
+        let mut r = Reply::new("msg_1");
+        r.tool_calls = vec![ToolCall {
+            id: "t1".into(),
+            name: "bash".into(),
+            arguments: "{}".into(),
+        }];
+        r.usage = Some(json!({"input_tokens": 5}));
+        r.stop = Some("end_turn".into());
+        store.ingest_transcript("s", "m", "anthropic", None, vec![r]);
+        let chat = store.chat("msg_1").unwrap();
+        assert_eq!(chat.turns[0].tool_calls.len(), 1);
+        assert_eq!(chat.turns[0].tool_calls[0].name, "bash");
+        assert_eq!(chat.turns[0].finish.as_deref(), Some("end_turn"));
+        assert!(chat.turns[0].usage.is_some());
     }
 
     #[test]

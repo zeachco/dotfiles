@@ -22,16 +22,25 @@ use serde_json::{Value, json};
 use crate::addons::HardwareAddon;
 use crate::capture;
 
+pub mod agents;
+pub mod namer;
 pub mod store;
 pub mod usage;
 
 use super::domain::{chat::Chat, transcript};
 use crate::api;
+use agents::{claudecode, codex};
+use namer::{name_prompt, namer_config, run_namer};
 use store::{ChatMeta, Store};
 use usage::{Grain, Usage};
 
 /// How often the persister thread writes the usage TSV (when it changed).
 const PERSIST_SECS: u64 = 30;
+
+/// How often the agent scan thread sweeps the claude-code and codex
+/// transcripts. Both write every few seconds while an agent works, so a sweep
+/// a second keeps the chats fresh without costing anything when idle.
+const AGENT_SCAN_SECS: u64 = 1;
 
 /// The monitoring addon: owns the chat store and the usage accumulator, and
 /// feeds them from the capture queue.
@@ -111,6 +120,11 @@ impl MonitoringAddon {
     /// Apply one mutation (`do`), then reply with the fresh snapshot.
     fn mutate(&self, action: &str, req: &Value) -> Value {
         let id = req.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        // Naming asks a local model, so it runs without the store lock held
+        // (the lock would otherwise block the consumer for the whole answer).
+        if action == "name" {
+            return self.name_chat(id);
+        }
         let mut store = self.lock_store();
         match action {
             "close" => store.close(id),
@@ -135,6 +149,26 @@ impl MonitoringAddon {
 
     fn lock_store(&self) -> std::sync::MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Name one chat with a local model (the `name` op): build the prompt from
+    /// the chat, ask the namer endpoint, and store the name. Runs on the caller's
+    /// thread without the store lock; the view waits for the reply.
+    fn name_chat(&self, id: &str) -> Value {
+        let (url, model) = namer_config();
+        let prompt = match self.lock_store().chat(id) {
+            Some(chat) => name_prompt(chat),
+            None => return api::error_reply(format!("no chat with id {id}")),
+        };
+        match run_namer(&url, &model, &prompt) {
+            Ok(name) => {
+                let mut store = self.lock_store();
+                store.rename(id, &name);
+                json!({"ok": true, "id": id, "name": name,
+                       "chats": Self::snapshot_chats(&store)})
+            }
+            Err(e) => api::error_reply(e),
+        }
     }
 
     fn snapshot_chats(store: &Store) -> Vec<Value> {
@@ -239,10 +273,36 @@ impl HardwareAddon for MonitoringAddon {
             u.save(true);
         });
 
+        // The agent scanner: sweeps the claude-code and codex transcripts on a
+        // timer, folding what they wrote into the store. Both CLIs talk TLS
+        // straight to Anthropic / OpenAI, so los's proxy never sees them; this
+        // is the only way to watch them (specs/monitoring.md). Bounded by the
+        // running flag, so `stop` ends it within a second.
+        let agent_store = self.store.clone();
+        let agent_running = self.running.clone();
+        let agents = std::thread::spawn(move || {
+            let mut claude = claudecode::Scanner::new();
+            let mut codex_scanner = codex::Scanner::new();
+            while agent_running.load(Ordering::Relaxed) {
+                for _ in 0..AGENT_SCAN_SECS {
+                    if !agent_running.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                if !agent_running.load(Ordering::Relaxed) {
+                    break;
+                }
+                let mut store = agent_store.lock().unwrap_or_else(|e| e.into_inner());
+                claude.scan(&mut store);
+                codex_scanner.scan(&mut store);
+            }
+        });
+
         self.threads
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .extend([consumer, persister]);
+            .extend([consumer, persister, agents]);
         Ok(())
     }
 
