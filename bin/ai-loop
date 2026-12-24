@@ -232,8 +232,8 @@ def fetch_trusted_issues():
             continue
         number = issue.get("number")
         title = str(issue.get("title", ""))
-        labels = [str(l.get("name", "")) for l in issue.get("labels") or []
-                  if isinstance(l, dict)]
+        labels = [str(label.get("name", "")) for label in issue.get("labels") or []
+                  if isinstance(label, dict)]
         assignees = [str(a.get("login", "")) for a in issue.get("assignees") or []
                      if isinstance(a, dict)]
         status = issue.get("status")
