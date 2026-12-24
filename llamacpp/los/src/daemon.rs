@@ -569,6 +569,7 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
             "addon" => op_addon(&d, &req),
             "overlay" => op_overlay(&d, &req),
             "monitoring" => op_monitoring(&d, &req),
+            "voice" => op_voice(&d, &req),
             _ => api::error_reply(format!("unknown op: {op}")),
         }
     }
@@ -662,6 +663,22 @@ fn op_monitoring(d: &Daemon, req: &Value) -> Value {
         }
     }
     api::error_reply("monitoring is not compiled into this build")
+}
+
+/// The voice addon's control surface (`los voice`, specs/voice.md): route the
+/// request to the addon named "voice" and reply with whatever it returns.
+/// When the addon is not compiled in (the feature is off), say so -- the CLI
+/// reports the error, never a crash.
+fn op_voice(d: &Daemon, req: &Value) -> Value {
+    for addon in d.addons.iter() {
+        if addon.name() == "voice" {
+            return match addon.api(req) {
+                Some(reply) => reply,
+                None => api::error_reply("the voice addon is off"),
+            };
+        }
+    }
+    api::error_reply("no addon 'voice' in this build")
 }
 
 /// Push one overlay event to every compiled-in addon (`los overlay <event>`).

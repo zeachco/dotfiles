@@ -207,6 +207,29 @@ and a usage dashboard — one fullscreen view inside the TUI, opened with **^M**
 - Tests: `cargo test --features monitoring` (domain parsing, the store, the
   tailers against fixture transcripts, and the view's rendering).
 
+## voice (the speak path)
+
+The `voice` addon (specs/voice.md, slice 1) moves the *speak* path out of
+`bin/ai-say` and into the daemon: one Kokoro socket speak (float32 PCM back,
+played through pw-play on Linux, a WAV-wrapped afplay on macOS), the
+system-TTS fallback (`say` / `espeak-ng` / `espeak`) when Kokoro cannot
+speak, and the spoke-file stamp (`audio-mode.spoke`) that `voice.ts` reads
+for the reply window — the same contract `ai-say` keeps.
+
+- Feature `voice`: no hardware, no new dependencies. It degrades at runtime
+  (no Kokoro → system TTS), and build-lib.sh drops the addon at build time
+  when it does not compile — a broken voice build never sinks the daemon.
+- api surface: `{"op":"voice","action":"status"}` (the Kokoro state plus the
+  fallback binary) and `{"op":"voice","action":"speak","text":...}` with an
+  optional `voice` and `allow_load` (default false).
+- The gate: a speak only loads Kokoro when the request is explicit
+  (`allow_load`, which `los voice speak` sets), mirroring `KOKORO_ALLOW_LOAD`
+  — never load a model just to speak; the RAM budget belongs to the router.
+- CLI: `los voice [status|speak TEXT]`. Runtime toggle: the usual
+  `los addon voice off/on`.
+- Tests: `cargo test --features voice` (the WAV header, the fallback
+  selection, the spoke-path rule, the request builder).
+
 ## Privileges
 
 The daemon runs as the user. Some hardware needs root to write:

@@ -86,6 +86,9 @@ usage: los [command]
   snapshot         record what is resident right now
   tts [status|load|unload|speak TEXT]
                    the resident Kokoro TTS (kokoro-tts.service)
+  voice [status|speak TEXT]
+                   the voice addon's speak path: Kokoro when loaded (or when
+                   the request allows the load), system TTS otherwise
   serve [args]     run the router in the FOREGROUND (dev tool)
   herdr startup    the herdr plugin's once-per-session hook
   addons           list the compiled-in addons and their state (on/off)
@@ -118,6 +121,7 @@ fn main() {
         Some("restart") => cli::restart(&args[1..]),
         Some("snapshot") => cli::snapshot(&args[1..]),
         Some("tts") => cli::tts_cmd(&args[1..]),
+        Some("voice") => cli::voice_cmd(&args[1..]),
         Some("serve") => serve::run(&args[1..]),
         Some("herdr") => cli::herdr_cmd(&args[1..]),
         Some("addons") => cli::addons(&args[1..]),

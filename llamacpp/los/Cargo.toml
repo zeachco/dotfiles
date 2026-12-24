@@ -14,6 +14,11 @@ echo = []
 # usage stores, the control API, the `los monitoring` CLI and the TUI view.
 # No new dependencies.
 monitoring = []
+# The voice addon (specs/voice.md): the speak path -- Kokoro socket speak,
+# system-TTS fallback, spoke stamp. No hardware and no new dependencies: it
+# degrades at runtime (no Kokoro -> system TTS), and build-lib.sh drops it at
+# build time when it does not compile.
+voice = []
 
 [dependencies]
 libc = "0.2.191"

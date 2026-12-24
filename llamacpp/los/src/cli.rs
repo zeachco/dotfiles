@@ -912,6 +912,88 @@ pub fn tts_cmd(args: &[String]) -> i32 {
     }
 }
 
+// ---- voice ---------------------------------------------------------------------------
+
+/// `los voice [status|speak TEXT]`: the voice addon's speak path (specs/voice.md).
+/// Both verbs go through the daemon; the addon owns the Kokoro gate, the
+/// system-TTS fallback and the spoke stamp.
+pub fn voice_cmd(args: &[String]) -> i32 {
+    match args.first().map(|s| s.as_str()) {
+        Some("status") => {
+            match call(json!({"op": "voice", "action": "status"}), Duration::from_secs(5)) {
+                Ok(v) if api::is_ok(&v) => {
+                    let state = match v.get("tts") {
+                        None | Some(Value::Null) => "no daemon".to_string(),
+                        Some(t) => {
+                            let loaded = t.get("loaded").and_then(|b| b.as_bool()).unwrap_or(false);
+                            let busy = t.get("busy").and_then(|b| b.as_u64()).unwrap_or(0);
+                            if busy > 0 {
+                                "loaded (busy)".to_string()
+                            } else if loaded {
+                                "loaded".to_string()
+                            } else {
+                                "unloaded".to_string()
+                            }
+                        }
+                    };
+                    let fb = v.get("fallback").and_then(|f| f.as_str()).unwrap_or("none");
+                    println!("kokoro {state}  fallback {fb}");
+                    0
+                }
+                Ok(v) => {
+                    eprintln!("los voice: {}", api::err_of(&v));
+                    1
+                }
+                Err(e) => {
+                    eprintln!("los voice: the daemon is not running ({e})");
+                    1
+                }
+            }
+        }
+        Some("speak") => {
+            let text = &args[1..];
+            if text.is_empty() {
+                eprintln!("los voice speak TEXT");
+                return 1;
+            }
+            // An explicit "speak now" from a human: the model may load, the
+            // same rule `los tts speak` follows.
+            let req = json!({"op": "voice", "action": "speak", "text": text.join(" "), "allow_load": true});
+            // 130 s: a cold model load takes seconds, and the addon's own
+            // read timeout is 120 s.
+            match call(req, Duration::from_secs(130)) {
+                Ok(v) if api::is_ok(&v) => {
+                    let via = v.get("via").and_then(|s| s.as_str()).unwrap_or("?");
+                    match v.get("fallback_reason").and_then(|s| s.as_str()) {
+                        Some(r) => println!("spoke via {via} ({r})"),
+                        None => println!("spoke via {via}"),
+                    }
+                    0
+                }
+                Ok(v) => {
+                    eprintln!("los voice: {}", api::err_of(&v));
+                    1
+                }
+                Err(e) => {
+                    eprintln!("los voice: the daemon is not running ({e})");
+                    1
+                }
+            }
+        }
+        Some("-h") | Some("--help") => {
+            println!(
+                "los voice [status|speak TEXT]   the voice addon's speak path (Kokoro, system-TTS fallback)"
+            );
+            0
+        }
+        _ => {
+            eprintln!("los voice: unknown action {}", args.first().map(|s| s.as_str()).unwrap_or(""));
+            eprintln!("usage: los voice [status|speak TEXT]");
+            1
+        }
+    }
+}
+
 // ---- herdr --------------------------------------------------------------------------
 
 pub fn herdr_cmd(args: &[String]) -> i32 {

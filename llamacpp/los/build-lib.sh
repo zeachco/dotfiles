@@ -29,12 +29,12 @@ LOS_BUILD_FEATURES=""
 LOS_BUILD_DROPPED=""
 
 los_default_features() {
-    # The feature set every box attempts. monitoring needs no hardware (it
-    # degrades at runtime, not at compile time), so it is always attempted;
-    # build-lib.sh drops a feature that does not compile.
+    # The feature set every box attempts. monitoring and voice need no
+    # hardware (they degrade at runtime, not at compile time), so they are
+    # always attempted; build-lib.sh drops a feature that does not compile.
     # framework-rgb needs framework_tool: it is attempted only where the tool
     # is on PATH -- the addon would fail to find its hardware otherwise.
-    _los_df="monitoring"
+    _los_df="monitoring voice"
     command -v framework_tool >/dev/null 2>&1 && _los_df="$_los_df framework-rgb"
     printf '%s' "$_los_df"
 }

@@ -6,6 +6,20 @@ is the source of truth; the code follows it, and changes to the voice system sta
 
 **Status: draft for review. Not implemented yet.**
 
+> **Decision (2026-12-24): voice starts inside `los`, as an addon behind a
+> `voice` feature.** This resolves the "separate binary or a los feature?"
+> question below. The reasoning: the addon API already has a control surface
+> (`{"op":"voice",...}` fits `HardwareAddon::api`), `los` already owns the Kokoro
+> socket client (`src/tts.rs`), and a compile-time feature is now a safe unit:
+> `build-lib.sh` degrades the feature set, so a box where the voice addon does
+> not compile simply drops it and builds the rest (the rule: an addon that fails
+> to compile on a machine is disabled there, not fatal). The daemon keeps its
+> shape — one process, no input loop — because slice 1 is the *speak* path only.
+> The conductor vision below (listening, wake routing, TUI, volume) stays the
+> target; the addon is its first step. The mic/listen half may still want an
+> input loop the daemon lacks, and that is when "separate process" reopens —
+> for the mic, not the speaker.
+
 **Approach: conductor.** The Rust binary is the single app you run and control. The two
 heavy pieces — Whisper transcription and Kokoro speech — stay Python models that the
 conductor drives as backends. A full Rust port (whisper.cpp, Kokoro ONNX) is a later
@@ -94,6 +108,24 @@ micd has today.
 
 ### Proposed layout
 
+Voice starts as an addon in the `los` crate (decision above), not a separate
+binary:
+
+```
+llamacpp/los/
+  addons/voice/          the voice addon: feature `voice`; slice 1 is the
+                         speak path (Kokoro socket client via src/tts.rs,
+                         system-TTS fallback, spoke stamp).
+                         api(): {"op":"voice", action: speak|status}
+  src/tts.rs             already there: the Kokoro socket path + status
+  src/cli.rs             `los voice` verb
+  build-lib.sh           compiles the addon when it can; drops it when it
+                         cannot — a broken voice build never sinks the daemon
+```
+
+The standalone layout below stays the target for the *listening* half (the
+conductor), to be revisited when that slice is designed:
+
 ```
 voice/                        (or a los feature — see Open questions)
   Cargo.toml
@@ -113,18 +145,49 @@ voice/                        (or a los feature — see Open questions)
 Dependencies, on purpose: `serde`, `serde_json`, `ratatui` (with crossterm), `libc`. No
 async runtime — the tick is a handful of small socket reads, the los model.
 
+## Slice 1: the speak path (what gets built first)
+
+The `voice` addon's first slice moves the *speak* path out of `bin/ai-say`
+(Python) and into the daemon, behind the `voice` feature:
+
+- `addons/voice/` with an `api()` surface: `{"op":"voice","action":"speak",...}`
+  and `status`.
+- Speak: one connection to the Kokoro socket (`src/tts.rs` owns the path rules),
+  float32 PCM back, played through a player child — pw-play on Linux; a
+  WAV-wrapped `afplay` on macOS. Today's `ai-say` dies on macOS because it only
+  knows pw-play; the addon must not repeat that.
+- Gate: speak only when Kokoro is already loaded, unless the request is
+  explicit (`los voice speak`), mirroring `KOKORO_ALLOW_LOAD`. Never load a
+  model just to speak — the RAM budget belongs to the router.
+- Fallback when Kokoro cannot speak: `say` (macOS), else `espeak-ng`, else
+  `espeak`.
+- Stamp the spoke file (`$XDG_RUNTIME_DIR/audio-mode.spoke`, else
+  `~/.cache/voice/audio-mode.spoke`) after speech ends — `voice.ts` reads it for
+  the reply window. Same contract as `ai-say` today.
+- CLI: `los voice [speak TEXT...|status]`.
+- Not in slice 1: ducking (the pactl/pw-play volume dance — slice 2), the mic
+  and listen path, the control API's set/listen/unlisten/mute ops. `bin/ai-say`
+  keeps working until slice 2 flips the `say` tool over to `los voice speak`.
+
+Because the feature is compile-time and `build-lib.sh` degrades, a box where
+the voice addon does not compile drops the addon at build time and keeps
+`ai-say` as the speaker; a box that builds it gets the daemon path. No runtime
+flag, no dead config.
+
 ## Migration (incremental)
 
-1. Build the conductor daemon + control API; it supervises the existing `listen` and
-   Kokoro backends. Nothing is removed yet.
-2. Move the wake/routing logic from `micd` into the conductor.
-3. Move volume (ducking + echo guard) from `ai-say` + `say.ts` into the conductor.
-4. Build the TUI.
-5. Switch `voice.ts` and `say.ts` to the conductor's control API.
+1. Build the `voice` addon in `los` (slice 1 above): speak path, status,
+   fallback, spoke stamp, `los voice` CLI. Nothing is removed yet.
+2. Flip the clients: the `say` tool and `converse` call `los voice speak`;
+   ducking ports into the addon; `ai-say` becomes a shim, then goes away.
+3. Move the wake/routing logic from `micd` into the voice path (conductor slice).
+4. Move volume (ducking + echo guard) from `ai-say` + `say.ts` into the voice
+   path.
+5. Build the TUI surface (los's TUI or the conductor's, per the open question).
 6. Retire `micd` and the coordination files. The backends stay.
 
-Each step leaves the system working; an old piece is removed only after the conductor
-covers it.
+Each step leaves the system working; an old piece is removed only after the new
+path covers it.
 
 ## Non-goals (for now)
 
@@ -136,10 +199,13 @@ covers it.
 ## Open questions
 
 - **Name.** los is "llama.cpp OS". What is this? Working title: the voice conductor.
-- **Separate binary or a los feature?** los already has a Kokoro client, a TUI, and a
-  control API. The conductor could be its own binary (this spec assumes) or a los addon /
-  mode. Decide before the layout is fixed.
+- ~~**Separate binary or a los feature?**~~ **Resolved 2026-12-24: a los addon**
+  (see the decision at the top). Slice 1 is the speak path; the daemon keeps its
+  no-input-loop shape. The question reopens for the mic/listen half, if that
+  slice needs an input loop the daemon does not have.
 - **Mic capture.** The conductor delegates capture to `listen` / ffmpeg for now. Owning
   capture in Rust is a later option.
-- **`ai-say`'s fate.** Does it become a thin client of the conductor, or stay as the
-  fallback path for when the conductor is down?
+- ~~**`ai-say`'s fate.**~~ **Decided: a thin client, then gone.** Slice 2 flips
+  the `say` tool to `los voice speak` and ports ducking; `ai-say` becomes a shim
+  and then goes away. Until then it stays the speaker on boxes that did not
+  build the voice addon.
