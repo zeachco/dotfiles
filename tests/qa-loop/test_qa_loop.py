@@ -26,10 +26,12 @@ case "$1 $2" in
   "api user")
     [ -n "${QA_FAKE_GH_AUTH_FAIL:-}" ] && exit 1
     echo octocat ;;
+  "repo view")
+    echo "acme/widgets" ;;
   "label list")
     for l in ${QA_FAKE_GH_LABELS-qa bug}; do echo "$l"; done ;;
-  "issue list")
-    echo "#1 Login form fails silently" ;;
+  "api repos/"*)
+    echo '[{"number":1,"title":"Login form fails silently","labels":[{"name":"qa"}],"assignees":[],"status":{"name":"Todo"}}]' ;;
 esac
 exit 0
 """
@@ -225,6 +227,9 @@ class GateTest(LoopTest):
         app.setup()
         self.assertIn("QA queue", app.issue_block)
         self.assertIn("#1 Login form fails silently", app.issue_block)
+        # The framing carries the issue status rules (In progress / Done).
+        self.assertIn('-f status="In progress"', app.issue_block)
+        self.assertIn('-f status="Done"', app.issue_block)
         # The qa label already exists in the fake, so nothing was created.
         self.assertNotIn("label create", self.gh_calls(log))
 

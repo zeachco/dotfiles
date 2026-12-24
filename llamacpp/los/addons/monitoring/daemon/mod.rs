@@ -22,16 +22,25 @@ use serde_json::{Value, json};
 use crate::addons::HardwareAddon;
 use crate::capture;
 
+pub mod agents;
+pub mod namer;
 pub mod store;
 pub mod usage;
 
-use super::domain::{chat::Chat, transcript};
+use super::domain::{chat::Chat, transcript, turn::SegKind};
 use crate::api;
+use agents::{claudecode, codex};
+use namer::{name_prompt, namer_config, run_namer};
 use store::{ChatMeta, Store};
 use usage::{Grain, Usage};
 
 /// How often the persister thread writes the usage TSV (when it changed).
 const PERSIST_SECS: u64 = 30;
+
+/// How often the agent scan thread sweeps the claude-code and codex
+/// transcripts. Both write every few seconds while an agent works, so a sweep
+/// a second keeps the chats fresh without costing anything when idle.
+const AGENT_SCAN_SECS: u64 = 1;
 
 /// The monitoring addon: owns the chat store and the usage accumulator, and
 /// feeds them from the capture queue.
@@ -40,6 +49,33 @@ pub struct MonitoringAddon {
     usage: Arc<Mutex<Usage>>,
     running: Arc<AtomicBool>,
     threads: Mutex<Vec<JoinHandle<()>>>,
+    /// The router's live pulse for the view's dashboard band, refreshed every
+    /// tick: throughput, its history, and one row per model. The daemon owns
+    /// the snapshot; the addon only keeps the slice the band draws, so the
+    /// view never polls the router itself (the addon rule).
+    band: Arc<Mutex<Band>>,
+}
+
+/// How many throughput samples the sparkline keeps.
+const BAND_HISTORY: usize = 60;
+
+/// The dashboard band's data: one refresh per tick, cheap to build.
+#[derive(Default)]
+pub struct Band {
+    pub tok_s: Option<f64>,
+    pub history: Vec<f64>,
+    pub rows: Vec<BandRow>,
+}
+
+/// One model's row in the band: its id, state, slot meter when probed, and
+/// context window when known.
+#[derive(Clone)]
+pub struct BandRow {
+    pub id: String,
+    pub state: String,
+    pub busy: Option<usize>,
+    pub total: Option<usize>,
+    pub n_ctx: Option<i64>,
 }
 
 impl MonitoringAddon {
@@ -49,6 +85,7 @@ impl MonitoringAddon {
             usage: Arc::new(Mutex::new(Usage::default())),
             running: Arc::new(AtomicBool::new(false)),
             threads: Mutex::new(Vec::new()),
+            band: Arc::new(Mutex::new(Band::default())),
         }
     }
 
@@ -67,12 +104,14 @@ impl MonitoringAddon {
             "status" => {
                 let store = self.lock_store();
                 json!({"ok": true, "running": running, "chats": store.len(),
-                       "dropped": capture::dropped(), "status": store.status()})
+                       "dropped": capture::dropped(), "status": store.status(),
+                       "band": Self::band_json(&self.band)})
             }
             "snapshot" => {
                 let store = self.lock_store();
                 json!({"ok": true, "chats": Self::snapshot_chats(&store),
-                       "running": running, "dropped": capture::dropped()})
+                       "running": running, "dropped": capture::dropped(),
+                       "band": Self::band_json(&self.band)})
             }
             "chat" => {
                 let id = req.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -91,8 +130,22 @@ impl MonitoringAddon {
                     "all" | "forever" => Grain::All,
                     _ => Grain::Day,
                 };
+                // The view's model column sends the deselected names; an empty
+                // (or missing) list shows every model.
+                let off: BTreeSet<String> = req
+                    .get("off")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let mut usage = self.usage.lock().unwrap_or_else(|e| e.into_inner());
-                let rows = usage.rows(grain, &BTreeSet::new());
+                let rows = usage.rows(grain, &off);
+                let summary = usage.summary(grain, &off);
+                let models = usage.models();
                 let rows: Vec<Value> = rows
                     .iter()
                     .map(|r| {
@@ -102,7 +155,12 @@ impl MonitoringAddon {
                                    .collect::<Vec<_>>()})
                     })
                     .collect();
-                json!({"ok": true, "grain": grain_s, "rows": rows})
+                json!({"ok": true, "grain": grain_s, "rows": rows,
+                       "models": models,
+                       "summary": {"total": Self::counts_json(&summary.total),
+                                    "since": summary.since,
+                                    "days": summary.days,
+                                    "mean": summary.mean.as_ref().map(Self::counts_json)}})
             }
             other => api::error_reply(format!("unknown monitoring request: {other}")),
         }
@@ -111,10 +169,22 @@ impl MonitoringAddon {
     /// Apply one mutation (`do`), then reply with the fresh snapshot.
     fn mutate(&self, action: &str, req: &Value) -> Value {
         let id = req.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        // Naming asks a local model and can take half a minute: it runs on its
+        // own thread and replies immediately (specs/monitoring.md, the R key).
+        if action == "name" {
+            return self.name_chat(id);
+        }
         let mut store = self.lock_store();
         match action {
             "close" => store.close(id),
             "clean" => store.clean_finished(),
+            "autoclean" => {
+                let on = req
+                    .get("on")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(!store.auto_clean);
+                store.auto_clean = on;
+            }
             "rename" => {
                 let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 store.rename(id, name);
@@ -130,11 +200,43 @@ impl MonitoringAddon {
             "ungroup" => store.ungroup(id),
             other => return api::error_reply(format!("unknown monitoring action: {other}")),
         }
-        json!({"ok": true, "chats": Self::snapshot_chats(&store), "status": store.status()})
+        json!({"ok": true, "chats": Self::snapshot_chats(&store),
+                       "running": self.running.load(Ordering::Relaxed),
+                       "dropped": capture::dropped(),
+                       "auto_clean": store.auto_clean,
+                       "status": store.status()})
     }
 
     fn lock_store(&self) -> std::sync::MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Name one chat with a local model (the R key / `name` op): build the
+    /// prompt now, ask the namer endpoint on a background thread, and reply at
+    /// once -- the answer can take ~30 s, far past any client's patience. When
+    /// it arrives the chat is renamed; the view sees the fresh name on its next
+    /// poll. A failure writes a line to the store's status instead.
+    fn name_chat(&self, id: &str) -> Value {
+        let (url, model) = namer_config();
+        let prompt = match self.lock_store().chat(id) {
+            Some(chat) => name_prompt(chat),
+            None => return api::error_reply(format!("no chat with id {id}")),
+        };
+        let store = self.store.clone();
+        let thread_id = id.to_string();
+        let reply_model = model.clone();
+        std::thread::spawn(move || match run_namer(&url, &model, &prompt) {
+            Ok(name) => {
+                let mut store = store.lock().unwrap_or_else(|e| e.into_inner());
+                store.rename(&thread_id, &name);
+            }
+            Err(e) => {
+                let mut store = store.lock().unwrap_or_else(|e| e.into_inner());
+                store.note_status(format!("ai-name failed: {e}"));
+            }
+        });
+        json!({"ok": true, "id": id, "naming": reply_model,
+               "status": format!("ai-naming {id} with {reply_model}")})
     }
 
     fn snapshot_chats(store: &Store) -> Vec<Value> {
@@ -144,9 +246,20 @@ impl MonitoringAddon {
             .map(|m: &ChatMeta| {
                 json!({"id": m.id, "name": m.name, "model": m.model, "backend": m.backend,
                        "parent": m.parent, "turns": m.turns, "running": m.running,
-                       "cleanable": m.cleanable})
+                       "cleanable": m.cleanable,
+                       "source": m.source.as_deref().map(|p| p.display().to_string())})
             })
             .collect()
+    }
+
+    /// The band as JSON: throughput, its history, and the model rows.
+    fn band_json(band: &Mutex<Band>) -> Value {
+        let band = band.lock().unwrap_or_else(|e| e.into_inner());
+        json!({"tok_s": band.tok_s, "history": band.history,
+               "rows": band.rows.iter()
+                   .map(|r| json!({"id": r.id, "state": r.state, "busy": r.busy,
+                                   "total": r.total, "n_ctx": r.n_ctx}))
+                   .collect::<Vec<_>>()})
     }
 
     fn counts_json(c: &usage::Counts) -> Value {
@@ -161,14 +274,32 @@ impl MonitoringAddon {
             .iter()
             .map(|t| {
                 json!({"id": t.id, "reasoning": t.reasoning, "answer": t.answer,
+                       "request": t.request,
                        "tool_calls": t.tool_calls.iter()
                            .map(|tc| json!({"id": tc.id, "name": tc.name, "arguments": tc.arguments}))
+                           .collect::<Vec<_>>(),
+                       // The timeline pane's raw material: one entry per run of
+                       // output, with the character count (token estimate at 4
+                       // chars/token) and the wall-clock seconds it took.
+                       "segments": t.segments.iter()
+                           .map(|sg| json!({"kind": match sg.kind {
+                               SegKind::Thinking => "thinking",
+                               SegKind::Answer => "answer",
+                               SegKind::Tool => "tool",
+                               SegKind::Encrypted => "encrypted",
+                           },
+                           "chars": sg.chars, "secs": sg.secs(),
+                           "tool": sg.tool_call.and_then(|i| t.tool_calls.get(i))
+                               .map(|tc| tc.name.clone())}))
                            .collect::<Vec<_>>(),
                        "finish": t.finish, "usage": t.usage})
             })
             .collect();
         json!({"id": c.id(), "name": c.name, "model": c.model, "backend": c.backend,
-               "parent": c.parent, "turns": turns, "transcript": transcript::render_chat(c)})
+               "parent": c.parent, "turns": turns,
+               "chunks": c.chunks(), "finish": c.finish(),
+               "transcript": transcript::render_chat(c),
+               "source": c.source.as_deref().map(|p| p.display().to_string())})
     }
 }
 
@@ -239,10 +370,36 @@ impl HardwareAddon for MonitoringAddon {
             u.save(true);
         });
 
+        // The agent scanner: sweeps the claude-code and codex transcripts on a
+        // timer, folding what they wrote into the store. Both CLIs talk TLS
+        // straight to Anthropic / OpenAI, so los's proxy never sees them; this
+        // is the only way to watch them (specs/monitoring.md). Bounded by the
+        // running flag, so `stop` ends it within a second.
+        let agent_store = self.store.clone();
+        let agent_running = self.running.clone();
+        let agents = std::thread::spawn(move || {
+            let mut claude = claudecode::Scanner::new();
+            let mut codex_scanner = codex::Scanner::new();
+            while agent_running.load(Ordering::Relaxed) {
+                for _ in 0..AGENT_SCAN_SECS {
+                    if !agent_running.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                if !agent_running.load(Ordering::Relaxed) {
+                    break;
+                }
+                let mut store = agent_store.lock().unwrap_or_else(|e| e.into_inner());
+                claude.scan(&mut store);
+                codex_scanner.scan(&mut store);
+            }
+        });
+
         self.threads
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .extend([consumer, persister]);
+            .extend([consumer, persister, agents]);
         Ok(())
     }
 
@@ -264,7 +421,56 @@ impl HardwareAddon for MonitoringAddon {
         Ok(())
     }
 
+    fn on_tick(&self, snap: &crate::daemon::Snapshot) {
+        let mut band = self.band.lock().unwrap_or_else(|e| e.into_inner());
+        band.tok_s = snap.tok_s;
+        let start = snap.tok_s_history.len().saturating_sub(BAND_HISTORY);
+        band.history = snap.tok_s_history[start..].to_vec();
+        band.rows = snap
+            .models
+            .iter()
+            .map(|m| BandRow {
+                id: m.id.clone(),
+                state: m.state.clone(),
+                busy: m.slots.as_ref().map(|s| s.busy),
+                total: m.slots.as_ref().map(|s| s.total),
+                n_ctx: m.n_ctx,
+            })
+            .collect();
+    }
+
     fn api(&self, req: &Value) -> Option<Value> {
         Some(self.api_reply(req))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The chat JSON carries what the sniff-shaped view draws: the chunk count
+    /// and finish state for the meta card, one entry per output segment for
+    /// the timeline pane.
+    #[test]
+    fn chat_json_carries_chunks_finish_and_segments() {
+        let mut chat = Chat::new(
+            "resp_1".into(),
+            None,
+            "Qwen4".into(),
+            "los".into(),
+            None,
+            None,
+        );
+        chat.backend = Some("llama.cpp".into());
+        let v = json!({"choices": [{"delta": {"content": "hi"}, "finish_reason": "stop"}]});
+        chat.turns[0].apply_chunk(&v);
+        let j = MonitoringAddon::chat_json(&chat);
+        assert_eq!(j["chunks"], 1, "the chunk count: {j}");
+        assert_eq!(j["finish"], "stop", "the finish state: {j}");
+        let segs = j["turns"][0]["segments"].as_array().expect("segments");
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0]["kind"], "answer");
+        assert_eq!(segs[0]["chars"], 2);
+        assert!(segs[0]["secs"].is_number());
     }
 }

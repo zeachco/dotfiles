@@ -1,0 +1,110 @@
+// Tests for the Hue widget's pure logic (configs/omarchy/.config/omarchy/
+// plugins/olivier.hue/HueModel.js), which HueWidget.qml imports as
+// "HueModel.js". The file carries a `module.exports` guard purely so a node
+// test can load it; Quickshell never sees that branch.
+//
+// plain() is the security pin: bridge-supplied room and scene names reach
+// Omarchy-owned components (Button, PopupCard) whose Text format the plugin
+// cannot set, so markup characters must be stripped before they get there.
+// A regression here would put untrusted text into a rich-text sink.
+//
+// Run: node --test tests/hue/
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const MODEL = join(
+  HERE,
+  "..",
+  "..",
+  "configs",
+  "omarchy",
+  ".config",
+  "omarchy",
+  "plugins",
+  "olivier.hue",
+  "HueModel.js",
+);
+
+const require = createRequire(import.meta.url);
+const {
+  anyRoomOn,
+  plain,
+  scenesForRoom,
+  lastSceneFor,
+  GLYPH_ON,
+  GLYPH_OFF,
+  GLYPH_REFRESH,
+  GLYPH_CHEVRON_RIGHT,
+  GLYPH_CHEVRON_DOWN,
+} = require(MODEL);
+
+test("anyRoomOn is false for empty, missing, or all-off rooms", () => {
+  assert.equal(anyRoomOn([]), false);
+  assert.equal(anyRoomOn(undefined), false);
+  assert.equal(anyRoomOn([{ id: "1", on: false }]), false);
+  assert.equal(anyRoomOn([{ id: "1", on: null }]), false);
+});
+
+test("anyRoomOn is true when one room is on", () => {
+  assert.equal(anyRoomOn([{ id: "1", on: false }, { id: "2", on: true }]), true);
+});
+
+test("plain removes tags and stray angle brackets, keeps the rest", () => {
+  assert.equal(plain("Living Room"), "Living Room");
+  assert.equal(plain("<b>x</b>"), "x");
+  assert.equal(
+    plain('<img src="https://example.invalid/x.png">onmouseover'),
+    "onmouseover",
+  );
+  // A <...> pair is read as one tag and removed with its contents.
+  assert.equal(plain("a < b > c"), "a  c");
+  assert.equal(plain("5 < 6"), "5  6");
+  assert.equal(plain(null), "");
+  assert.equal(plain(undefined), "");
+  assert.equal(plain(42), "42");
+});
+
+test("scenesForRoom keeps bridge order and only that room's scenes", () => {
+  const scenes = [
+    { id: "1", name: "Relax", room: "Bedroom" },
+    { id: "2", name: "Soho", room: "Salon" },
+    { id: "3", name: "Rest", room: "Bedroom" },
+    { id: "4", name: "Orphan", room: null },
+  ];
+  assert.deepEqual(
+    scenesForRoom(scenes, "Bedroom").map((s) => s.name),
+    ["Relax", "Rest"],
+  );
+  assert.deepEqual(scenesForRoom(scenes, "Bureau"), []);
+  assert.deepEqual(scenesForRoom(scenes, ""), []);
+  assert.deepEqual(scenesForRoom(null, "Bedroom"), []);
+});
+
+test("lastSceneFor: pending room reads the optimistic map, others the state file", () => {
+  const state = { Bedroom: "Relax", Salon: "Soho" };
+  const optimistic = { Bureau: "Tokyo" };
+  // No pending room: the state file rules.
+  assert.equal(lastSceneFor("Bedroom", state, "", optimistic), "Relax");
+  assert.equal(lastSceneFor("Salon", state, "", optimistic), "Soho");
+  assert.equal(lastSceneFor("Bureau", state, "", optimistic), "");
+  // The pending room reads the optimistic map, not the state file.
+  assert.equal(lastSceneFor("Bureau", state, "Bureau", optimistic), "Tokyo");
+  assert.equal(lastSceneFor("Bureau", state, "Bureau", {}), "");
+  // A pending room that is not this room changes nothing here.
+  assert.equal(lastSceneFor("Bedroom", state, "Bureau", optimistic), "Relax");
+  assert.equal(lastSceneFor("", state, "", optimistic), "");
+  assert.equal(lastSceneFor("Bedroom", null, "", null), "");
+});
+
+test("glyphs are the md set past U+FFFF", () => {
+  assert.equal(GLYPH_ON.codePointAt(0), 0xf0335);
+  assert.equal(GLYPH_OFF.codePointAt(0), 0xf0e4f);
+  assert.equal(GLYPH_REFRESH.codePointAt(0), 0xf0450);
+  assert.equal(GLYPH_CHEVRON_RIGHT.codePointAt(0), 0xf0142);
+  assert.equal(GLYPH_CHEVRON_DOWN.codePointAt(0), 0xf0140);
+});

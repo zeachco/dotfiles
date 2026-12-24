@@ -63,17 +63,18 @@ if [ -d "$SRC/src" ]; then
             CARGO="$(find_cargo || true)"
             if [ -n "$CARGO" ]; then
                 echo "los: source changed -- rebuilding (cargo build --release)" >&2
-                # The same feature rule as setup.sh: the framework-rgb addon
-                # compiles when framework_tool is on PATH, so a rebuild here
-                # must not drop it -- and must not add it where the tool is
-                # absent (the addon would fail to find its hardware).
+                # The same feature rule as setup.sh: monitoring always compiles
+                # (no hardware dependency); framework-rgb compiles when
+                # framework_tool is on PATH, so a rebuild here must not drop it
+                # -- and must not add it where the tool is absent (the addon
+                # would fail to find its hardware).
                 if command -v framework_tool >/dev/null 2>&1; then
-                    (cd "$SRC" && "$CARGO" build --release --features framework-rgb --quiet) >&2 \
-                        || echo "los: rebuild failed -- running the previous binary" >&2
+                    FEATURES="--features monitoring,framework-rgb"
                 else
-                    (cd "$SRC" && "$CARGO" build --release --quiet) >&2 \
-                        || echo "los: rebuild failed -- running the previous binary" >&2
+                    FEATURES="--features monitoring"
                 fi
+                (cd "$SRC" && "$CARGO" build --release $FEATURES --quiet) >&2 \
+                    || echo "los: rebuild failed -- running the previous binary" >&2
             fi
         fi
     fi

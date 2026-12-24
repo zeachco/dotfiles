@@ -38,10 +38,13 @@ Steering the loop with notes:
     (and CLAUDE.md when present) documents the `specs/todo/` folder, so the
     agent knows the files are approved work and deletes them once handled.
 
-Once at startup, the loop lists the open GitHub issues of this repo that the
-user owns or approved (author or assignee is the user, or the `todo` label,
-via `gh`). These go into the prompt of every pi run; no other issue is
-worked on. No remote, no `gh`, or no auth means no issue list.
+Before every run, the loop lists the open GitHub issues to work on: the ones
+whose status is Todo (the repository board column), the ones assigned to the
+user, and the ones carrying the `todo` label, read through the GitHub REST API.
+These go into the prompt of every pi run; no other issue is worked on. The
+prompt also tells the agent to move an issue it starts to In progress and one
+it finishes to Done, so the board follows the loop. No remote, no `gh`, or no
+auth means no issue list.
 
 Every iteration:
   1. Checks the working tree. Uncommitted changes never stop the loop: it
@@ -185,30 +188,59 @@ def git_full(*args):
     return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
 
 
+def current_user_login():
+    """The gh login of the current user; "" when gh is missing or unauthed."""
+    proc = subprocess.run(["gh", "api", "user", "-q", ".login"],
+                          capture_output=True, text=True)
+    return proc.stdout.strip()
+
+
 def fetch_trusted_issues():
-    """Open issues of this repo the user owns or approved (todo label)."""
+    """Open issues to work on: status Todo, assigned to the user, or todo label.
+
+    The list is the loop's work queue: an issue belongs to it when its GitHub
+    issue status is Todo (the repository board column), when it is assigned to
+    the current user, or when it carries the `todo` label. Read through the
+    REST issues endpoint, because `gh issue list --json` has no status field
+    yet. Returns one "#N title" line per issue, or "" when there is no list.
+    """
     if which("gh") is None:
         return ""
     _, remotes = git("remote")
     if not remotes:
         return ""
-    proc = subprocess.run(["gh", "api", "user", "-q", ".login"],
-                          capture_output=True, text=True)
-    me = proc.stdout.strip()
-    if not me:
+    proc = subprocess.run(["gh", "repo", "view", "--json", "nameWithOwner",
+                           "-q", ".nameWithOwner"],
+                          capture_output=True, text=True, cwd=REPO)
+    slug = proc.stdout.strip()
+    if not slug:
         return ""
-    proc = subprocess.run(
-        [
-            "gh", "issue", "list", "--state", "open", "--limit", "200",
-            "--json", "number,title,author,assignees,labels",
-            "--jq",
-            f'.[] | select(.author.login == "{me}" '
-            f'or any(.assignees[]?; .login == "{me}") '
-            f'or any(.labels[]?; .name == "todo")) | "#\\(.number) \\(.title)"',
-        ],
-        capture_output=True, text=True, cwd=REPO,
-    )
-    return proc.stdout.strip()
+    proc = subprocess.run(["gh", "api", f"repos/{slug}/issues?state=open&per_page=100"],
+                          capture_output=True, text=True, cwd=REPO)
+    if proc.returncode != 0:
+        return ""
+    try:
+        issues = json.loads(proc.stdout)
+    except ValueError:
+        return ""
+    if not isinstance(issues, list):
+        return ""
+    me = current_user_login()
+    lines = []
+    for issue in issues:
+        if not isinstance(issue, dict):
+            continue
+        number = issue.get("number")
+        title = str(issue.get("title", ""))
+        labels = [str(label.get("name", "")) for label in issue.get("labels") or []
+                  if isinstance(label, dict)]
+        assignees = [str(a.get("login", "")) for a in issue.get("assignees") or []
+                     if isinstance(a, dict)]
+        status = issue.get("status")
+        status = status.get("name", "") if isinstance(status, dict) else ""
+        if (status == "Todo" or (me and me in assignees) or "todo" in labels):
+            lines.append(f"#{number} {title}")
+    return "\n".join(lines)
 
 
 def slugify(text, limit=40):
@@ -341,12 +373,14 @@ class App:
         self.base_branch = git("rev-parse", "--abbrev-ref", "HEAD")[1] or "?"
         issues = fetch_trusted_issues()
         if issues:
-            self.log("startup: trusted open issues (author, assignee, or todo label):")
+            self.log("startup: issues to work on (Todo status, assigned to the "
+                     "user, or todo label):")
             for line in issues.splitlines():
                 self.log("    " + line)
             self.issue_block = self.issue_framing(issues)
         else:
-            self.log("startup: no trusted open issues (author, assignee, or todo label)")
+            self.log("startup: no issues to work on (Todo status, assigned to "
+                     "the user, or todo label)")
         if self.directive:
             self.log(f"startup: directive: {self.directive}")
         self.log(f"startup: loop on {self.base_branch} in {REPO}")
@@ -354,14 +388,46 @@ class App:
                  "@<hash> tags a past commit; PageUp/PageDown scroll the log; "
                  "Ctrl+C stops the loop")
 
+    def issue_status_rules(self):
+        """The issue status rules every issue framing carries.
+
+        The loop's agent reports the issue board back: an issue it starts moves
+        to In progress, an issue it finishes moves to Done (which closes it).
+        """
+        return (
+            "When you start working on an issue, move it to In progress: "
+            '`gh api --method PATCH repos/$(gh repo view --json nameWithOwner '
+            '-q .nameWithOwner)/issues/<number> -f status="In progress"`. '
+            "When you finish an issue, comment on it with the gh CLI, then move "
+            'it to Done with the same command and -f status="Done"; Done also '
+            "closes the issue."
+        )
+
+    def refresh_issues(self):
+        """Re-read the issue list before every run; log when it changed."""
+        issues = fetch_trusted_issues()
+        block = self.issue_framing(issues) if issues else ""
+        if block == self.issue_block:
+            return
+        self.issue_block = block
+        if issues:
+            self.log("issues refreshed (Todo status, assigned to the user, or "
+                     "todo label):")
+            for line in issues.splitlines():
+                self.log("    " + line)
+        else:
+            self.log("issues refreshed: no issue to work on")
+
     def issue_framing(self, issues):
         """How the open-issue list is presented in every run's prompt."""
         return (
-            "Consider these open issues as part of your work. Take each issue as a "
-            "markdown spec. One pass of the loop can complete an issue, so only pick "
-            "one that fits in a single pass; if it is too large, drop it and work on "
-            "something else. When you finish an issue, comment on it with the gh CLI "
-            "and close it. Do not work on any other issue.\n\n" + issues + "\n\n"
+            "These open issues are the issues marked Todo on the repository "
+            "board, the ones assigned to the user, and the ones carrying the "
+            "todo label. Take each issue as a markdown spec. One pass of the "
+            "loop can complete an issue, so only pick one that fits in a single "
+            "pass; if it is too large, drop it and work on something else. "
+            + self.issue_status_rules() + ". Do not work on any other "
+            "issue.\n\n" + issues + "\n\n"
         )
 
     # ---- notes ---------------------------------------------------------
@@ -828,6 +894,7 @@ class App:
 
         elif self.state == self.S_BUILD:
             self.run += 1
+            self.refresh_issues()
             user_block = self.build_user_block()
             note, self.tree_note = self.tree_note, ""
             if note:

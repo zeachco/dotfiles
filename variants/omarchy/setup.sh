@@ -64,6 +64,15 @@ if stack_enabled phone && command -v hyprctl &>/dev/null && ! pacman -Qq v4l2loo
   "$DOT_DIR/bin/phone" setup
 fi
 
+# Philips Hue CLI (profile.toml stack `hue`, see bin/dotfiles-stack): the
+# official release binary at /usr/local/bin/openhue (bin/hue-install), plus
+# the pairing offer when a terminal is present. The bar widget
+# (plugins/olivier.hue) hides itself until openhue is paired, so an unpaired
+# box sees no change.
+if stack_enabled hue; then
+  bash "$DOT_DIR/bin/hue-install"
+fi
+
 # Apply and validate Hyprland configuration when setup runs in a live session.
 if command -v hyprctl &>/dev/null && [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
   echo -e "${INFO}reloading ${NORM}Hyprland configuration..."

@@ -1,0 +1,10 @@
+{
+    "tooltip": "Hue lights",
+    "title": "Hue lights",
+    "rooms": "Rooms",
+    "scenes": "Scenes",
+    "no-rooms": "No rooms found.",
+    "no-scenes": "No scenes found.",
+    "not-configured": "Run openhue setup to pair with your Hue bridge.",
+    "refresh": "Refresh"
+}

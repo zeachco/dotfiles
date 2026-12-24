@@ -61,6 +61,7 @@ stack_rows() {
   if [[ "$v" == archlinux ]] && command -v omarchy >/dev/null 2>&1; then
     printf 'bigscreen\tPlasma Bigscreen (TV)\tKDE Plasma for a TV, started from a bare VT\n'
     printf 'phone\tphone webcam / second screen\tAndroid phone over USB adb as camera or extra monitor\n'
+    printf 'hue\tPhilips Hue lights (openhue-cli)\tcontrol Hue rooms, brightness and scenes from the terminal and the Omarchy bar\n'
   fi
 }
 
@@ -154,6 +155,22 @@ Installs:
   - v4l2loopback-dkms + adb (bin/phone setup, one pkexec dialog)
   - phone cam     the phone camera as /dev/video0
   - phone screen  the phone as an extra Hyprland monitor (VNC over adb reverse)
+EOF
+    ;;
+  hue)
+    cat <<'EOF'
+Philips Hue -- light control for Omarchy boxes.
+
+Installs:
+  - openhue-cli, the official release binary, at /usr/local/bin/openhue
+  - the Omarchy bar gains a Hue widget (olivier.hue): rooms on/off and
+    brightness, plus scenes ("profiles") to activate with one tap
+
+Pairing (once, right after the install, when a terminal is present):
+  openhue setup   finds the bridge over mDNS; press the bridge's link
+                  button when it asks. The key is saved to
+                  ~/.openhue/config.yaml. The bar widget stays hidden
+                  until pairing succeeds.
 EOF
     ;;
   "(all off)")

@@ -1,0 +1,17 @@
+{
+    "schemaVersion": 1,
+    "id": "olivier.hue",
+    "name": "Hue lights",
+    "version": "1.0.0",
+    "author": "olivier",
+    "description": "Philips Hue rooms, brightness and scenes in the bar",
+    "kinds": ["bar-widget"],
+    "entryPoints": { "barWidget": "HueWidget.qml" },
+    "barWidget": {
+        "displayName": "Hue lights",
+        "description": "Philips Hue rooms, brightness and scenes",
+        "category": "Tools",
+        "allowMultiple": false,
+        "defaultSection": "right"
+    }
+}

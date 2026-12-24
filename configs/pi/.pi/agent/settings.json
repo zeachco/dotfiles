@@ -44,7 +44,7 @@
     "npm:pi-session-summary"
   ],
   "theme": "light/omarchy-system",
-  "lastChangelogVersion": "1.10.0",
+  "lastChangelogVersion": "1.11.0",
   "editorPaddingX": 1,
   "outputPad": 1,
   "terminal": {
