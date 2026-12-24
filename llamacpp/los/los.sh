@@ -63,18 +63,24 @@ if [ -d "$SRC/src" ]; then
             CARGO="$(find_cargo || true)"
             if [ -n "$CARGO" ]; then
                 echo "los: source changed -- rebuilding (cargo build --release)" >&2
-                # The same feature rule as setup.sh: monitoring always compiles
-                # (no hardware dependency); framework-rgb compiles when
-                # framework_tool is on PATH, so a rebuild here must not drop it
-                # -- and must not add it where the tool is absent (the addon
-                # would fail to find its hardware).
-                if command -v framework_tool >/dev/null 2>&1; then
-                    FEATURES="--features monitoring,framework-rgb"
+                # The same feature rule as setup.sh, through build-lib.sh:
+                # every addon is attempted; one that does not compile here is
+                # dropped from this rebuild instead of failing the whole thing
+                # (the previous binary runs when even the core fails).
+                if [ -f "$SRC/build-lib.sh" ]; then
+                    # shellcheck source=/dev/null
+                    . "$SRC/build-lib.sh"
+                    CARGO_BIN="$CARGO"
+                    LOS_MANIFEST="$SRC/Cargo.toml"
+                    if los_build_degrading "$(los_default_features)" >&2; then
+                        [ -n "$LOS_BUILD_DROPPED" ] &&
+                            echo "los: rebuilt without addon(s) that failed to compile:$LOS_BUILD_DROPPED" >&2
+                    else
+                        echo "los: rebuild failed -- running the previous binary" >&2
+                    fi
                 else
-                    FEATURES="--features monitoring"
+                    echo "los: rebuild skipped -- no build-lib.sh in $SRC" >&2
                 fi
-                (cd "$SRC" && "$CARGO" build --release $FEATURES --quiet) >&2 \
-                    || echo "los: rebuild failed -- running the previous binary" >&2
             fi
         fi
     fi

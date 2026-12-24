@@ -57,18 +57,20 @@ echo -e "\033[0;34mcheck \033[0mlos daemon..."
 # framework-ryzen/setup.sh had. A box without the tool builds the core alone
 # (the default), and the root steps below skip themselves. los.sh's rebuild
 # follows the same rule, so a source edit never drops the addon.
-# Monitoring always compiles: it needs no hardware, only the request path the
-# daemon already runs. framework-rgb joins when framework_tool is on PATH.
-FEATURES="--features monitoring"
-if command -v framework_tool >/dev/null 2>&1; then
-  FEATURES="--features monitoring,framework-rgb"
-fi
-# shellcheck disable=SC2086  # FEATURES is one flag or nothing; unquoted
-                              # expansion is the point.
-"$CARGO_BIN" build --release --manifest-path "$SCRIPT_DIR/Cargo.toml" --quiet $FEATURES || {
-  echo -e "\033[0;31mlos: build failed\033[0m"
+# Addon features: every addon is attempted, and one that does not compile on
+# this box is dropped from this build instead of failing the whole thing
+# (build-lib.sh degrades the feature set and reports what it dropped).
+# Which features are attempted lives in build-lib.sh (los_default_features).
+# shellcheck source=build-lib.sh
+. "$SCRIPT_DIR/build-lib.sh"
+LOS_MANIFEST="$SCRIPT_DIR/Cargo.toml"
+los_build_degrading "$(los_default_features)" || {
+  echo -e "\033[0;31mlos: build failed even without addons\033[0m"
   exit 1
 }
+if [ -n "$LOS_BUILD_DROPPED" ]; then
+  echo -e "\033[0;33mlos: addon(s) dropped -- failed to compile on this box:$LOS_BUILD_DROPPED\033[0m"
+fi
 
 BUILT="$SCRIPT_DIR/target/release/los"
 WRAPPER="$SCRIPT_DIR/los.sh"
