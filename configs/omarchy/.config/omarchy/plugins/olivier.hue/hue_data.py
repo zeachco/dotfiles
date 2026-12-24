@@ -33,6 +33,12 @@ import shutil
 import subprocess
 import sys
 
+CONFIG_DIR = os.path.join(
+    os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "openhue"
+)
+# The last scene activated per room, so the widget can highlight it. Machine
+# state next to the bridge key, never part of the payload.
+LAST_SCENE_FILE = "last-scene.json"
 MAX_ROOMS = 32
 MAX_SCENES = 128
 MAX_NAME = 64
@@ -50,6 +56,36 @@ def config_paths():
 
 def is_paired():
     return any(os.path.exists(path) for path in config_paths())
+
+
+def load_last_scenes():
+    """{"room name": scene name} from the state file, or {}."""
+    try:
+        with open(os.path.join(CONFIG_DIR, LAST_SCENE_FILE)) as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        str(k)[:MAX_NAME]: str(v)[:MAX_NAME] for k, v in data.items() if k and v
+    }
+
+
+def save_last_scenes(scenes):
+    """Merge the touched rooms into the state file (best effort)."""
+    if not scenes:
+        return
+    try:
+        merged = load_last_scenes()
+        merged.update(scenes)
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        tmp = os.path.join(CONFIG_DIR, LAST_SCENE_FILE + ".tmp")
+        with open(tmp, "w") as handle:
+            json.dump(merged, handle, separators=(",", ":"))
+        os.replace(tmp, os.path.join(CONFIG_DIR, LAST_SCENE_FILE))
+    except OSError:
+        pass
 
 
 def run_openhue(*args):
@@ -188,11 +224,36 @@ def scene_rows(items, room_names):
             if raw:
                 room_name = str(raw)[:MAX_NAME]
         rows.append({"id": _id(item), "name": _name(item), "room": room_name})
+    # The widget shows one room's scenes at a time; alpha order makes a long
+    # room (37 scenes here) easy to scan instead of bridge order.
+    rows.sort(key=lambda r: (r["name"].lower(), r["id"]))
     return rows
 
 
 def emit(doc):
     sys.stdout.write(json.dumps(doc, separators=(",", ":")) + "\n")
+
+
+def parse_last_scene_args(args):
+    """{"room": scene} from `set scene <name> ... -r <room>`, or {}.
+
+    Only the exact shape the widget sends is remembered: a bare scene name,
+    or one with -r/--room. Anything else (dynamic palettes, other commands)
+    is ignored, so the file cannot fill with junk.
+    """
+    if not args or args[0] != "set" or len(args) < 3 or args[1] != "scene":
+        return {}
+    name = args[2]
+    if not name or name.startswith("-"):
+        return {}
+    room = None
+    for i in range(3, len(args) - 1):
+        if args[i] in ("-r", "--room"):
+            room = args[i + 1]
+            break
+    if not room or room.startswith("-"):
+        return {}
+    return {room[:MAX_NAME]: name[:MAX_NAME]}
 
 
 def main():
@@ -202,6 +263,11 @@ def main():
     if not is_paired():
         emit({"installed": True, "configured": False})
         return 0
+
+    # `set scene <name> -r <room>` is a fire-and-forget command from the bar;
+    # remember which room's scene was last activated so the widget highlights
+    # it on the next fetch.
+    save_last_scenes(parse_last_scene_args(sys.argv[1:]))
 
     rooms_ok, rooms_payload = run_openhue("get", "rooms", "--json")
     scenes_ok, scenes_payload = run_openhue("get", "scenes", "--json")
@@ -226,7 +292,16 @@ def main():
     if scenes_ok:
         scenes = scene_rows((_list(scenes_payload) or [])[:MAX_SCENES], room_names)
 
-    emit({"installed": True, "configured": True, "rooms": rooms, "scenes": scenes, "error": error})
+    emit(
+        {
+            "installed": True,
+            "configured": True,
+            "rooms": rooms,
+            "scenes": scenes,
+            "error": error,
+            "lastScenes": load_last_scenes(),
+        }
+    )
     return 0
 
 

@@ -98,7 +98,7 @@ def make_stub(bin_dir, rooms_json=None, scenes_json=None, rooms_fail=False, scen
     stub.chmod(stub.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
-def run_collector(paired=True, with_openhue=True, **stub_kwargs):
+def run_collector(paired=True, with_openhue=True, last_scenes=None, extra_args=None, **stub_kwargs):
     """Run the collector in a subprocess with a stub CLI and a fake HOME."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -112,12 +112,14 @@ def run_collector(paired=True, with_openhue=True, **stub_kwargs):
         if paired:
             (config_home / "openhue").mkdir()
             (config_home / "openhue" / "config.yaml").write_text("bridge: 192.0.2.1\n")
+            if last_scenes:
+                (config_home / "openhue" / "last-scene.json").write_text(json.dumps(last_scenes))
         env = dict(os.environ)
         env["HOME"] = str(home)
         env["XDG_CONFIG_HOME"] = str(config_home)
         env["PATH"] = "%s:/usr/bin:/bin" % bin_dir
         return subprocess.run(
-            [sys.executable, "-B", str(COLLECTOR)],
+            [sys.executable, "-B", str(COLLECTOR)] + (extra_args or []),
             capture_output=True,
             text=True,
             env=env,
@@ -151,10 +153,14 @@ class TestHueData(unittest.TestCase):
         )
         self.assertFalse(doc["rooms"][1]["on"])
         self.assertIsNone(doc["rooms"][1]["brightness"])
-        self.assertEqual(doc["scenes"][0], {"id": "s1", "name": "Relax", "room": "Bedroom"})
-        self.assertEqual(doc["scenes"][1], {"id": "s2", "name": "Nightlight", "room": "Bedroom"})
-        self.assertEqual(doc["scenes"][2], {"id": "s3", "name": "Soho", "room": "Salon"})
-        self.assertEqual(doc["scenes"][3], {"id": "s4", "name": "Orphan", "room": None})
+        # Scenes come back alpha-ordered within the whole list (the widget
+        # groups them per room, so bridge order would be random to the eye).
+        self.assertEqual(
+            [(s["name"], s["room"]) for s in doc["scenes"]],
+            [("Nightlight", "Bedroom"), ("Orphan", None), ("Relax", "Bedroom"), ("Soho", "Salon")],
+        )
+        self.assertEqual(doc["scenes"][0], {"id": "s2", "name": "Nightlight", "room": "Bedroom"})
+        self.assertEqual(doc["scenes"][3], {"id": "s3", "name": "Soho", "room": "Salon"})
 
     def test_brightness_normalized_from_raw_scales(self):
         rooms = json.dumps(
@@ -172,7 +178,8 @@ class TestHueData(unittest.TestCase):
     def test_scene_outside_a_room_has_no_room(self):
         proc = run_collector(rooms_json=ROOMS_REAL, scenes_json=SCENES_REAL)
         doc = json.loads(proc.stdout)
-        self.assertIsNone(doc["scenes"][3]["room"])
+        orphan = [s for s in doc["scenes"] if s["name"] == "Orphan"][0]
+        self.assertIsNone(orphan["room"])
 
     def test_scene_failure_keeps_rooms_and_sets_error(self):
         proc = run_collector(rooms_json=ROOMS_REAL, scenes_json=SCENES_REAL, scenes_fail=True)
@@ -201,6 +208,56 @@ class TestHueData(unittest.TestCase):
         rooms = json.dumps([room("x", "L" * 100, True)])
         proc = run_collector(rooms_json=rooms, scenes_json=SCENES_REAL)
         self.assertEqual(len(json.loads(proc.stdout)["rooms"][0]["name"]), 64)
+
+    def test_scenes_are_alpha_ordered_case_insensitively(self):
+        scenes = json.dumps(
+            [
+                scene("s1", "relax", "Bedroom"),
+                scene("s2", "Aurora", "Bedroom"),
+                scene("s3", "Soho", "Salon"),
+            ]
+        )
+        proc = run_collector(rooms_json=ROOMS_REAL, scenes_json=scenes)
+        names = [s["name"] for s in json.loads(proc.stdout)["scenes"]]
+        self.assertEqual(names, ["Aurora", "relax", "Soho"])
+
+    def test_last_scenes_read_from_state_file(self):
+        proc = run_collector(
+            rooms_json=ROOMS_REAL,
+            scenes_json=SCENES_REAL,
+            last_scenes={"Bedroom": "Relax"},
+        )
+        doc = json.loads(proc.stdout)
+        self.assertEqual(doc["lastScenes"], {"Bedroom": "Relax"})
+
+    def test_last_scenes_absent_is_empty(self):
+        proc = run_collector(rooms_json=ROOMS_REAL, scenes_json=SCENES_REAL)
+        self.assertEqual(json.loads(proc.stdout)["lastScenes"], {})
+
+    def test_set_scene_command_records_the_last_scene(self):
+        proc = run_collector(
+            rooms_json=ROOMS_REAL,
+            scenes_json=SCENES_REAL,
+            extra_args=["set", "scene", "Relax", "-r", "Bedroom"],
+        )
+        doc = json.loads(proc.stdout)
+        self.assertEqual(doc["lastScenes"], {"Bedroom": "Relax"})
+
+    def test_other_commands_do_not_touch_the_state_file(self):
+        proc = run_collector(
+            rooms_json=ROOMS_REAL,
+            scenes_json=SCENES_REAL,
+            extra_args=["set", "room", "Bedroom", "--on"],
+        )
+        self.assertEqual(json.loads(proc.stdout)["lastScenes"], {})
+
+    def test_set_scene_without_room_is_ignored(self):
+        proc = run_collector(
+            rooms_json=ROOMS_REAL,
+            scenes_json=SCENES_REAL,
+            extra_args=['set', 'scene', 'Soho'],
+        )
+        self.assertEqual(json.loads(proc.stdout)['lastScenes'], {})
 
 
 if __name__ == "__main__":

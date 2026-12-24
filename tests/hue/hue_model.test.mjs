@@ -35,6 +35,7 @@ const {
   anyRoomOn,
   plain,
   scenesForRoom,
+  lastSceneFor,
   GLYPH_ON,
   GLYPH_OFF,
   GLYPH_REFRESH,
@@ -82,6 +83,22 @@ test("scenesForRoom keeps bridge order and only that room's scenes", () => {
   assert.deepEqual(scenesForRoom(scenes, "Bureau"), []);
   assert.deepEqual(scenesForRoom(scenes, ""), []);
   assert.deepEqual(scenesForRoom(null, "Bedroom"), []);
+});
+
+test("lastSceneFor: pending room reads the optimistic map, others the state file", () => {
+  const state = { Bedroom: "Relax", Salon: "Soho" };
+  const optimistic = { Bureau: "Tokyo" };
+  // No pending room: the state file rules.
+  assert.equal(lastSceneFor("Bedroom", state, "", optimistic), "Relax");
+  assert.equal(lastSceneFor("Salon", state, "", optimistic), "Soho");
+  assert.equal(lastSceneFor("Bureau", state, "", optimistic), "");
+  // The pending room reads the optimistic map, not the state file.
+  assert.equal(lastSceneFor("Bureau", state, "Bureau", optimistic), "Tokyo");
+  assert.equal(lastSceneFor("Bureau", state, "Bureau", {}), "");
+  // A pending room that is not this room changes nothing here.
+  assert.equal(lastSceneFor("Bedroom", state, "Bureau", optimistic), "Relax");
+  assert.equal(lastSceneFor("", state, "", optimistic), "");
+  assert.equal(lastSceneFor("Bedroom", null, "", null), "");
 });
 
 test("glyphs are the md set past U+FFFF", () => {

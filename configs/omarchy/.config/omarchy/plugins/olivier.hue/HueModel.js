@@ -40,6 +40,19 @@ function scenesForRoom(scenes, roomName) {
     return out;
 }
 
+// The last scene activated for one room. The pending room (set when the user
+// taps a scene, before the collector's state file catches up) reads the
+// optimistic map; every other room reads the state file. Both are keyed by
+// room name.
+function lastSceneFor(roomName, stateScenes, pendingRoom, optimisticScenes) {
+    if (!roomName) return "";
+    var key = String(roomName);
+    if (pendingRoom && String(pendingRoom) === key) {
+        return (optimisticScenes && optimisticScenes[key]) || "";
+    }
+    return (stateScenes && stateScenes[key]) || "";
+}
+
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         GLYPH_ON: GLYPH_ON,
@@ -50,5 +63,6 @@ if (typeof module !== "undefined" && module.exports) {
         anyRoomOn: anyRoomOn,
         plain: plain,
         scenesForRoom: scenesForRoom,
+        lastSceneFor: lastSceneFor,
     };
 }

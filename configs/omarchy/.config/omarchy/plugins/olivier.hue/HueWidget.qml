@@ -32,12 +32,18 @@ BarWidget {
     property bool popupOpen: false
     // Id of the room whose scene list is open (one at a time).
     property string expandedRoom: ""
+    // Scenes activated recently, per room: {room name: scene name}. The
+    // collector reads it from ~/.config/openhue/last-scene.json, which the
+    // widget writes through Quickshell.execDetached after each activation.
+    property var lastScenes: ({})
+    property string pendingLastScene: ""
 
     readonly property bool installed: !!(state && state.installed)
     readonly property bool configured: !!(state && state.configured)
     readonly property var rooms: (state && state.rooms) || []
     readonly property var scenes: (state && state.scenes) || []
     readonly property string bridgeError: (state && state.error) || ""
+    readonly property var stateLastScenes: (state && state.lastScenes) || {}
 
     visible: installed
     implicitWidth: vertical ? barSize : Style.bar.iconSlot
@@ -72,6 +78,22 @@ BarWidget {
         var args = ["set", "scene", scene.name]
         if (scene.room) args = args.concat(["-r", scene.room])
         send(args)
+        // Highlight it now; the refetch reads the collector's state file,
+        // and the pending marker retires once that file has the entry.
+        if (scene.room) {
+            pendingLastScene = String(scene.room)
+            var next = Object.assign({}, lastScenes)
+            next[pendingLastScene] = String(scene.name)
+            lastScenes = next
+        }
+    }
+
+    // The refetch after a scene activation carries the collector's state
+    // file entry; once it does, the pending (optimistic) marker retires.
+    function settlePendingHighlight() {
+        if (pendingLastScene !== "" && stateLastScenes[pendingLastScene]) {
+            pendingLastScene = ""
+        }
     }
 
     function toggleRoomExpanded(roomId) {
@@ -99,6 +121,7 @@ BarWidget {
                 if (text.charAt(0) !== "{") return
                 try {
                     root.state = JSON.parse(text)
+                    root.settlePendingHighlight()
                 } catch (e) {
                     // Keep the last good state on a malformed line.
                 }
@@ -316,6 +339,16 @@ BarWidget {
                             delegate: Button {
                                 required property var modelData
                                 text: HueModel.plain(modelData.name)
+                                selected:
+                                    String(modelData.name) ===
+                                    String(
+                                        HueModel.lastSceneFor(
+                                            roomBlock.room.name,
+                                            root.stateLastScenes,
+                                            root.pendingLastScene,
+                                            root.lastScenes,
+                                        )
+                                    )
                                 onClicked: root.activateScene(modelData)
                             }
                         }
