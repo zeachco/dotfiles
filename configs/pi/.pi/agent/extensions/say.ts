@@ -6,13 +6,19 @@
  *
  * The gate: Kokoro-82M is ~1 GiB of RAM and a few seconds of every core to load, on a box
  * whose one budget is RAM shared with the llama.cpp router. A summary is not worth that,
- * so nothing in this path ever loads the model:
+ * so nothing in this path loads the model on its own:
  *
- *   - bin/ai-say runs with KOKORO_ALLOW_LOAD=1: it speaks with the resident Kokoro
- *     model when the daemon (bin/kokoro-serve, kokoro-tts.service) reports it loaded,
- *     and LOADS it when it is not, so a reply is always Kokoro. The system-TTS fallback
- *     (macOS `say`, Linux `espeak-ng`) only remains for a box whose Kokoro runtime is
- *     missing entirely.
+ *   - bin/ai-say runs with KOKORO_ALLOW_LOAD=1 where the Kokoro path can work at all:
+ *     it speaks with the resident Kokoro model when the daemon (bin/kokoro-serve,
+ *     kokoro-tts.service) reports it loaded, and LOADS it when it is not, so a reply is
+ *     always Kokoro. The system-TTS fallback (macOS `say`, Linux `espeak-ng`) only
+ *     remains for a box whose Kokoro runtime is missing entirely.
+ *   - KOKORO_ALLOW_LOAD=1 also forces the Kokoro path even when no daemon is there, and
+ *     Kokoro plays raw PCM through pw-play -- PipeWire on Linux. On a box with neither
+ *     (macOS: no pw-play, no kokoro-tts.service) that turns every reply into
+ *     "pw-play is required" and the summary is never heard. So the flag is only set
+ *     when pw-play is on PATH; elsewhere ai-say's own gate runs and falls back to the
+ *     system TTS. SAY_KOKORO_LOAD=0 forces the gate closed.
  *   - the tool is always in the active set; the footer says which voice is armed.
  *
  * State is re-probed on session_start and before every run (the socket answers in ~1 ms),
@@ -33,7 +39,9 @@
  */
 
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { createConnection } from "node:net";
+import { delimiter } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { markSpeechEnd, muteMic } from "./voice-common/common.ts";
@@ -58,6 +66,23 @@ const SOCKET = kokoroSocket();
 const PROBE_MS = 1000;
 /** Two probes in the same breath (session_start then the first run) are one probe. */
 const CACHE_MS = 5000;
+
+/**
+ * May ai-say take the Kokoro path? It plays raw PCM through pw-play, which is
+ * PipeWire's player and exists on Linux only. A box with neither pw-play nor a
+ * Kokoro daemon (macOS) must run ai-say's own gate and fall back to the system
+ * TTS -- forcing KOKORO_ALLOW_LOAD=1 there makes every reply fail with
+ * "pw-play is required" and nothing is ever heard.
+ */
+function kokoroPlayable(): boolean {
+	if (process.env.SAY_KOKORO_LOAD === "0") return false;
+	const path = process.env.PATH ?? "";
+	for (const dir of path.split(delimiter)) {
+		if (!dir) continue;
+		if (existsSync(`${dir}/pw-play`)) return true;
+	}
+	return false;
+}
 
 type TtsState = "loaded" | "unloaded" | "none";
 
@@ -115,9 +140,13 @@ function speakRaw(text: string, signal: AbortSignal): Promise<{ ok: boolean; out
 				timeout: 180_000,
 				maxBuffer: 10 * 1024 * 1024,
 				windowsHide: true,
-				// A reply is always spoken with Kokoro: load the model when it is
-				// not resident instead of dropping to the robotic system TTS.
-				env: { ...process.env, KOKORO_ALLOW_LOAD: "1" },
+				// Where the Kokoro path can work, a reply is always spoken with
+				// Kokoro: load the model when it is not resident instead of dropping
+				// to the robotic system TTS. Where it cannot (no pw-play), leave the
+				// gate closed and let ai-say fall back.
+				env: kokoroPlayable()
+					? { ...process.env, KOKORO_ALLOW_LOAD: "1" }
+					: { ...process.env, KOKORO_ALLOW_LOAD: "0" },
 			},
 			(error, _stdout, stderr) => {
 				if (!error) {
@@ -210,8 +239,8 @@ export default function (pi: ExtensionAPI) {
 				};
 			}
 
-			// KOKORO_ALLOW_LOAD=1 is set inside speak(): the reply always finds Kokoro --
-			// a drain between the probe and this call loads it instead of switching voice.
+			// KOKORO_ALLOW_LOAD is decided inside speak(): the reply finds Kokoro
+			// when this box can play it, and the system TTS when it cannot.
 			const result = await speak(text, signal);
 			return {
 				content: [
