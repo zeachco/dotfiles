@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """qa-loop — run a zero-knowledge QA agent forever on one project, in a TUI.
 
-Usage: qa-loop [repo_dir] [url] [directive]    (repo_dir defaults to the current one)
+Usage: qa-loop [--model <ref>] [repo_dir] [url] [directive]
+        (repo_dir defaults to the current one)
 
 Arguments are told apart by shape: an existing directory is the repo, an
 http(s) URL is the app under test, any other text is the directive passed to
-every session (several texts are joined).
+every session (several texts are joined). `--model <ref>` (or QA_LOOP_MODEL)
+runs every pass on that model; `/model <ref>` typed in the TUI switches it for
+the next pass.
 
 qa-loop reuses bin/ai-loop — it imports it as a module, so the loop mechanics,
 the TUI, the note steering, the tree check, the timeout and the finalize PR
@@ -42,6 +45,7 @@ Same knobs as ai-loop, under a QA name (the QA one wins when both are set):
   QA_LOOP_TIMEOUT     / AI_LOOP_TIMEOUT      seconds per session (default 3300)
   QA_LOOP_PAUSE       / AI_LOOP_PAUSE        seconds between runs  (default 3)
   QA_LOOP_MAX_COMMITS / AI_LOOP_MAX_COMMITS  stop after N commits (default 100)
+  QA_LOOP_MODEL       / AI_LOOP_MODEL        model reference for every pass (default none)
   QA_LOOP_PLAIN       / AI_LOOP_PLAIN        1 = no TUI, log to stdout only
 
 AI_LOOP_REFACTOR_EVERY_COMMITS has no effect here: the QA loop has no
@@ -60,7 +64,7 @@ import subprocess
 import sys
 
 # Map the QA knobs onto the ai-loop knobs before ai-loop reads its env.
-for _knob in ("TIMEOUT", "PAUSE", "MAX_COMMITS", "PLAIN"):
+for _knob in ("TIMEOUT", "PAUSE", "MAX_COMMITS", "MODEL", "PLAIN"):
     _qa_value = os.environ.get("QA_LOOP_" + _knob)
     if _qa_value is not None:
         os.environ["AI_LOOP_" + _knob] = _qa_value
@@ -193,16 +197,25 @@ class QAPlainApp(QAApp, ai_loop.PlainApp):
 
 
 def parse_args(argv):
-    """Split argv by shape: a directory is the repo, a URL is the app, the rest steers."""
-    repo, url, directives = os.getcwd(), "", []
-    for arg in argv:
-        if os.path.isdir(arg):
+    """Split argv: --model sets the model, a directory is the repo, a URL the app, the rest steers."""
+    repo, url, model, directives = os.getcwd(), "", "", []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--model" and i + 1 < len(argv):
+            model = argv[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--model="):
+            model = arg[len("--model="):]
+        elif os.path.isdir(arg):
             repo = arg
         elif re.match(r"https?://", arg):
             url = arg
         else:
             directives.append(arg)
-    return repo, url, " ".join(directives)
+        i += 1
+    return repo, url, model, " ".join(directives)
 
 
 def main():
@@ -210,10 +223,10 @@ def main():
     if any(a in ("-h", "--help") for a in argv):
         print(__doc__.strip())
         return
-    repo, url, directive = parse_args(argv)
+    repo, url, model, directive = parse_args(argv)
 
     if ai_loop.PLAIN:
-        app = QAPlainApp(None, repo, directive)
+        app = QAPlainApp(None, repo, directive, model)
         app.app_url = url
         app.run_loop()
         return
@@ -221,7 +234,7 @@ def main():
     holder = {}
 
     def _curses_main(stdscr):
-        app = QAApp(stdscr, repo, directive)
+        app = QAApp(stdscr, repo, directive, model)
         app.app_url = url
         holder["app"] = app
         app.run_loop()

@@ -47,6 +47,7 @@ const gitLog = (repo) => execFileSync("git", ["log", "--format=%s"], { cwd: repo
 function harness(repo, { knobs = {}, onSpawn } = {}) {
   const logLines = [];
   const prompts = [];
+  const models = [];
   const kills = [];
   let eng = null;
   const engine = new Engine({
@@ -67,6 +68,7 @@ function harness(repo, { knobs = {}, onSpawn } = {}) {
     chatLine: () => {},
     spawn: (req) => {
       prompts.push(req.prompt);
+      models.push(req.model);
       const opts = onSpawn ? onSpawn(eng, req, prompts.length) : {};
       const done = new Promise((resolve) => {
         setTimeout(() => {
@@ -94,7 +96,7 @@ function harness(repo, { knobs = {}, onSpawn } = {}) {
     },
   });
   eng = engine;
-  return { engine, logLines, prompts, kills };
+  return { engine, logLines, prompts, models, kills };
 }
 
 // ---------------------------------------------------------------- tests ---
@@ -133,6 +135,32 @@ test("parseLoopArgs splits repo / url / model / directive by shape", () => {
   assert.deepEqual(p.directives, ["focus", "on tests"]);
   const q = parseLoopArgs([]);
   assert.deepEqual(q, { directives: [] });
+});
+
+test("parseLoopArgs accepts multi-segment model refs and --model", () => {
+  const p = parseLoopArgs(["openrouter/anthropic/claude-sonnet-4:high", "do", "things"]);
+  assert.equal(p.model, "openrouter/anthropic/claude-sonnet-4:high");
+  assert.deepEqual(p.directives, ["do", "things"]);
+  const q = parseLoopArgs(["--model", "llamacpp/qwen3.8", "focus"]);
+  assert.equal(q.model, "llamacpp/qwen3.8");
+  assert.deepEqual(q.directives, ["focus"]);
+  const r = parseLoopArgs(["--model=llamacpp-auto/auto:high"]);
+  assert.equal(r.model, "llamacpp-auto/auto:high");
+});
+
+test("setModel moves the next passes to the new model", async () => {
+  const repo = makeRepo();
+  const { engine, models } = harness(repo, {
+    onSpawn: (eng, _req, n) => {
+      if (n === 1) eng.setModel("openrouter/auto");
+      if (n === 2) queueMicrotask(() => eng.requestStop());
+      return {};
+    },
+  });
+  await engine.run();
+  assert.deepEqual(models, [undefined, "openrouter/auto"]);
+  assert.equal(engine.getModel(), "openrouter/auto");
+  rmSync(repo, { recursive: true, force: true });
 });
 
 test("a clean pass carries the base prompt and the directive", async () => {

@@ -471,6 +471,42 @@ class KeyHandlingTest(LoopTest):
             app.handle_key(ord("x"))
         self.assertEqual(len(app.input), 500)
 
+    def test_model_input_line_switches_the_model_not_a_note(self):
+        app = self.make_app()
+        app.input = "/model openrouter/auto"
+        app.handle_key(10)
+        self.assertEqual(app.model, "openrouter/auto")
+        self.assertEqual(app.notes, [])
+        app.input = "/model"
+        app.handle_key(10)
+        self.assertEqual(app.model, "openrouter/auto")
+        self.assertEqual(app.notes, [])
+        app.input = "/model llama"
+        self.assertEqual(app.apply_model_command(app.input), True)
+
+    def test_model_command_must_start_with_model(self):
+        app = self.make_app()
+        self.assertFalse(app.apply_model_command("/modelling"))
+        self.assertFalse(app.apply_model_command("a note about /model"))
+
+    def test_pi_argv_carries_the_model_flag(self):
+        app = self.make_app()
+        app.model = "llamacpp-auto/auto:high"
+        argv = app.pi_argv("do it")
+        self.assertEqual(argv, ["pi", "--mode", "json", "--model",
+                                "llamacpp-auto/auto:high", "do it"])
+        app.model = ""
+        self.assertEqual(app.pi_argv("do it"), ["pi", "--mode", "json", "do it"])
+
+    def test_parse_main_args_reads_model_flag(self):
+        repo, directive, model = self.loop.parse_main_args(
+            ["--model", "openrouter/anthropic/x", self.repo, "focus"])
+        self.assertEqual(model, "openrouter/anthropic/x")
+        self.assertEqual(repo, self.repo)
+        self.assertEqual(directive, "focus")
+        _, _, model = self.loop.parse_main_args(["--model=llamacpp/qwen3.8"])
+        self.assertEqual(model, "llamacpp/qwen3.8")
+
 
 class TrustedIssuesTest(LoopTest):
     """The work queue: status Todo, assigned to the user, or the todo label."""

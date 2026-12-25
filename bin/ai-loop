@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
 """ai-loop — run pi forever on one repository, improving it, in a TUI.
 
-Usage: ai-loop [repo_dir] [directive]    (repo_dir defaults to the current one)
+Usage: ai-loop [--model <ref>] [repo_dir] [directive]
+        (repo_dir defaults to the current one)
 
 Arguments are told apart by shape: an existing directory is the repo, any
 other text is the directive. The directive is a short instruction passed to
 every pi session of the loop, ahead of the base prompt, to steer the outcome.
+
+`--model <ref>` (or AI_LOOP_MODEL) runs every pi pass, including the finalize
+passes, on that model reference (`llamacpp-auto/auto:high`,
+`openrouter/anthropic/claude-sonnet-4`). Without it pi uses its own default.
+While the loop runs, type `/model <ref>` in the input line to switch the
+model: the change lands on the next pass and never interrupts the current one.
+`/model` alone logs the current model.
 
 The TUI has three zones:
 
@@ -84,6 +92,7 @@ Knobs (environment):
   AI_LOOP_PAUSE                  seconds between runs      (default 3)
   AI_LOOP_REFACTOR_EVERY_COMMITS refactor pass every N commits (default 20)
   AI_LOOP_MAX_COMMITS            stop after N new commits  (default 100)
+  AI_LOOP_MODEL                  model reference for every pi run (default none)
   AI_LOOP_PLAIN                  1 = no TUI, log to stdout only
 
 Every log line is appended to:
@@ -112,6 +121,7 @@ TIMEOUT = int(os.environ.get("AI_LOOP_TIMEOUT", "3300"))
 PAUSE = float(os.environ.get("AI_LOOP_PAUSE", "3"))
 REFACTOR_COMMITS = int(os.environ.get("AI_LOOP_REFACTOR_EVERY_COMMITS", "20"))
 MAX_COMMITS = int(os.environ.get("AI_LOOP_MAX_COMMITS", "100"))
+MODEL = os.environ.get("AI_LOOP_MODEL", "")
 PLAIN = os.environ.get("AI_LOOP_PLAIN", "0") == "1" or not sys.stdout.isatty()
 
 BASE_PROMPT = (
@@ -300,11 +310,12 @@ class App:
     refactor_enabled = True
     review_skill = "/skill:zeachco-code-review"
 
-    def __init__(self, stdscr, repo, directive):
+    def __init__(self, stdscr, repo, directive, model=""):
         global REPO
         REPO = str(repo)
         self.scr = stdscr
         self.directive = directive
+        self.model = model or MODEL
         self.chat = Chat()
         self.notes = []          # queued user notes
         self.input = ""
@@ -383,8 +394,11 @@ class App:
                      "the user, or todo label)")
         if self.directive:
             self.log(f"startup: directive: {self.directive}")
+        if self.model:
+            self.log(f"startup: model: {self.model}")
         self.log(f"startup: loop on {self.base_branch} in {REPO}")
         self.log("hint: type a note and press Enter to steer the next run; "
+                 "/model <ref> switches the model for the next run; "
                  "@<hash> tags a past commit; PageUp/PageDown scroll the log; "
                  "Ctrl+C stops the loop")
 
@@ -431,10 +445,24 @@ class App:
         )
 
     # ---- notes ---------------------------------------------------------
+    def apply_model_command(self, text):
+        """Handle a `/model [ref]` input line; True when the text was one."""
+        if text == "/model" or text.startswith("/model "):
+            ref = text[len("/model"):].strip()
+            if not ref:
+                self.log(f"model is {self.model or '(pi default)'}")
+            else:
+                self.model = ref
+                self.log(f"model set to {ref}; applies to the next run")
+            return True
+        return False
+
     def send_note(self):
         text = self.input.strip()
         self.input = ""
         if not text:
+            return
+        if self.apply_model_command(text):
             return
         self.notes.append(text)
         self.chat.add("user", f"note queued for the next run: {text}")
@@ -700,6 +728,14 @@ class App:
         self.state = self.S_DONE
 
     # ---- pi runs -------------------------------------------------------
+    def pi_argv(self, prompt):
+        """The pi command line for one pass, with --model when a model is set."""
+        argv = ["pi", "--mode", "json"]
+        if self.model:
+            argv += ["--model", self.model]
+        argv.append(prompt)
+        return argv
+
     def start_pi(self, prompt, label):
         self.run_prompt = prompt
         self.proc_label = label
@@ -712,9 +748,10 @@ class App:
         self.todos = []
         _, self.before_head = git("rev-parse", "HEAD")
         branch = git("rev-parse", "--abbrev-ref", "HEAD")[1]
-        self.log(f"{label}: starting pi on branch {branch}")
+        model_note = f" with model {self.model}" if self.model else ""
+        self.log(f"{label}: starting pi on branch {branch}{model_note}")
         self.proc = subprocess.Popen(
-            ["pi", "--mode", "json", prompt],
+            self.pi_argv(prompt),
             cwd=REPO,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -1076,7 +1113,8 @@ class App:
         }.get(self.state, "?")
         head = (f" {self.name}  run #{self.run}  branch {self.base_branch}  "
                 f"commits {self.total_commits}/{MAX_COMMITS}  "
-                f"refactor at {self.next_refactor}  state: {state_txt}")
+                f"refactor at {self.next_refactor}  "
+                f"model {self.model or 'default'}  state: {state_txt}")
         if self.notes:
             head += f"  notes queued: {len(self.notes)}"
         self.scr.addnstr(0, 0, head[: w - 1], w - 1, self.c_head)
@@ -1258,26 +1296,44 @@ class PlainApp(App):
         pass
 
 
-def main():
+def parse_main_args(argv):
+    """Split argv into (repo, directive, model) by shape and --model."""
     repo = os.getcwd()
     directive = ""
-    for arg in sys.argv[1:]:
-        if arg in ("-h", "--help"):
-            print(__doc__.strip())
-            return
-        if os.path.isdir(arg):
+    model = ""
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--model" and i + 1 < len(argv):
+            model = argv[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--model="):
+            model = arg[len("--model="):]
+        elif os.path.isdir(arg):
             repo = arg
         else:
             directive = arg
+        i += 1
+    return repo, directive, model
+
+
+def main():
+    argv = sys.argv[1:]
+    for arg in argv:
+        if arg in ("-h", "--help"):
+            print(__doc__.strip())
+            return
+    repo, directive, model = parse_main_args(argv)
 
     if PLAIN:
-        PlainApp(None, repo, directive).run_loop()
+        PlainApp(None, repo, directive, model).run_loop()
         return
 
     holder = {}
 
     def _curses_main(stdscr):
-        app = App(stdscr, repo, directive)
+        app = App(stdscr, repo, directive, model)
         holder["app"] = app
         app.run_loop()
 

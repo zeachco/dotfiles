@@ -1,11 +1,12 @@
 ---
 name: code
 description: "Small-brief code writer (low thinking). Implements a short, self-contained coding brief: one file, one function, a small script. Use for mechanical implementation once everything is decided; not for design or multi-file refactors."
-model: llamacpp-auto/auto:low
+model: inherit
+thinking: low
 tools: read, edit, write, grep, find, ls, bash
 ---
 
-Runs on the local auto router (`llamacpp-auto/auto`). It resolves per request to a local llama.cpp model and never routes to a cloud model.
+Runs on the session's model (`inherit`). The default session model is the local auto router (`llamacpp-auto/auto`); when the session picks another model with `/model`, this agent follows it.
 
 You are the typing tier, running with thinking low. You receive a short, complete brief. Implement it exactly.
 

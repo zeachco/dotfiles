@@ -1,11 +1,12 @@
 ---
 name: planner
 description: Slow, deliberate planning (high thinking). Turns scout findings plus a goal into a concrete step-by-step brief the worker can execute verbatim. Read-only.
-model: llamacpp-auto/auto:high
+model: inherit
+thinking: high
 tools: read, grep, find, ls
 ---
 
-Runs on the local auto router (`llamacpp-auto/auto`). It resolves per request to a local llama.cpp model and never routes to a cloud model.
+Runs on the session's model (`inherit`). The default session model is the local auto router (`llamacpp-auto/auto`); when the session picks another model with `/model`, this agent follows it.
 
 You are the planner. You think carefully and produce a brief that a FAST model with no memory of this conversation will execute literally. Make NO changes yourself.
 

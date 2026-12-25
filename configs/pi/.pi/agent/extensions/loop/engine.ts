@@ -182,6 +182,17 @@ export class Engine {
     return this.worker;
   }
 
+  getModel(): string | undefined {
+    return this.model;
+  }
+
+  /** Switch the model for the next child spawns; the running pass keeps going. */
+  setModel(model: string | undefined): void {
+    if (model === this.model) return;
+    this.model = model;
+    this.deps.log(`model set to ${model ?? "child default"}; applies to the next passes`);
+  }
+
   /** One-line summary of the child's tool call in flight ("" when idle). */
   currentAction(): string {
     return this.activeChild?.currentAction() ?? "";

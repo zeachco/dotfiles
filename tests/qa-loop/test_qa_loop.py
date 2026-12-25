@@ -157,24 +157,36 @@ class ParseArgsTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
 
     def test_shapes(self):
-        repo, url, directive = self.qa.parse_args(
+        repo, url, model, directive = self.qa.parse_args(
             [self.tmp.name, "http://localhost:3000", "focus", "on login"])
         self.assertEqual(repo, self.tmp.name)
         self.assertEqual(url, "http://localhost:3000")
+        self.assertEqual(model, "")
         self.assertEqual(directive, "focus on login")
 
+    def test_model_flag(self):
+        repo, url, model, directive = self.qa.parse_args(
+            ["--model", "openrouter/auto", self.tmp.name, "http://localhost:3000", "focus"])
+        self.assertEqual(repo, self.tmp.name)
+        self.assertEqual(url, "http://localhost:3000")
+        self.assertEqual(model, "openrouter/auto")
+        self.assertEqual(directive, "focus")
+        _, _, model, _ = self.qa.parse_args(["--model=llamacpp/qwen3.8"])
+        self.assertEqual(model, "llamacpp/qwen3.8")
+
     def test_defaults_to_cwd_and_no_url(self):
-        repo, url, directive = self.qa.parse_args([])
+        repo, url, model, directive = self.qa.parse_args([])
         self.assertEqual(repo, os.getcwd())
         self.assertEqual(url, "")
+        self.assertEqual(model, "")
         self.assertEqual(directive, "")
 
     def test_https_url(self):
-        _, url, _ = self.qa.parse_args(["https://example.dev/app"])
+        _, url, _, _ = self.qa.parse_args(["https://example.dev/app"])
         self.assertEqual(url, "https://example.dev/app")
 
     def test_unknown_path_is_a_directive(self):
-        repo, _, directive = self.qa.parse_args(["some text"])
+        repo, _, _, directive = self.qa.parse_args(["some text"])
         self.assertEqual(repo, os.getcwd())
         self.assertEqual(directive, "some text")
 
@@ -186,6 +198,13 @@ class KnobMappingTest(unittest.TestCase):
         self.addCleanup(self._restore, "QA_LOOP_PAUSE", old)
         qa = load_qa_loop()
         self.assertEqual(qa.ai_loop.PAUSE, 7.0)
+
+    def test_qa_model_knob_maps_to_the_ai_loop_model(self):
+        old = os.environ.get("QA_LOOP_MODEL")
+        os.environ["QA_LOOP_MODEL"] = "openrouter/auto"
+        self.addCleanup(self._restore, "QA_LOOP_MODEL", old)
+        qa = load_qa_loop()
+        self.assertEqual(qa.ai_loop.MODEL, "openrouter/auto")
 
     @staticmethod
     def _restore(name, value):

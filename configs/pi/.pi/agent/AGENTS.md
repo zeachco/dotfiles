@@ -1,6 +1,6 @@
 # Model routing (local `auto` default)
 
-Every subagent profile runs on the local `auto` alias (`llamacpp-auto/auto`). The auto router resolves per request to a local llama.cpp model, and it never points to a cloud model. Route by the *kind* of step, not by how big the task is; profiles use low thinking for mechanical work and high thinking for planning and review. The user can still pick a cloud model (GPT, OpenRouter) by hand for the main session with `/model`; subagent profiles never do that on their own.
+Every subagent profile inherits the session model (`model: inherit`). The default session model is the local `auto` alias (`llamacpp-auto/auto`), whose router resolves per request to a local llama.cpp model and never points to a cloud model. When the user picks a model by hand with `/model`, the main session and its subagents move to that model together. Route by the *kind* of step, not by how big the task is; profiles keep low thinking for mechanical work and high thinking for planning and review.
 
 | Step | Who |
 |---|---|
@@ -17,7 +17,7 @@ Rules of thumb:
 - A subagent is a fresh process. It has NOT seen this conversation. Its task text must be self-contained: exact paths, function names, the change, how to verify. If you cannot write that brief yet, you are not done thinking.
 - Reach for `scout` before reading more than two or three files yourself.
 - Local llama.cpp models are still available when needed. On the Arch box, pi's default is the `auto` alias (`llamacpp-auto/auto`, port 7080, the los daemon's request path, `llamacpp/los`): one endpoint that resolves per request to a model the box can serve right now — free GTT picks between the two mains, and when nothing is resident it loads the default. The router itself loads NOTHING on its own (`--no-models-autoload`, since 2026-11-06): a request for a concrete model that is not resident gets 400 "model is not loaded". Picking a model in `/model` loads it when it fits in free GPU memory (llamacpp-discover.ts); otherwise, in a shell, `los` (TUI) or `los drain` then `los load <model>`. A session that starts on a main model the router does not hold (Flash-Next, qwen3.8) switches to the sibling when that one is loaded, instead of cold-loading (llamacpp-discover.ts). Nothing is evicted behind your back any more — memory is the only budget, and `los` shows it.
-- `auto` only ever resolves to models on this box. No subagent profile names a cloud model, and the auto router has no cloud fallback. If a role needs a cloud model (vision reading, for example), the caller must pin that model explicitly, and the user decides.
+- `auto` only ever resolves to models on this box. No subagent profile names a cloud model, and the auto router has no cloud fallback. Subagents follow the session model: the default session model is `auto`, and an explicit `/model` pick moves the main session and its subagents together. If a role needs a cloud model on its own (vision reading, for example), the caller must pin that model explicitly, and the user decides.
 - The local models are text-only. Images go through the vision-relay skill, which pins a vision-capable model explicitly.
 - The small local models stay on disk and can be selected by hand, but nothing routes to them automatically: they are 16k-context and cold.
 

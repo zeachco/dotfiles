@@ -8,15 +8,20 @@
  * orchestration costs no tokens; only the passes themselves do.
  *
  * USAGE (in a pi session on the repo you want to improve):
- *   /ai-loop [repo_dir] [model_ref] [directive words...]
- *   /qa-loop [repo_dir] [url] [model_ref] [directive words...]
+ *   /ai-loop [--model <model_ref>] [repo_dir] [model_ref] [directive words...]
+ *   /qa-loop [--model <model_ref>] [repo_dir] [url] [model_ref] [directive words...]
  *   /loop-note <text>     queue a steering note (plain text works too)
  *   /loop-pause / /loop-resume / /loop-stop / /loop-status
  *
  * Arguments are told apart by shape: an existing directory is the repo, an
  * http(s) URL is the app under test (qa), a provider/id-looking token is the
- * model reference forwarded to every child (`openrouter/auto`, `llamacpp-auto/auto:high`),
- * any other text joins the directive. Unset model = the child's own default.
+ * model reference forwarded to every child (`openrouter/auto`,
+ * `openrouter/anthropic/claude-sonnet-4`, `llamacpp-auto/auto:high`), any
+ * other text joins the directive. Unset model = the child's own default.
+ *
+ * MODEL SWITCH. While a loop runs, `/model <ref>` moves the main session to
+ * the chosen model and this extension forwards it to the next loop passes.
+ * The running pass is never interrupted; the change lands on the next one.
  *
  * STEERING. While a pass runs, typed input is captured as a note. Notes reach
  * the NEXT pass: the driver re-reads the queue before building each prompt,
@@ -44,7 +49,7 @@ import { Engine, knobsFromEnv } from "./engine.ts";
 import type { ProfileConfig } from "./engine.ts";
 import { AI_BASE_PROMPT, QA_BASE_PROMPT, aiIssueFraming, qaIssueFraming, qaUrlBlock } from "./prompts.ts";
 
-const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._:#-]*$/;
+const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._:#-]*)+$/;
 const URL_RE = /^https?:\/\//;
 
 interface ParsedArgs {
@@ -54,11 +59,16 @@ interface ParsedArgs {
   directives: string[];
 }
 
-/** Split args by shape: directory -> repo, URL -> app, provider/id -> model. */
+/** Split args: --model -> model, directory -> repo, URL -> app, provider/id -> model. */
 export function parseLoopArgs(words: string[]): ParsedArgs {
   const out: ParsedArgs = { directives: [] };
-  for (const w of words) {
-    if (!out.repo && isDir(w)) out.repo = w;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (w === "--model" && i + 1 < words.length) {
+      out.model = words[++i];
+    } else if (w.startsWith("--model=")) {
+      out.model = w.slice("--model=".length);
+    } else if (!out.repo && isDir(w)) out.repo = w;
     else if (!out.url && URL_RE.test(w)) out.url = w;
     else if (!out.model && MODEL_RE.test(w)) out.model = w;
     else out.directives.push(w);
@@ -174,7 +184,7 @@ export default function (pi: ExtensionAPI) {
       const state = engine.isActive() ? "running" : "stopped";
       ctx.ui.setStatus("loop",
         `${profile.name} #${engine.runNo} · ${state} · commits ${engine.totalCommits}`
-        + `/${maxCommits} · notes ${engine.noteCount()}`);
+        + `/${maxCommits} · notes ${engine.noteCount()} · model ${engine.getModel() ?? "default"}`);
       renderWidget();
     };
     const statusTimer = setInterval(refreshStatus, 1000);
@@ -256,12 +266,21 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  // `/model <ref>` while a loop runs: the main session moves natively and the
+  // loop forwards the same model to its next passes.
+  pi.on("model_select", (event) => {
+    if (!active || !event.model) return;
+    active.engine.setModel(`${event.model.provider}/${event.model.id}`);
+  });
+
   // Steering capture: while a loop runs, plain typed input becomes a note.
   pi.on("input", (event, ctx) => {
     if (!active) return undefined;
     if (event.source !== "interactive") return undefined;
     const text = event.text.trim();
     if (!text) return undefined;
+    // Let pi's built-in model command through instead of queueing it as a note.
+    if (/^\/model\b/.test(text)) return undefined;
     active.engine.queueNote(text);
     ctx.ui.notify(`note queued for the next pass (${active.engine.noteCount()} total)`, "info");
     return { action: "handled" };
