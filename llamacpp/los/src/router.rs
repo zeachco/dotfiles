@@ -92,6 +92,40 @@ pub fn is_routable(state: &str) -> bool {
     matches!(state, "loaded" | "sleeping")
 }
 
+/// The live decoded-token count of one model's busy slots, summed: the
+/// per-slot `n_decoded`, which advances DURING generation. The prometheus
+/// counters do not -- llama.cpp flushes them when a slot is released, so a
+/// request's tokens only appear after it ends. This is the rate source while
+/// a model generates. None when the router says no; autoload=false is
+/// load-bearing, as in probe_slots.
+pub fn live_decoded(url: &str, model_id: &str, timeout: Duration) -> Option<u64> {
+    let q = urlencode(model_id);
+    let resp = http::request(
+        "GET",
+        &format!("{url}/slots?model={q}&autoload=false"),
+        None,
+        timeout,
+    )
+    .ok()?;
+    if !resp.ok() {
+        return None;
+    }
+    let data: serde_json::Value = serde_json::from_str(&resp.body).ok()?;
+    let arr = data.as_array()?;
+    let mut sum = 0u64;
+    for s in arr {
+        if s.get("is_processing").and_then(|v| v.as_bool()) != Some(true) {
+            continue;
+        }
+        if let Some(tokens) = s.get("next_token").and_then(|v| v.as_array()) {
+            for t in tokens {
+                sum += t.get("n_decoded").and_then(|v| v.as_u64()).unwrap_or(0);
+            }
+        }
+    }
+    Some(sum)
+}
+
 /// GET /v1/models -> the raw data entries, ids in router order.
 pub fn list(url: &str, timeout: Duration) -> Option<Vec<serde_json::Value>> {
     let resp = http::request("GET", &format!("{url}/v1/models"), None, timeout).ok()?;

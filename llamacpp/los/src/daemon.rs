@@ -266,6 +266,13 @@ pub struct Daemon {
 struct Speed {
     /// id -> (unix secs, predicted tokens) at the previous sample.
     prev: BTreeMap<String, (f64, u64)>,
+    /// id -> (unix secs, decoded tokens summed over the busy slots) at the
+    /// previous sample: the live `n_decoded` readout from /slots, which
+    /// advances DURING generation. The prometheus counters above only move
+    /// when a request ends (llama.cpp flushes them on slot release), so the
+    /// live readout is the rate source while a model generates -- thinking
+    /// tokens included.
+    slot_prev: BTreeMap<String, (f64, u64)>,
     /// The current per-model rate, tokens/s.
     rates: BTreeMap<String, f64>,
     /// The total rate history, oldest first (capped at HISTORY_CAP).
@@ -496,9 +503,27 @@ fn sample_speed(d: &Arc<Daemon>) {
             .collect();
         handles.into_iter().filter_map(|h| h.join().ok()).collect()
     });
+    // The live decoded counts for the busy models, probed the same way: the
+    // prometheus counters are flat during generation, so the rate while a
+    // model generates comes from the slots' n_decoded diff.
+    let live: Vec<(String, Option<u64>)> = std::thread::scope(|s| {
+        let handles: Vec<_> = busy
+            .iter()
+            .map(|id| {
+                let url = d.url.clone();
+                let id = id.clone();
+                s.spawn(move || {
+                    let n = router::live_decoded(&url, &id, Duration::from_secs(2));
+                    (id, n)
+                })
+            })
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    });
     let mut speed = d.speed.lock().unwrap();
     if loaded.is_empty() {
         speed.prev.clear();
+        speed.slot_prev.clear();
         // Nothing loaded: the sampler is idle, keep the readouts empty.
         speed.rates.clear();
         speed.total = None;
@@ -526,6 +551,22 @@ fn sample_speed(d: &Arc<Daemon>) {
         // is mid-restart. Keep the last readout rather than flickering it away.
         return;
     }
+    // The live rates for the busy models replace the flat counter diffs: the
+    // n_decoded sum that went backwards means a new request started on the
+    // slot (the count resets per request), not a speed -- re-baseline and let
+    // the next sample read it.
+    let mut slot_prev = BTreeMap::new();
+    for (id, n) in live {
+        let Some(n) = n else { continue };
+        if let Some((was_ts, was_n)) = speed.slot_prev.get(&id) {
+            let dt = now - was_ts;
+            if dt > 0.5 && n >= *was_n {
+                rates.insert(id.clone(), (n - *was_n) as f64 / dt);
+            }
+        }
+        slot_prev.insert(id, (now, n));
+    }
+    speed.slot_prev = slot_prev;
     let total: f64 = rates.values().sum();
     speed.prev = prev;
     speed.rates = rates.clone();
