@@ -82,13 +82,19 @@ if rc and once:
 sys.exit(rc)
 """
 
-# Stands in for the system TTS (espeak-ng): records the text it was fed, optionally
-# slow so tests can observe a duck mid-speech, and exit-code controllable.
-FAKE_ESPEAK_NG = """\
+# Stands in for the system TTS (espeak-ng on Linux, `say` on macOS -- the two
+# candidates ai-say detects, in that order): records the text it was fed, optionally
+# slow so tests can observe a duck mid-speech, and exit-code controllable. `say` takes
+# its text as an argument and speaks it itself, so it appends instead of reading stdin.
+FAKE_SYSTEM_TTS = """\
 #!/usr/bin/env python3
 import os, sys, time
-data = sys.stdin.buffer.read()
 log = os.environ.get("FAKE_ESPEAK_LOG")
+name = os.path.basename(sys.argv[0])
+if name == "say":
+    data = (" ".join(sys.argv[1:]) + "\\n").encode()
+else:
+    data = sys.stdin.buffer.read()
 if log:
     with open(log, "ab") as f:
         f.write(data)
@@ -198,7 +204,10 @@ class SayTest(unittest.TestCase):
         os.mkdir(self.fakebin)
         write_script(os.path.join(self.fakebin, "pactl"), FAKE_PACTL)
         write_script(os.path.join(self.fakebin, "pw-play"), FAKE_PW_PLAY)
-        write_script(os.path.join(self.fakebin, "espeak-ng"), FAKE_ESPEAK_NG)
+        write_script(os.path.join(self.fakebin, "espeak-ng"), FAKE_SYSTEM_TTS)
+        # macOS has `say` and no espeak-ng; ai-say detects `say` first, so the stub
+        # has to be there too or the real /usr/bin/say speaks and nothing is logged.
+        write_script(os.path.join(self.fakebin, "say"), FAKE_SYSTEM_TTS)
         self.list_file = os.path.join(self.tmp, "sink-inputs.txt")
         with open(self.list_file, "w") as f:
             f.write(LIST_SPOTIFY_PWPLAY)
