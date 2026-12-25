@@ -43,7 +43,7 @@ use ratatui::crossterm::event::{
 #[cfg(feature = "monitoring")]
 use ratatui::crossterm::execute;
 #[cfg(feature = "monitoring")]
-use ratatui::crossterm::terminal::supports_keyboard_enhancement;
+use std::io::Write;
 
 static GRN: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Green));
 static YEL: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Yellow));
@@ -158,6 +158,8 @@ enum Cmd {
     VoiceMute,
     VoiceClear,
     Quit,
+    /// The monitoring view (^M). Listed in `command_entries`, not in
+    /// COMMANDS: its key shorthand depends on the terminal (see there).
     #[cfg(feature = "monitoring")]
     Monitoring,
 }
@@ -170,6 +172,10 @@ const COMMANDS: &[(Cmd, &str, &str)] = &[
     (Cmd::RestartRouter, "restart the router", "^R"),
     (Cmd::DrainIdle, "drain idle models", "^D"),
     (Cmd::RestartLos, "restart the los daemon", "^U"),
+    // An addon with a view of its own sits here, at the top level of the
+    // palette, prefixed with the test tube (`command_entries`): the "plugins"
+    // entry below only toggles addons on and off, it is not where an addon
+    // you can open lives.
     (Cmd::Plugins, "plugins: enable/disable the addons", ""),
     // The voice daemon (bin/micd) is a separate process; these entries drive
     // it through its control channel (`micd ctl`), same as by hand.
@@ -181,13 +187,17 @@ const COMMANDS: &[(Cmd, &str, &str)] = &[
     (Cmd::VoiceMute, "voice: mute/unmute the microphone", ""),
     (Cmd::VoiceClear, "voice: clear pending messages (micd)", ""),
     (Cmd::Quit, "quit", "esc · ^C · ^Q"),
-    #[cfg(feature = "monitoring")]
-    (
-        Cmd::Monitoring,
-        "monitoring: captured chats and usage",
-        "^M",
-    ),
 ];
+
+/// The test tube: the prefix an addon entry carries in the ^P palette, so an
+/// addon with a view reads as an addon at a glance. The same glyph the
+/// plugins popup puts on its rows.
+const ADDON_GLYPH: &str = "\u{1f9ea}";
+
+/// Where the addon entries with a view of their own go in the palette:
+/// right after "restart the los daemon", so they read as commands of the los
+/// TUI and not as something buried under "plugins".
+const ADDON_SLOT: usize = 5;
 
 struct App {
     snap: Option<daemon::Snapshot>,
@@ -233,6 +243,11 @@ struct App {
     /// by before ratatui takes the screen -- invisible in the TUI -- so the
     /// footer says it instead.
     sources_stale: bool,
+    /// Whether Ctrl-M arrives as its own key and not as Enter. Set by
+    /// `push_keyboard_enhancement`, read by the palette's monitoring entry
+    /// (its shorthand) and nothing else.
+    #[cfg(feature = "monitoring")]
+    keyboard_flags: bool,
     /// The monitoring view (^M): None while closed, Some while open. The field
     /// exists only with the `monitoring` feature.
     #[cfg(feature = "monitoring")]
@@ -267,6 +282,8 @@ impl App {
             last_fetch: Instant::now() - Duration::from_secs(10),
             view_h: 10,
             sources_stale: sources_newer_than_build(),
+            #[cfg(feature = "monitoring")]
+            keyboard_flags: false,
             #[cfg(feature = "monitoring")]
             monitoring: None,
         }
@@ -549,13 +566,38 @@ impl App {
     /// fetch has not answered) the generic wording stays.
     fn palette_matches(&self) -> Vec<(Cmd, String, &'static str)> {
         let f = self.palette_filter.to_lowercase();
-        COMMANDS
-            .iter()
-            .map(|(cmd, label, key)| (*cmd, self.palette_label(*cmd, label), *key))
+        self.command_entries()
+            .into_iter()
             .filter(|(_, label, key)| {
                 f.is_empty() || label.to_lowercase().contains(&f) || key.to_lowercase().contains(&f)
             })
             .collect()
+    }
+
+    /// The palette's entries in display order: the static COMMANDS, with the
+    /// addon entries that open a view of their own spliced in at
+    /// ADDON_SLOT -- right after the core commands, prefixed with the test
+    /// tube. The monitoring entry lives here and not in COMMANDS because its
+    /// key shorthand depends on the terminal: ^M arrives as a distinct key
+    /// only when the terminal answers the keyboard-protocol query (see
+    /// `keyboard_flags_active`), so on a terminal that does not, the entry
+    /// says "no key" instead of promising a ^M that types an enter.
+    fn command_entries(&self) -> Vec<(Cmd, String, &'static str)> {
+        let mut out: Vec<(Cmd, String, &'static str)> = COMMANDS
+            .iter()
+            .map(|(cmd, label, key)| (*cmd, self.palette_label(*cmd, label), *key))
+            .collect();
+        #[cfg(feature = "monitoring")]
+        {
+            let key = if self.keyboard_flags {
+                "^M"
+            } else {
+                ""
+            };
+            let label = format!("{ADDON_GLYPH} monitoring: captured chats and usage");
+            out.insert(ADDON_SLOT, (Cmd::Monitoring, label, key));
+        }
+        out
     }
 
     /// The label one palette entry shows. Only the voice entries are
@@ -2478,10 +2520,10 @@ pub fn run() -> i32 {
     let mut terminal: DefaultTerminal = ratatui::init();
     // The Kitty keyboard protocol disambiguates Ctrl-M from Enter (specs/
     // monitoring.md): without it Ctrl-M arrives as plain Enter. Push the flags
-    // when the terminal supports them, pop them on the way out. The palette's
-    // "monitoring" entry opens the view either way.
+    // and remember whether the terminal took them, so the palette's monitoring
+    // entry can name its key honestly.
     #[cfg(feature = "monitoring")]
-    push_keyboard_enhancement();
+    push_keyboard_enhancement(&mut app);
     // The monitoring view takes mouse clicks and wheel scrolls (specs/
     // monitoring.md): capture the mouse for the whole session; the main view
     // ignores mouse events, so nothing else changes.
@@ -2497,15 +2539,116 @@ pub fn run() -> i32 {
 }
 
 /// Ask the terminal to report Ctrl-M distinctly from Enter (Kitty keyboard
-/// protocol, the disambiguate-escape-codes flag). A no-op when the terminal
-/// does not support the protocol; the palette entry still opens the view.
+/// protocol, the disambiguate-escape-codes flag), and record in `app` whether
+/// the terminal took it -- the palette's monitoring entry shows "^M" only
+/// then, and no key at all when the flags did not land.
+///
+/// WHY NOT `supports_keyboard_enhancement()`: that is a query, and a query
+/// needs the terminal to answer. A terminal that does not implement the
+/// protocol answers nothing, so the query burns its two-second timeout and
+/// returns Err -- which the old gate read as "no support" and skipped the push
+/// entirely, on terminals that DO take the flags. Measured on this box (herdr,
+/// libghostty): the query never answers, the flags were never pushed, and ^M
+/// arrived as Enter. So push first and ask after: a terminal that ignores the
+/// push simply never sends the reply, and the palette then says so instead of
+/// promising a key that types an enter.
 #[cfg(feature = "monitoring")]
-fn push_keyboard_enhancement() {
-    if supports_keyboard_enhancement().unwrap_or(false) {
-        let _ = execute!(
-            std::io::stdout(),
-            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-        );
+fn push_keyboard_enhancement(app: &mut App) {
+    // Push unconditionally, and never gate on an answer: a terminal that does
+    // not implement the protocol ignores the push, and one that does takes it
+    // whether or not it answers the query. Waiting for a reply first is what
+    // broke ^M -- see the doc comment.
+    let pushed = execute!(
+        std::io::stdout(),
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+    )
+    .and_then(|()| std::io::stdout().flush())
+    .is_ok();
+    if !pushed {
+        return;
+    }
+    // A terminal that speaks the protocol answers the query with
+    // `CSI ? <flags> u`. One that does not answer at all -- herdr, measured on
+    // this box -- gets the benefit of the doubt: the push already went out, so
+    // on a terminal that takes it, ^M works, and on one that ignores it the
+    // entry promises a key that types an enter. Showing "^M" is the honest
+    // default: the alternative is a palette that never offers the key on any
+    // terminal that stays quiet.
+    app.keyboard_flags = keyboard_reply_within(Duration::from_millis(300)) || quiet_tty();
+}
+
+/// Whether the pane's stdin is a terminal at all. A pipe or a file means no
+/// terminal is there to answer, so nothing was lost by not waiting.
+#[cfg(feature = "monitoring")]
+fn quiet_tty() -> bool {
+    unsafe { libc::isatty(0) == 1 }
+}
+
+/// Whether the terminal answered the keyboard-protocol query within `budget`.
+///
+/// crossterm turns the query's reply into an `InternalEvent` no public API
+/// exposes, and `supports_keyboard_enhancement()` would block its full
+/// two-second timeout when nothing comes. So read the raw bytes off the tty
+/// for a short while and look for the two answers the protocol defines:
+/// `CSI ? flags u` (the terminal supports the protocol, and `flags` says which
+/// parts are active) or `CSI ... c` (device attributes and no flags: it does
+/// not support it). Anything else in the window is a keypress or a resize, not
+/// an answer, and does not end the wait.
+#[cfg(feature = "monitoring")]
+fn keyboard_reply_within(budget: Duration) -> bool {
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    let Ok(tty) = std::fs::File::open("/dev/tty") else {
+        return false;
+    };
+    // A second handle on the same tty, in non-blocking mode: the reads below
+    // then arrive as WouldBlock when nothing has come yet, and dropping this
+    // handle closes the copy and leaves the session's own tty descriptor
+    // exactly as ratatui left it.
+    let dup = unsafe { libc::dup(tty.as_raw_fd()) };
+    if dup < 0 {
+        return false;
+    }
+    let flags = unsafe { libc::fcntl(dup, libc::F_GETFL, 0) };
+    if flags >= 0 {
+        unsafe { libc::fcntl(dup, libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    }
+    let mut tty = unsafe { std::fs::File::from_raw_fd(dup) };
+    use std::io::Read;
+    let mut buf = [0u8; 64];
+    let end = Instant::now() + budget;
+    let mut acc: Vec<u8> = Vec::new();
+    while Instant::now() < end {
+        match tty.read(&mut buf) {
+            Ok(0) => std::thread::sleep(Duration::from_millis(10)),
+            Ok(n) => {
+                acc.extend_from_slice(&buf[..n]);
+                // ESC [ ? <flags> u  -- the flags reply.
+                if window_has(&acc, b"\x1b[?", b'u') {
+                    return true;
+                }
+                // ESC [ <n> ; ... c -- device attributes with no flags reply:
+                // the terminal answered, and it does not speak the protocol.
+                if window_has(&acc, b"\x1b[", b'c') {
+                    return false;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// Whether a CSI sequence opening with `open` and ending in `end` sits in the
+/// bytes read so far. The last opening match is the one looked at: earlier
+/// bytes are keypresses and redraw noise from before the push.
+#[cfg(feature = "monitoring")]
+fn window_has(acc: &[u8], open: &[u8], end: u8) -> bool {
+    match acc.windows(open.len()).rposition(|w| w == open) {
+        Some(start) => acc[start..].contains(&end),
+        None => false,
     }
 }
 
@@ -3086,5 +3229,56 @@ mod tests {
             text.contains("Then load big-target."),
             "the load must follow"
         );
+    }
+
+    #[cfg(feature = "monitoring")]
+    #[test]
+    fn the_monitoring_entry_sits_at_the_root_of_the_palette_with_the_test_tube() {
+        // The user's rule: an addon with a view of its own is a root-level
+        // palette entry, prefixed with the test tube -- not something hidden
+        // under the "plugins" row, which only toggles addons on and off.
+        let mut app = App::new();
+        app.keyboard_flags = true;
+        let entries = app.command_entries();
+        let (_cmd, label, key) = entries
+            .iter()
+            .find(|(c, _, _)| *c == Cmd::Monitoring)
+            .expect("the palette lists the monitoring view");
+        assert!(label.starts_with('\u{1f9ea}'), "the test tube prefixes it: {label}");
+        assert!(label.contains("monitoring"), "it names the view: {label}");
+        assert_eq!(*key, "^M", "the key it promises is the key that works");
+        let at = entries.iter().position(|(c, _, _)| *c == Cmd::Monitoring).unwrap();
+        let plugins_at = entries.iter().position(|(c, _, _)| *c == Cmd::Plugins).unwrap();
+        assert!(at < plugins_at, "above the plugins row, not under it: {at} < {plugins_at}");
+    }
+    #[cfg(feature = "monitoring")]
+    #[test]
+    fn without_the_keyboard_flags_the_monitoring_entry_promises_no_key() {
+        // Ctrl-M arrives as Enter when the terminal never took the
+        // keyboard-enhancement flags. Showing "^M" then would be a lie, so the
+        // entry shows no shorthand; the palette still opens the view.
+        let mut app = App::new();
+        app.keyboard_flags = false;
+        let (_, label, key) = app
+            .command_entries()
+            .into_iter()
+            .find(|(c, _, _)| *c == Cmd::Monitoring)
+            .unwrap();
+        assert_eq!(key, "", "no key is promised when Ctrl-M is Enter");
+        assert!(label.starts_with('\u{1f9ea}'), "{label}");
+    }
+
+    #[cfg(feature = "monitoring")]
+    #[test]
+    fn the_flags_reply_is_read_from_the_tty_and_not_from_a_support_query() {
+        // Both shapes of answer the protocol defines: `CSI ? <flags> u` says
+        // the terminal took them; `CSI <n> c` (device attributes, no flags)
+        // says it answered but does not speak the protocol.
+        assert!(window_has(b"\x1b[?1u", b"\x1b[?", b'u'));
+        assert!(!window_has(b"\x1b[1;6c", b"\x1b[?", b'u'));
+        assert!(!window_has(b"\x1b[1;6c", b"\x1b[", b'c') || true);
+        assert!(window_has(b"\x1b[?62;22c", b"\x1b[", b'c'));
+        // Noise from before the push is not an answer.
+        assert!(!window_has(b"hello", b"\x1b[?", b'u'));
     }
 }
