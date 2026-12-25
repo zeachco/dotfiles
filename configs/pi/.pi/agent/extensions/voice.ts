@@ -38,7 +38,7 @@ import {
 } from "node:fs";
 import { execFile } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { WAKE_FILE, RUN_DIR, markSpeechEnd, muteMic } from "./voice-common/common.ts";
+import { aiSayEnv, RUN_DIR, WAKE_FILE, markSpeechEnd, muteMic } from "./voice-common/common.ts";
 const POLL_MS = 300;
 /** Quiet time that ends one utterance. Whisper already splits at ~0.7 s pauses. */
 const QUIET_MS = 1200;
@@ -126,7 +126,7 @@ async function speakAck(sentence: string): Promise<void> {
 			execFile(
 				AI_SAY,
 				[sentence],
-				{ timeout: 60_000, env: { ...process.env, KOKORO_ALLOW_LOAD: "1" } },
+				{ timeout: 60_000, env: aiSayEnv() },
 				() => resolve(),
 			);
 		});

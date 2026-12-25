@@ -39,12 +39,10 @@
  */
 
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
 import { createConnection } from "node:net";
-import { delimiter } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { markSpeechEnd, muteMic } from "./voice-common/common.ts";
+import { aiSayEnv, markSpeechEnd, muteMic } from "./voice-common/common.ts";
 
 const SAY_BIN = `${process.env.HOME ?? "~"}/dotfiles/bin/ai-say`;
 const MAX_CHARS = 600;
@@ -66,23 +64,6 @@ const SOCKET = kokoroSocket();
 const PROBE_MS = 1000;
 /** Two probes in the same breath (session_start then the first run) are one probe. */
 const CACHE_MS = 5000;
-
-/**
- * May ai-say take the Kokoro path? It plays raw PCM through pw-play, which is
- * PipeWire's player and exists on Linux only. A box with neither pw-play nor a
- * Kokoro daemon (macOS) must run ai-say's own gate and fall back to the system
- * TTS -- forcing KOKORO_ALLOW_LOAD=1 there makes every reply fail with
- * "pw-play is required" and nothing is ever heard.
- */
-function kokoroPlayable(): boolean {
-	if (process.env.SAY_KOKORO_LOAD === "0") return false;
-	const path = process.env.PATH ?? "";
-	for (const dir of path.split(delimiter)) {
-		if (!dir) continue;
-		if (existsSync(`${dir}/pw-play`)) return true;
-	}
-	return false;
-}
 
 type TtsState = "loaded" | "unloaded" | "none";
 
@@ -144,9 +125,7 @@ function speakRaw(text: string, signal: AbortSignal): Promise<{ ok: boolean; out
 				// Kokoro: load the model when it is not resident instead of dropping
 				// to the robotic system TTS. Where it cannot (no pw-play), leave the
 				// gate closed and let ai-say fall back.
-				env: kokoroPlayable()
-					? { ...process.env, KOKORO_ALLOW_LOAD: "1" }
-					: { ...process.env, KOKORO_ALLOW_LOAD: "0" },
+				env: aiSayEnv(),
 			},
 			(error, _stdout, stderr) => {
 				if (!error) {
