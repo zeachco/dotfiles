@@ -19,12 +19,23 @@ monitoring = []
 # degrades at runtime (no Kokoro -> system TTS), and build-lib.sh drops it at
 # build time when it does not compile.
 voice = []
+# The in-process Kokoro (specs/voice.md): synthesize with any-tts (candle)
+# inside the daemon instead of asking a Kokoro daemon over a socket. No
+# Python, no venv, no per-OS service unit -- the weights are read from disk
+# and the model runs here. Heavy (candle plus a multilingual grapheme-to-
+# phoneme), so build-lib.sh attempts it only where the weights are already on
+# disk, and drops it like any feature that does not compile. Implies `voice`:
+# the speak path it feeds lives in that addon.
+tts-native = ["voice", "dep:any-tts"]
 
 [dependencies]
 libc = "0.2.191"
 ratatui = "0.30.2"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+# Only with `tts-native`. default-features off: the `download` feature would
+# pull an HTTP client to fetch weights the box is expected to already have.
+any-tts = { version = "0.2.0", default-features = false, features = ["kokoro"], optional = true }
 
 [[bin]]
 # The framework-rgb addon's privileged write path: a tiny root-owned helper

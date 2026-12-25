@@ -937,7 +937,12 @@ pub fn voice_cmd(args: &[String]) -> i32 {
                         }
                     };
                     let fb = v.get("fallback").and_then(|f| f.as_str()).unwrap_or("none");
-                    println!("kokoro {state}  fallback {fb}");
+                    // A build with the in-process Kokoro (feature tts-native)
+                    // speaks there first, so that is the headline; the daemon's
+                    // own state stays in the api reply for anything that wants it.
+                    let native = v.get("native").and_then(|b| b.as_bool()).unwrap_or(false);
+                    let kokoro = if native { "in-process" } else { state.as_str() };
+                    println!("kokoro {kokoro}  fallback {fb}");
                     0
                 }
                 Ok(v) => {

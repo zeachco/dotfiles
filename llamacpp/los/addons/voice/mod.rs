@@ -58,14 +58,15 @@ impl VoiceAddon {
 
     /// The Kokoro state (whatever src/tts.rs sees) plus the system-TTS
     /// fallback this box would use: the first of say / espeak-ng / espeak on
-    /// PATH, or null when the box has none.
+    /// PATH, or null when the box has none. `native` says whether this build
+    /// carries the in-process Kokoro (feature `tts-native`).
     fn api_status(&self) -> Value {
-        json!({"ok": true, "tts": tts::status(), "fallback": pick_fallback(&on_path)})
+        json!({"ok": true, "tts": tts::status(), "fallback": pick_fallback(&on_path), "native": native::available()})
     }
 
-    /// One speak. The gate (specs/voice.md): the Kokoro path is only tried
-    /// when the model is ALREADY loaded or the request allows a load; every
-    /// failure of that path degrades to the system TTS, never to silence.
+    /// One speak. The gate (specs/voice.md): a Kokoro path is only tried when
+    /// a model is ALREADY loaded or the request allows a load; every failure
+    /// of that path degrades to the system TTS, never to silence.
     fn api_speak(&self, req: &Value) -> Value {
         let text = req.get("text").and_then(|v| v.as_str()).unwrap_or("");
         if text.trim().is_empty() {
@@ -74,22 +75,40 @@ impl VoiceAddon {
         let voice = req.get("voice").and_then(|v| v.as_str());
         let allow_load = req.get("allow_load").and_then(|v| v.as_bool()).unwrap_or(false);
 
-        let loaded = tts::status().map(|t| t.loaded).unwrap_or(false);
-        let mut reason: Option<String> = None;
-        if loaded || allow_load {
+        let daemon_loaded = tts::status().map(|t| t.loaded).unwrap_or(false);
+        // Either Kokoro counts as "already spent": the daemon's model, or the
+        // in-process one this build loaded on an earlier speak.
+        let ready = daemon_loaded || native::loaded();
+        // Every Kokoro path that was tried and failed, in order. Both reasons
+        // matter when both were tried: they are different failures.
+        let mut reasons: Vec<String> = Vec::new();
+        if ready || allow_load {
+            // The in-process path first when this build has it: no daemon to
+            // reach and no socket to open. It carries the same gate, because
+            // loading the model is the RAM the gate exists to ration.
+            if native::available() {
+                match native::speak(text, voice) {
+                    Ok(()) => {
+                        stamp_spoke();
+                        return json!({"ok": true, "via": "kokoro-native"});
+                    }
+                    Err(e) => reasons.push(e),
+                }
+            }
             match kokoro_speak(text, voice) {
                 Ok(()) => {
                     stamp_spoke();
                     return json!({"ok": true, "via": "kokoro"});
                 }
-                Err(e) => reason = Some(e),
+                Err(e) => reasons.push(e),
             }
         }
 
         // The system-TTS fallback: used when Kokoro is not loaded and the
         // load is not allowed, or when the Kokoro path just failed.
+        let why = if reasons.is_empty() { None } else { Some(reasons.join("; ")) };
         match pick_fallback(&on_path) {
-            None => api::error_reply(match &reason {
+            None => api::error_reply(match &why {
                 Some(r) => format!("no TTS available: kokoro failed ({r}) and no say/espeak-ng/espeak on PATH"),
                 None => "no TTS available: no say/espeak-ng/espeak on PATH".to_string(),
             }),
@@ -97,7 +116,7 @@ impl VoiceAddon {
                 Ok(()) => {
                     stamp_spoke();
                     let mut out = json!({"ok": true, "via": bin});
-                    if let Some(r) = reason {
+                    if let Some(r) = why {
                         out["fallback_reason"] = json!(r);
                     }
                     out
@@ -282,6 +301,316 @@ fn wav_bytes(pcm: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&wav_header(pcm.len()));
     out.extend_from_slice(pcm);
     out
+}
+
+// ---- the in-process Kokoro (feature `tts-native`) -----------------------------------
+
+/// This build carries the in-process Kokoro: synthesize here, with any-tts
+/// (candle), instead of asking a Kokoro daemon over a socket.
+///
+/// WHY: the socket path needs a Python daemon -- a venv, a Python version
+/// that still exists on the box, torch wheels for it, and a service unit per
+/// OS. None of that is a dependency of los, and each piece is a way for the
+/// voice to disappear (a mise upgrade dropped the Python the venv pointed at,
+/// and the voice went with it). Here the weights are read from disk and the
+/// model runs in the daemon process.
+///
+/// The weights are the hexgrad/Kokoro-82M Hugging Face cache, which is what
+/// the Python daemon leaves behind, or $LOS_KOKORO_DIR. Nothing is downloaded:
+/// a box without the weights keeps the socket path and the system fallback.
+#[cfg(feature = "tts-native")]
+mod native {
+    use std::sync::{Mutex, OnceLock};
+
+    use any_tts::{ModelType, SynthesisRequest, TtsConfig};
+
+    use super::{Path, PathBuf, SystemTime, fs};
+
+    /// The loaded model, kept for the life of the daemon: loading reads a few
+    /// hundred MB of weights and takes about half a second. `TtsModel` is
+    /// Send + Sync, so one instance serves every API thread; the mutex also
+    /// serializes speaks, which is what you want -- two voices at once is
+    /// noise, and the player is one device.
+    static MODEL: OnceLock<Mutex<Option<Box<dyn any_tts::TtsModel>>>> = OnceLock::new();
+
+    fn slot() -> &'static Mutex<Option<Box<dyn any_tts::TtsModel>>> {
+        MODEL.get_or_init(|| Mutex::new(None))
+    }
+
+    /// Whether this build has the path at all: yes, by construction.
+    pub fn available() -> bool {
+        true
+    }
+
+    /// Whether the model is already loaded -- the gate's "already spent" case,
+    /// the same question the socket path answers with the daemon's state.
+    pub fn loaded() -> bool {
+        slot().lock().map(|g| g.is_some()).unwrap_or(false)
+    }
+
+    /// One speak, in process. The lock is held across the synthesis, so speaks
+    /// queue instead of overlapping.
+    pub fn speak(text: &str, voice: Option<&str>) -> Result<(), String> {
+        let dir = model_dir().ok_or_else(|| "no Kokoro weights on this box".to_string())?;
+        let mut guard = slot().lock().map_err(|e| format!("kokoro model lock: {e}"))?;
+        if guard.is_none() {
+            let config = TtsConfig::new(ModelType::Kokoro)
+                .with_model_path(dir.display().to_string())
+                .with_voices_dir(dir.join("voices"));
+            let model = any_tts::load_model(config)
+                .map_err(|e| format!("kokoro load failed: {e}"))?;
+            *guard = Some(model);
+        }
+        let model = guard.as_ref().ok_or("kokoro model vanished")?;
+        let mut req = SynthesisRequest::new(text).with_language("en");
+        if let Some(v) = voice {
+            req = req.with_voice(v);
+        }
+        let audio = model
+            .synthesize(&req)
+            .map_err(|e| format!("kokoro synth failed: {e}"))?;
+        // play_pcm and the WAV header both say 24000 Hz; a model that answered
+        // at another rate would be played at the wrong speed, so it is a
+        // failure the caller degrades on, not a surprise.
+        if audio.sample_rate != 24000 {
+            return Err(format!(
+                "kokoro returned {} Hz, the player wants 24000",
+                audio.sample_rate
+            ));
+        }
+        let pcm: Vec<u8> = audio.samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        super::play_pcm(&pcm)
+    }
+
+    /// The Kokoro weights on this box. $LOS_KOKORO_DIR wins; else the
+    /// Hugging Face cache -- the hexgrad/Kokoro-82M snapshot the Python daemon
+    /// leaves behind. None when neither holds a model. The env lookups are
+    /// injected so the tests can drive both branches.
+    pub fn model_dir() -> Option<PathBuf> {
+        model_dir_in(&|k: &str| std::env::var(k).ok().filter(|v| !v.is_empty()))
+    }
+
+    fn model_dir_in(get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+        if let Some(dir) = get("LOS_KOKORO_DIR") {
+            let p = PathBuf::from(dir);
+            if has_weights(&p) {
+                return Some(p);
+            }
+        }
+        let hub = get("HF_HOME")
+            .map(|h| PathBuf::from(h).join("hub"))
+            .or_else(|| Some(cache_home(get)?.join("huggingface").join("hub")))?;
+        newest_snapshot(&hub.join("models--hexgrad--Kokoro-82M").join("snapshots"))
+    }
+
+    /// The cache root from the environment: $XDG_CACHE_HOME, else ~/.cache.
+    fn cache_home(get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+        let dir = get("XDG_CACHE_HOME")
+            .or_else(|| get("HOME").map(|h| format!("{h}/.cache")))?;
+        Some(PathBuf::from(dir))
+    }
+
+    /// The snapshot directory that holds a model, newest first: a box can keep
+    /// several, and the newest is the one a refresh wrote.
+    fn newest_snapshot(root: &Path) -> Option<PathBuf> {
+        let mut best: Option<(SystemTime, PathBuf)> = None;
+        for e in fs::read_dir(root).ok()?.flatten() {
+            let p = e.path();
+            if !p.is_dir() || !has_weights(&p) {
+                continue;
+            }
+            let mtime = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            if best.as_ref().map(|(b, _)| mtime > *b).unwrap_or(true) {
+                best = Some((mtime, p));
+            }
+        }
+        best.map(|(_, p)| p)
+    }
+
+    /// Whether a directory holds a Kokoro model: the config, plus the weights
+    /// in either form the backend documents -- model.safetensors, or a .pth.
+    fn has_weights(dir: &Path) -> bool {
+        if !dir.join("config.json").is_file() {
+            return false;
+        }
+        if dir.join("model.safetensors").is_file() {
+            return true;
+        }
+        fs::read_dir(dir)
+            .map(|entries| {
+                entries.flatten().any(|e| {
+                    let p = e.path();
+                    p.is_file() && p.extension().and_then(|x| x.to_str()) == Some("pth")
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::time::Duration;
+
+        /// A directory under the system temp dir, removed when the test ends.
+        struct TempDir(PathBuf);
+
+        impl TempDir {
+            fn new(tag: &str) -> Self {
+                let mut p = std::env::temp_dir();
+                p.push(format!(
+                    "los-voice-{}-{}-{}",
+                    tag,
+                    std::process::id(),
+                    SystemTime::now()
+                        .duration_since(SystemTime::UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0)
+                ));
+                fs::create_dir_all(&p).expect("create the temp dir");
+                Self(p)
+            }
+            fn path(&self) -> &Path {
+                &self.0
+            }
+        }
+
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        /// An env lookup over a fixed table, the same shape the rest of the
+        /// addon's tests use.
+        fn env_from(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+            let table: Vec<(String, String)> = pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            move |k: &str| {
+                table
+                    .iter()
+                    .find(|(kk, _)| kk == k)
+                    .map(|(_, v)| v.clone())
+            }
+        }
+
+        #[test]
+        fn weights_need_the_config_and_one_of_the_two_forms() {
+            let d = TempDir::new("weights");
+            // An empty directory is not a model.
+            assert!(!has_weights(d.path()));
+            // The config alone is not a model either.
+            fs::write(d.path().join("config.json"), "{}").unwrap();
+            assert!(!has_weights(d.path()));
+            // A .pth is one of the two documented weight forms.
+            fs::write(d.path().join("kokoro-v1_0.pth"), "").unwrap();
+            assert!(has_weights(d.path()));
+        }
+
+        #[test]
+        fn the_newest_snapshot_that_holds_a_model_wins() {
+            let root = TempDir::new("snaps");
+            let hub = root.path().join("snapshots");
+            fs::create_dir_all(&hub).unwrap();
+            // A snapshot with no model is skipped.
+            fs::create_dir_all(hub.join("empty")).unwrap();
+            assert_eq!(newest_snapshot(&hub), None);
+
+            let older = hub.join("older");
+            fs::create_dir_all(&older).unwrap();
+            fs::write(older.join("config.json"), "{}").unwrap();
+            fs::write(older.join("model.safetensors"), "").unwrap();
+            // Distinct mtimes, or the choice below is a coin toss.
+            std::thread::sleep(Duration::from_millis(50));
+            let newer = hub.join("newer");
+            fs::create_dir_all(&newer).unwrap();
+            fs::write(newer.join("config.json"), "{}").unwrap();
+            fs::write(newer.join("model.safetensors"), "").unwrap();
+            assert_eq!(newest_snapshot(&hub), Some(newer));
+        }
+
+        #[test]
+        fn the_explicit_dir_wins_and_a_bad_one_is_passed_over() {
+            let good = TempDir::new("explicit-good");
+            fs::write(good.path().join("config.json"), "{}").unwrap();
+            fs::write(good.path().join("model.safetensors"), "").unwrap();
+            // $LOS_KOKORO_DIR set to a model: it wins over any cache.
+            let dir = good.path().to_str().unwrap().to_string();
+            let pairs = [("LOS_KOKORO_DIR", dir.as_str())];
+            let get = env_from(&pairs);
+            assert_eq!(model_dir_in(&get), Some(good.path().to_path_buf()));
+
+            // Set to a directory with no model: fall through to the cache, and
+            // with no cache reachable, to nothing.
+            let empty = TempDir::new("explicit-empty");
+            let dir = empty.path().to_str().unwrap().to_string();
+            let pairs = [("LOS_KOKORO_DIR", dir.as_str())];
+            let get = env_from(&pairs);
+            assert_eq!(model_dir_in(&get), None);
+        }
+
+        #[test]
+        fn the_cache_layout_is_the_hugging_face_one() {
+            let root = TempDir::new("cache");
+            // XDG_CACHE_HOME is the cache root: the layout hangs straight under
+            // it, so $XDG_CACHE_HOME/huggingface/hub/models--.../snapshots/<rev>.
+            let snap = root
+                .path()
+                .join("huggingface")
+                .join("hub")
+                .join("models--hexgrad--Kokoro-82M")
+                .join("snapshots")
+                .join("abc");
+            fs::create_dir_all(&snap).unwrap();
+            fs::write(snap.join("config.json"), "{}").unwrap();
+            fs::write(snap.join("kokoro-v1_0.pth"), "").unwrap();
+            let cache = root.path().to_str().unwrap().to_string();
+            let pairs = [("XDG_CACHE_HOME", cache.as_str())];
+            let get = env_from(&pairs);
+            assert_eq!(model_dir_in(&get), Some(snap));
+
+            // HOME is the fallback, and it adds the .cache level.
+            let home = TempDir::new("home");
+            let snap2 = home
+                .path()
+                .join(".cache")
+                .join("huggingface")
+                .join("hub")
+                .join("models--hexgrad--Kokoro-82M")
+                .join("snapshots")
+                .join("def");
+            fs::create_dir_all(&snap2).unwrap();
+            fs::write(snap2.join("config.json"), "{}").unwrap();
+            fs::write(snap2.join("kokoro-v1_0.pth"), "").unwrap();
+            let home = home.path().to_str().unwrap().to_string();
+            let pairs = [("HOME", home.as_str())];
+            let get = env_from(&pairs);
+            assert_eq!(model_dir_in(&get), Some(snap2));
+        }
+    }
+}
+
+/// A build without `tts-native`: the socket path and the system TTS only.
+#[cfg(not(feature = "tts-native"))]
+mod native {
+    /// Whether this build has the in-process path at all: no.
+    pub fn available() -> bool {
+        false
+    }
+
+    /// Nothing is ever loaded in process here.
+    pub fn loaded() -> bool {
+        false
+    }
+
+    /// Never runs: api_speak only calls it when available().
+    pub fn speak(_text: &str, _voice: Option<&str>) -> Result<(), String> {
+        Err("this build has no in-process Kokoro".to_string())
+    }
 }
 
 // ---- the system-TTS fallback -------------------------------------------------------

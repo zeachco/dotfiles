@@ -34,9 +34,48 @@ los_default_features() {
     # always attempted; build-lib.sh drops a feature that does not compile.
     # framework-rgb needs framework_tool: it is attempted only where the tool
     # is on PATH -- the addon would fail to find its hardware otherwise.
+    # tts-native needs the Kokoro weights on disk, for the same reason: the
+    # in-process path reads them, and a box without them gains nothing from
+    # compiling candle. See los_has_kokoro_weights.
     _los_df="monitoring voice"
     command -v framework_tool >/dev/null 2>&1 && _los_df="$_los_df framework-rgb"
+    los_has_kokoro_weights && _los_df="$_los_df tts-native"
     printf '%s' "$_los_df"
+}
+
+los_has_kokoro_weights() {
+    # Whether this box holds Kokoro weights: $LOS_KOKORO_DIR when set, else the
+    # Hugging Face cache -- the hexgrad/Kokoro-82M snapshot the Python Kokoro
+    # daemon leaves behind, and the layout the voice addon's in-process path
+    # reads. A model is a config.json plus the weights in one of the two forms
+    # the backend documents.
+    if [ -n "${LOS_KOKORO_DIR:-}" ]; then
+        los_is_kokoro_model "$LOS_KOKORO_DIR" && return 0
+        return 1
+    fi
+    if [ -n "${HF_HOME:-}" ]; then
+        _los_hub="$HF_HOME/hub/models--hexgrad--Kokoro-82M/snapshots"
+    else
+        _los_hub="${XDG_CACHE_HOME:-$HOME/.cache}/huggingface/hub/models--hexgrad--Kokoro-82M/snapshots"
+    fi
+    [ -d "$_los_hub" ] || return 1
+    for _los_snap in "$_los_hub"/*; do
+        [ -d "$_los_snap" ] || continue
+        los_is_kokoro_model "$_los_snap" && return 0
+    done
+    return 1
+}
+
+los_is_kokoro_model() {
+    # $1: a directory. True when it holds a Kokoro model: the config, plus
+    # model.safetensors or any .pth (the glob stays literal when nothing
+    # matches, so the -f test simply fails).
+    [ -f "$1/config.json" ] || return 1
+    [ -f "$1/model.safetensors" ] && return 0
+    for _los_f in "$1"/*.pth; do
+        [ -f "$_los_f" ] && return 0
+    done
+    return 1
 }
 
 los_try_build() {

@@ -77,9 +77,39 @@ los `api.rs` pattern) that the pi extensions and the CLI drive.
 - **Whisper transcription** — the `listen` backend (faster-whisper, VAD). The conductor
   spawns and supervises it and reads its transcript lines. It does not reimplement it.
 - **Kokoro speech** — the `kokoro-serve` daemon (PyTorch). The conductor talks to it over
-  the existing socket. It does not reimplement it.
+  the existing socket. It does not reimplement it. *Revised 2026-12-24: see "The Kokoro
+  exception" below — speech no longer has to be Python.*
 
 A backend going away is a status the TUI shows, not a crash.
+
+### The Kokoro exception (2026-12-24)
+
+Speech is the one backend los now also runs **in process**, behind the `tts-native`
+feature. It synthesizes with `any-tts` (candle) instead of opening the Kokoro socket.
+
+Why the exception, and not the same rule for Whisper: the socket path drags in a Python
+venv, a Python version that still exists on the box, torch wheels for that version, and a
+service unit per OS. None of those are dependencies of los, and each is a way for the voice
+to vanish. On 2026-12-24 the macOS venv died because mise dropped the Python 3.11 its
+interpreter symlink pointed at, and the voice went with it — nothing in los was broken.
+
+What it costs, and why it is a feature and not the default:
+
+- `any-tts` pulls candle and a multilingual grapheme-to-phoneme (772 crates). A clean build
+  is minutes, not seconds.
+- The weights are ~330 MB per box. They are the hexgrad/Kokoro-82M Hugging Face cache — the
+  same files the Python daemon leaves — or `$LOS_KOKORO_DIR`. Nothing is downloaded.
+- Synthesis is about 1.8x real time on one CPU core: a four-second sentence takes a little
+  over two seconds. Fine for a reply ack, not for streaming.
+
+So `build-lib.sh` attempts the feature only where the weights are already on disk, the same
+rule `framework-rgb` follows for `framework_tool`, and the degrade loop drops it like any
+feature that does not compile. A box without the weights keeps the socket path and the
+system-TTS fallback unchanged.
+
+Measured on Apple Silicon, 2026-12-24: CPU synthesized at 1.8x real time, the `metal`
+feature at 0.8x. For an 82M model the GPU upload costs more than it saves, so the feature
+is built CPU-only and no per-OS acceleration is configured.
 
 ### Backend interfaces
 
