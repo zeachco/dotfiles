@@ -11,6 +11,29 @@ var GLYPH_REFRESH = "\u{F0450}";
 var GLYPH_CHEVRON_RIGHT = "\u{F0142}";
 var GLYPH_CHEVRON_DOWN = "\u{F0140}";
 
+// openhue `set room` takes at most 10 rooms per command; chunk the ids so
+// "all on/off" works with any number of rooms. Returns argument arrays ready
+// to append to ["openhue"].
+var MAX_ROOMS_PER_CMD = 10;
+
+// One ["set", "room", <ids...>, "--on"|"--off"] per chunk of at most 10 room
+// ids. Rooms without an id are skipped. Pinned by tests/hue.
+function allRoomsArgs(rooms, on) {
+    var ids = [];
+    if (rooms) {
+        for (var i = 0; i < rooms.length; i++) {
+            if (rooms[i] && rooms[i].id) ids.push(String(rooms[i].id));
+        }
+    }
+    var chunks = [];
+    for (var j = 0; j < ids.length; j += MAX_ROOMS_PER_CMD) {
+        var args = ["set", "room"].concat(ids.slice(j, j + MAX_ROOMS_PER_CMD));
+        args.push(on ? "--on" : "--off");
+        chunks.push(args);
+    }
+    return chunks;
+}
+
 // True when at least one room is on: drives the bar glyph.
 function anyRoomOn(rooms) {
     if (!rooms || !rooms.length) return false;
@@ -61,6 +84,8 @@ if (typeof module !== "undefined" && module.exports) {
         GLYPH_CHEVRON_RIGHT: GLYPH_CHEVRON_RIGHT,
         GLYPH_CHEVRON_DOWN: GLYPH_CHEVRON_DOWN,
         anyRoomOn: anyRoomOn,
+        allRoomsArgs: allRoomsArgs,
+        MAX_ROOMS_PER_CMD: MAX_ROOMS_PER_CMD,
         plain: plain,
         scenesForRoom: scenesForRoom,
         lastSceneFor: lastSceneFor,

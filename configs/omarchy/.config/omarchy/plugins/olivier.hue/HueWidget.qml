@@ -74,6 +74,19 @@ BarWidget {
         patchRoom(room.id, { on: true, brightness: Math.round(value) })
     }
 
+    // Turn every room on or off in one go: openhue takes at most 10 rooms per
+    // command, so the ids go out chunked (HueModel.allRoomsArgs). Rooms the
+    // bridge already has in that state cost nothing extra.
+    function setAllRooms(on) {
+        var chunks = HueModel.allRoomsArgs(rooms, on)
+        for (var i = 0; i < chunks.length; i++) send(chunks[i])
+        var next = rooms.map(function(room) {
+            // Optimistic: flip every switch now, let the refetch confirm.
+            return Object.assign({}, room, { on: on })
+        })
+        state = Object.assign({}, state, { rooms: next })
+    }
+
     function activateScene(scene) {
         var args = ["set", "scene", scene.name]
         if (scene.room) args = args.concat(["-r", scene.room])
@@ -85,6 +98,15 @@ BarWidget {
             var next = Object.assign({}, lastScenes)
             next[pendingLastScene] = String(scene.name)
             lastScenes = next
+            // A scene lights the room up: flip the room's switch on now, so
+            // the card never shows an "off" room that is really lit. The
+            // refetch confirms.
+            for (var i = 0; i < rooms.length; i++) {
+                if (String(rooms[i].name) === String(scene.room)) {
+                    patchRoom(rooms[i].id, { on: true })
+                    break
+                }
+            }
         }
     }
 
@@ -195,6 +217,23 @@ BarWidget {
                     anchors.right: parent.right
                     iconText: HueModel.GLYPH_REFRESH
                     onClicked: root.refresh()
+                }
+            }
+
+            // All on / all off: the whole bridge in two taps. Shown once the
+            // bridge answered with at least one room.
+            Row {
+                visible: root.configured && root.rooms.length > 0
+                spacing: Style.space(6)
+
+                Button {
+                    text: strings.t("all-on")
+                    onClicked: root.setAllRooms(true)
+                }
+
+                Button {
+                    text: strings.t("all-off")
+                    onClicked: root.setAllRooms(false)
                 }
             }
 

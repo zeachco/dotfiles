@@ -33,6 +33,8 @@ const MODEL = join(
 const require = createRequire(import.meta.url);
 const {
   anyRoomOn,
+  allRoomsArgs,
+  MAX_ROOMS_PER_CMD,
   plain,
   scenesForRoom,
   lastSceneFor,
@@ -52,6 +54,26 @@ test("anyRoomOn is false for empty, missing, or all-off rooms", () => {
 
 test("anyRoomOn is true when one room is on", () => {
   assert.equal(anyRoomOn([{ id: "1", on: false }, { id: "2", on: true }]), true);
+});
+
+test("allRoomsArgs chunks room ids by MAX_ROOMS_PER_CMD and ends with --on/--off", () => {
+  const rooms = Array.from({ length: 23 }, (_, i) => ({ id: "r" + i, on: false }));
+  const on = allRoomsArgs(rooms, true);
+  assert.equal(on.length, 3); // 10 + 10 + 3
+  assert.equal(on[0][0], "set");
+  assert.equal(on[0][1], "room");
+  assert.equal(on[0].length, MAX_ROOMS_PER_CMD + 3); // set room + 10 ids + flag
+  assert.equal(on[0][MAX_ROOMS_PER_CMD + 2], "--on");
+  assert.deepEqual(on[2], ["set", "room", "r20", "r21", "r22", "--on"]);
+  assert.equal(allRoomsArgs(rooms, false)[0].at(-1), "--off");
+});
+
+test("allRoomsArgs skips rooms without an id and handles empty input", () => {
+  assert.deepEqual(allRoomsArgs([], true), []);
+  assert.deepEqual(allRoomsArgs(null, false), []);
+  assert.deepEqual(allRoomsArgs([null, {}, { id: "b" }], false), [
+    ["set", "room", "b", "--off"],
+  ]);
 });
 
 test("plain removes tags and stray angle brackets, keeps the rest", () => {

@@ -2,6 +2,8 @@
     "tooltip": "Hue lights",
     "title": "Hue lights",
     "rooms": "Rooms",
+    "all-on": "All on",
+    "all-off": "All off",
     "scenes": "Scenes",
     "no-rooms": "No rooms found.",
     "no-scenes": "No scenes found.",
