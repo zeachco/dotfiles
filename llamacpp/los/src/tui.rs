@@ -248,6 +248,11 @@ struct App {
     /// (its shorthand) and nothing else.
     #[cfg(feature = "monitoring")]
     keyboard_flags: bool,
+    /// The tok/s figure lingers a few seconds after generation stops:
+    /// (last speed, when it was last seen). draw_header refreshes it while
+    /// generating; while quiet it shows the held figure dimmed, so the number
+    /// does not blink in and out between bursts. None until the first burst.
+    speed_hold: Option<(f64, Instant)>,
     /// The monitoring view (^M): None while closed, Some while open. The field
     /// exists only with the `monitoring` feature.
     #[cfg(feature = "monitoring")]
@@ -282,6 +287,7 @@ impl App {
             last_fetch: Instant::now() - Duration::from_secs(10),
             view_h: 10,
             sources_stale: sources_newer_than_build(),
+            speed_hold: None,
             #[cfg(feature = "monitoring")]
             keyboard_flags: false,
             #[cfg(feature = "monitoring")]
@@ -1402,6 +1408,10 @@ fn unix_secs() -> u64 {
 /// tok/s figure.
 const SPARK_W: usize = 24;
 
+/// How long the tok/s figure stays on screen, dimmed, after generation stops:
+/// long enough to survive the pauses between bursts of a slow answer.
+const SPEED_FADE_SECS: u64 = 10;
+
 /// The tok/s history as a sparkline: the ramp's eight steps, scaled to the
 /// window's peak. A quiet window reads as a flat low line, a burst as a spike.
 fn sparkline(vals: &[f64]) -> String {
@@ -1460,7 +1470,7 @@ fn badge_of(r: &Row, ops: &[daemon::OpInfo], now: u64) -> (String, Style) {
     }
 }
 
-fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_header(frame: &mut Frame, area: Rect, app: &mut App) {
     let Some(snap) = &app.snap else {
         frame.render_widget(
             Paragraph::new("los: waiting for the first observation..."),
@@ -1469,6 +1479,10 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         return;
     };
     let mut spans: Vec<Span> = Vec::new();
+    // Row 0's visible length, for the right-aligned tok/s widget's collision
+    // guard below. Every span pushed here is built from a plain string (no
+    // emoji on this row), so the char count is the display width.
+    let left_len: usize;
     // GPU free of total GTT: green > 16 GiB, yellow > 8, red below.
     if let (Some(used), Some(total)) = (snap.gpu.gtt_used, snap.gpu.gtt_total) {
         // Saturating: a sysfs read where used > total (a shrinking GTT window,
@@ -1527,19 +1541,35 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
             style,
         ));
     }
+    left_len = spans.iter().map(|s| s.content.chars().count()).sum();
     // The generation speed, from the daemon's metrics sample, with its
     // sparkline: the last samples of the total, scaled to the window's peak.
-    // Hidden when the router runs without --metrics or nothing is generating.
-    if let Some(v) = snap.tok_s
-        && v >= 0.05
-    {
-        spans.push(Span::styled(format!("  ·  {v:.1} tok/s"), *GRN));
+    // Hidden when the router runs without --metrics.
+    // Rendered right-aligned over the header's first row below. A burst that
+    // just ended keeps its figure on screen, dimmed, for SPEED_FADE: the
+    // number should not blink in and out between bursts of a slow answer.
+    let now = Instant::now();
+    let live = snap.tok_s.filter(|v| *v >= 0.05);
+    if let Some(v) = live {
+        app.speed_hold = Some((v, now));
+    }
+    let faded = app
+        .speed_hold
+        .as_ref()
+        .filter(|(_, t)| now.duration_since(*t).as_secs() < SPEED_FADE_SECS);
+    // (figure, style): green and with the sparkline while generating, dim
+    // and figure-only while the hold fades out.
+    let speed_right: Option<(String, Style)> = live.map(|v| {
+        let mut s = format!("{v:.1} tok/s");
         let hist = &snap.tok_s_history;
         let tail = &hist[hist.len().saturating_sub(SPARK_W)..];
         if !tail.is_empty() {
-            spans.push(Span::styled(format!(" {}", sparkline(tail)), *GRN));
+            s.push(' ');
+            s.push_str(&sparkline(tail));
         }
-    }
+        (s, *GRN)
+    })
+    .or_else(|| faded.map(|(v, _)| (format!("{v:.1} tok/s"), *DIM)));
     let loaded: Vec<&str> = snap
         .models
         .iter()
@@ -1563,7 +1593,7 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         ));
         if fast.0 != slow.0 {
             line2.push(Span::styled(
-                format!("fast {} {:.1}", fmt::short(&fast.0, 16), fast.1),
+                format!("  ·  fast {} {:.1}", fmt::short(&fast.0, 16), fast.1),
                 *GRN,
             ));
         }
@@ -1587,6 +1617,29 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     }
     let para = Paragraph::new(vec![Line::from(spans), Line::from(line2)]);
     frame.render_widget(para, area);
+    // The tok/s figure and its sparkline, right-aligned over the header's
+    // first row. Drawn only when the row is wide enough for the left line's
+    // end, a 2-cell gap, and the widget's width -- otherwise it would draw
+    // over the left line's tail and garble it.
+    if let Some((s, style)) = speed_right {
+        let width = s.chars().count() as u16;
+        if area.width >= left_len as u16 + 2 + width {
+            let pad = " ".repeat(area.width.saturating_sub(width) as usize);
+            let line = Line::from(vec![
+                Span::raw(pad),
+                Span::styled(s, style),
+            ]);
+            frame.render_widget(
+                Paragraph::new(line),
+                Rect {
+                    x: area.x,
+                    y: area.y,
+                    width: area.width,
+                    height: 1,
+                },
+            );
+        }
+    }
 }
 
 /// 🏠 the auto default, ⭐ a starred model (display only; routing never reads
