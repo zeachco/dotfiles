@@ -26,17 +26,25 @@ install_pkg ripgrep # binary is rg; install_pkg queries the PM, so the
 # already-installed case is a silent skip instead of a re-run of apt/pacman
 install fd                    # fast find
 install gh                    # github-cli
-install glab                  # gitlab-cli
+# Termux packages the GitLab CLI as glab-cli; the binary it ships is still
+# `glab`, so `needs glab` skips it once the package is installed.
+if [[ -n "${TERMUX_VERSION:-}" ]]; then
+  install glab glab-cli
+else
+  install glab                  # gitlab-cli
+fi
 install jq                    # json parser
 install eza                   # list tree for ls
 install lazygit
 install fzf
 install tmux
-install ngrep
+# ngrep has no Termux package; the desktop variants keep it.
+[[ -n "${TERMUX_VERSION:-}" ]] || install ngrep
 
 # Bash has built-in vi editing through Readline, so zsh-vi-mode is only
 # relevant when Zsh is the user's login shell.
-if [[ ${SHELL##*/} == "zsh" ]]; then
+# Termux has no zsh-vi-mode package, so the phone skips it too.
+if [[ ${SHELL##*/} == "zsh" && -z "${TERMUX_VERSION:-}" ]]; then
   if [[ ! -f "$(brew --prefix 2>/dev/null)/opt/zsh-vi-mode/share/zsh-vi-mode/zsh-vi-mode.plugin.zsh" ]] && \
      [[ ! -f "/usr/share/zsh-vi-mode/zsh-vi-mode.plugin.zsh" ]] && \
      [[ ! -f ~/.zsh-vi-mode/zsh-vi-mode.plugin.zsh ]] && \
