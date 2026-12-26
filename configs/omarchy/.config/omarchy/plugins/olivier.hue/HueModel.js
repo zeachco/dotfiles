@@ -16,19 +16,24 @@ var GLYPH_CHEVRON_DOWN = "\u{F0140}";
 // to append to ["openhue"].
 var MAX_ROOMS_PER_CMD = 10;
 
-// One ["set", "room", <ids...>, "--on"|"--off"] per chunk of at most 10 room
-// ids. Rooms without an id are skipped. Pinned by tests/hue.
-function allRoomsArgs(rooms, on) {
+// One ["set", "room", <ids...>, "--on"|"--off", "--brightness", <n>] per chunk
+// of at most 10 room ids. Rooms without an id are skipped. `brightness` is
+// optional: when it is a number and the rooms are turned on, the chunk also
+// carries the level. Pinned by tests/hue.
+function allRoomsArgs(rooms, on, brightness) {
     var ids = [];
     if (rooms) {
         for (var i = 0; i < rooms.length; i++) {
             if (rooms[i] && rooms[i].id) ids.push(String(rooms[i].id));
         }
     }
+    var hasBrightness =
+        on === true && typeof brightness === "number" && isFinite(brightness);
     var chunks = [];
     for (var j = 0; j < ids.length; j += MAX_ROOMS_PER_CMD) {
         var args = ["set", "room"].concat(ids.slice(j, j + MAX_ROOMS_PER_CMD));
         args.push(on ? "--on" : "--off");
+        if (hasBrightness) args.push("--brightness", String(Math.round(brightness)));
         chunks.push(args);
     }
     return chunks;
@@ -41,6 +46,24 @@ function anyRoomOn(rooms) {
         if (rooms[i] && rooms[i].on === true) return true;
     }
     return false;
+}
+
+// The bridge-home brightness shown on the "All" row: the average level of the
+// rooms that are on right now, or null when no room reports a level. This
+// mirrors the Hue app's bridge group, which has no openhue command of its own.
+function allBrightness(rooms) {
+    if (!rooms || !rooms.length) return null;
+    var sum = 0;
+    var count = 0;
+    for (var i = 0; i < rooms.length; i++) {
+        var room = rooms[i];
+        if (!room || room.on !== true) continue;
+        if (typeof room.brightness !== "number" || !isFinite(room.brightness)) continue;
+        sum += room.brightness;
+        count++;
+    }
+    if (count === 0) return null;
+    return Math.round(sum / count);
 }
 
 // Omarchy-owned components (Button, PopupCard) render their text with a Text
@@ -84,6 +107,7 @@ if (typeof module !== "undefined" && module.exports) {
         GLYPH_CHEVRON_RIGHT: GLYPH_CHEVRON_RIGHT,
         GLYPH_CHEVRON_DOWN: GLYPH_CHEVRON_DOWN,
         anyRoomOn: anyRoomOn,
+        allBrightness: allBrightness,
         allRoomsArgs: allRoomsArgs,
         MAX_ROOMS_PER_CMD: MAX_ROOMS_PER_CMD,
         plain: plain,

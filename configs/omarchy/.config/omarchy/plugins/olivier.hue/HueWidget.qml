@@ -6,8 +6,9 @@ import qs.Commons as Commons
 import qs.Ui
 import "HueModel.js" as HueModel
 
-// Philips Hue in the bar: a light bulb that opens a card with the room list
-// (on/off, brightness) and, under each room, its scenes ("profiles").
+// Philips Hue in the bar: a light bulb that opens a card with an "All" row
+// (every room at once, the Hue app's bridge room), the room list (on/off,
+// brightness) and, under each room, its scenes ("profiles").
 //
 // Data flows through hue_data.py beside this file: it runs the openhue CLI
 // with argument arrays and prints one compact JSON line. Commands go out via
@@ -44,6 +45,10 @@ BarWidget {
     readonly property var scenes: (state && state.scenes) || []
     readonly property string bridgeError: (state && state.error) || ""
     readonly property var stateLastScenes: (state && state.lastScenes) || {}
+    // The "All" row covers every room, the way the bridge room does in the
+    // Hue app: on when any room is on, brightness is the lit rooms' average.
+    readonly property bool allOn: HueModel.anyRoomOn(root.rooms)
+    readonly property var allBrightness: HueModel.allBrightness(root.rooms)
 
     visible: installed
     implicitWidth: vertical ? barSize : Style.bar.iconSlot
@@ -83,6 +88,18 @@ BarWidget {
         var next = rooms.map(function(room) {
             // Optimistic: flip every switch now, let the refetch confirm.
             return Object.assign({}, room, { on: on })
+        })
+        state = Object.assign({}, state, { rooms: next })
+    }
+
+    // Set every room to the same level: --on goes with the level, as openhue
+    // needs it for a brightness change, so the whole house lights up.
+    function setAllBrightness(value) {
+        var level = Math.round(value)
+        var chunks = HueModel.allRoomsArgs(rooms, true, level)
+        for (var i = 0; i < chunks.length; i++) send(chunks[i])
+        var next = rooms.map(function(room) {
+            return Object.assign({}, room, { on: true, brightness: level })
         })
         state = Object.assign({}, state, { rooms: next })
     }
@@ -220,20 +237,52 @@ BarWidget {
                 }
             }
 
-            // All on / all off: the whole bridge in two taps. Shown once the
-            // bridge answered with at least one room.
-            Row {
+            // All rooms: the bridge room of the Hue app, one switch and one
+            // brightness slider for the whole house. Shown once the bridge
+            // answered with at least one room.
+            Column {
                 visible: root.configured && root.rooms.length > 0
-                spacing: Style.space(6)
+                width: column.width
+                spacing: Style.space(2)
 
-                Button {
-                    text: strings.t("all-on")
-                    onClicked: root.setAllRooms(true)
+                Item {
+                    id: allHeader
+                    width: column.width
+                    implicitHeight: Style.space(26)
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.left
+                        anchors.right: allSwitch.left
+                        anchors.rightMargin: Style.space(8)
+                        textFormat: Text.PlainText
+                        text: strings.t("all")
+                        color: Commons.Color.popups.text
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.bodySmall
+                        font.bold: true
+                        elide: Text.ElideRight
+                    }
+
+                    ToggleSwitch {
+                        id: allSwitch
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.right: parent.right
+                        checked: root.allOn
+                        onToggled: root.setAllRooms(!checked)
+                    }
                 }
 
-                Button {
-                    text: strings.t("all-off")
-                    onClicked: root.setAllRooms(false)
+                PanelSlider {
+                    visible: root.allOn && root.allBrightness !== null
+                    width: column.width
+                    bar: root.bar
+                    minimum: 0
+                    maximum: 100
+                    integer: true
+                    step: 1
+                    value: root.allBrightness === null ? 0 : root.allBrightness
+                    onReleased: function(v) { root.setAllBrightness(v) }
                 }
             }
 

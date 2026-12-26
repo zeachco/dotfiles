@@ -33,6 +33,7 @@ const MODEL = join(
 const require = createRequire(import.meta.url);
 const {
   anyRoomOn,
+  allBrightness,
   allRoomsArgs,
   MAX_ROOMS_PER_CMD,
   plain,
@@ -74,6 +75,40 @@ test("allRoomsArgs skips rooms without an id and handles empty input", () => {
   assert.deepEqual(allRoomsArgs([null, {}, { id: "b" }], false), [
     ["set", "room", "b", "--off"],
   ]);
+});
+
+test("allRoomsArgs adds --brightness only when turning on with a level", () => {
+  const rooms = [
+    { id: "a", on: true },
+    { id: "b", on: true },
+  ];
+  assert.deepEqual(allRoomsArgs(rooms, true, 42.6), [
+    ["set", "room", "a", "b", "--on", "--brightness", "43"],
+  ]);
+  // A level with --off is meaningless: drop it.
+  assert.deepEqual(allRoomsArgs(rooms, false, 50), [
+    ["set", "room", "a", "b", "--off"],
+  ]);
+  assert.deepEqual(allRoomsArgs(rooms, true, null), [
+    ["set", "room", "a", "b", "--on"],
+  ]);
+});
+
+test("allBrightness averages the rooms that are on and report a level", () => {
+  assert.equal(allBrightness([]), null);
+  assert.equal(allBrightness(null), null);
+  assert.equal(allBrightness([{ on: false, brightness: 80 }]), null);
+  assert.equal(allBrightness([{ on: true, brightness: null }]), null);
+  assert.equal(
+    allBrightness([
+      { on: true, brightness: 40 },
+      { on: true, brightness: 100 },
+      { on: false, brightness: 10 },
+      { on: true, brightness: undefined },
+    ]),
+    70,
+  );
+  assert.equal(allBrightness([{ on: true, brightness: 33 }, { on: true, brightness: 34 }]), 34);
 });
 
 test("plain removes tags and stray angle brackets, keeps the rest", () => {
