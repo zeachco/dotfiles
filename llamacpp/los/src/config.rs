@@ -347,6 +347,47 @@ pub fn slots_account_lease_busy() -> bool {
     std::env::var("AUTOROUTER_SLOT_ACCOUNT").as_deref() == Ok("lease+busy")
 }
 
+// ---- the overflow to the cloud (issue #9) -----------------------------------------
+//
+// When the resolved local target has every slot busy in llama.cpp, the chat
+// request would queue there; instead it is forwarded to a cloud model. The
+// model is hardcoded (issue #9: no routing table yet); only the base URL is
+// configurable, so tests can point at a fake local server.
+
+/// The overflow model: openrouter/auto, hardcoded per the issue.
+pub fn overflow_model() -> &'static str {
+    "openrouter/auto"
+}
+
+/// The overflow base URL: AUTOROUTER_OVERFLOW_URL, else OpenRouter's API.
+/// The model stays hardcoded; the base is configurable only so the tests can
+/// point the request at a fake local server.
+pub fn overflow_base() -> String {
+    std::env::var("AUTOROUTER_OVERFLOW_URL")
+        .unwrap_or_else(|_| "https://openrouter.ai/api/v1".into())
+}
+
+/// The overflow key: OPENROUTER_API_KEY, else AUTOROUTER_OVERFLOW_KEY. Trimmed;
+/// None when unset or empty. No key means overflow is inert: the request path
+/// behaves exactly as before.
+pub fn overflow_key() -> Option<String> {
+    for name in ["OPENROUTER_API_KEY", "AUTOROUTER_OVERFLOW_KEY"] {
+        if let Ok(v) = std::env::var(name) {
+            let v = v.trim().to_string();
+            if !v.is_empty() {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+/// The escape hatch: AUTOROUTER_OVERFLOW=0 turns overflow off entirely.
+/// Default on; the key is the real gate (no key => inert).
+pub fn overflow_enabled() -> bool {
+    std::env::var("AUTOROUTER_OVERFLOW").as_deref() != Ok("0")
+}
+
 /// The router's systemd user unit (Linux). macOS has its own launchd label; the
 /// restart action picks the right one at runtime.
 pub fn router_unit() -> &'static str {

@@ -277,6 +277,186 @@ fn bad_answer(sock: &mut TcpStream, mode: &str) {
     let _ = sock.flush();
 }
 
+// ---- the fake cloud (openrouter stand-in) ----------------------------------------------
+
+/// The mutable test surface of the fake cloud endpoint: what it received and
+/// how it answers.
+#[derive(Default)]
+pub struct CloudState {
+    /// One entry per received request: the parsed body.
+    pub requests: Vec<Value>,
+    /// The Authorization header of each received request, in order.
+    pub auths: Vec<String>,
+    /// true: answer with an SSE stream instead of a JSON completion.
+    pub sse: bool,
+    /// true: answer 500 (the overflow must then fall back to the local path).
+    pub fail: bool,
+}
+
+/// The fake openrouter: a second local HTTP server that records the request
+/// the overflow sent (model, Authorization) and answers like a cloud
+/// completion endpoint. curl talks to it, so the body may arrive with
+/// Content-Length or chunked -- both are handled.
+pub struct FakeCloud {
+    pub port: u16,
+    pub state: Arc<Mutex<CloudState>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl FakeCloud {
+    pub fn start() -> FakeCloud {
+        let state = Arc::new(Mutex::new(CloudState::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake cloud");
+        let port = listener.local_addr().expect("fake cloud port").port();
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let (st, sp) = (state.clone(), stop.clone());
+        let thread = thread::spawn(move || {
+            while !sp.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut sock, _)) => {
+                        let st = st.clone();
+                        thread::spawn(move || cloud_conn(&mut sock, &st));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        FakeCloud {
+            port,
+            state,
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for FakeCloud {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// One cloud connection: read the request (headers + body), record it, answer.
+fn cloud_conn(sock: &mut TcpStream, state: &Arc<Mutex<CloudState>>) {
+    let mut reader = BufReader::new(sock.try_clone().expect("clone sock"));
+    let mut line = String::new();
+    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+        return;
+    }
+    let mut content_length = 0usize;
+    let mut chunked = false;
+    let mut auth = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let k = k.trim().to_lowercase();
+            let v = v.trim();
+            if k == "content-length" {
+                content_length = v.parse().unwrap_or(0);
+            } else if k == "transfer-encoding" && v.to_lowercase().contains("chunked") {
+                chunked = true;
+            } else if k == "authorization" {
+                auth = v.to_string();
+            }
+        }
+    }
+    let body = if chunked {
+        let mut out = Vec::new();
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                break;
+            }
+            let size =
+                usize::from_str_radix(line.trim().split(';').next().unwrap_or(""), 16).unwrap_or(0);
+            if size == 0 {
+                break;
+            }
+            let mut data = vec![0u8; size];
+            if reader.read_exact(&mut data).is_err() {
+                break;
+            }
+            let mut crlf = [0u8; 2];
+            let _ = reader.read_exact(&mut crlf);
+            out.extend_from_slice(&data);
+        }
+        out
+    } else {
+        let mut body = vec![0u8; content_length];
+        if content_length > 0 {
+            let _ = reader.read_exact(&mut body);
+        }
+        body
+    };
+    let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let model = parsed
+        .get("model")
+        .and_then(|m| m.as_str())
+        .unwrap_or("")
+        .to_string();
+    let sse = parsed.get("stream").and_then(|s| s.as_bool()) == Some(true);
+    {
+        let mut st = state.lock().unwrap();
+        st.requests.push(parsed);
+        st.auths.push(auth);
+    }
+    let fail = state.lock().unwrap().fail;
+    let sse_mode = state.lock().unwrap().sse || sse;
+    if fail {
+        return write_json(sock, 500, &json!({ "error": "fake cloud is down" }));
+    }
+    if sse_mode {
+        return cloud_sse_answer(sock, &model);
+    }
+    write_json(
+        sock,
+        200,
+        &json!({
+            "id": "chatcmpl-cloud",
+            "object": "chat.completion",
+            "model": model,
+            "choices": [{ "index": 0, "message": { "role": "assistant", "content": "cloud hello" }, "finish_reason": "stop" }],
+            "usage": { "completion_tokens": 2, "prompt_tokens": 3 },
+        }),
+    );
+}
+
+/// The cloud's SSE answer: two content chunks carrying the requested model,
+/// then [DONE] -- chunked on the wire, like the fake upstream's.
+fn cloud_sse_answer(sock: &mut TcpStream, model: &str) {
+    let chunk = |content: &str| {
+        format!(
+            "data: {{\"id\":\"chatcmpl-cloud\",\"object\":\"chat.completion.chunk\",\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{content}\"}}}}]}}\n\n"
+        )
+    };
+    let _ = write!(
+        sock,
+        "HTTP/1.1 200 Answer\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n"
+    );
+    for part in [chunk("Clo"), chunk("ud"), "data: [DONE]\n\n".to_string()] {
+        let _ = write!(sock, "{:X}\r\n{part}\r\n", part.len());
+    }
+    let _ = sock.write_all(b"0\r\n\r\n");
+    let _ = sock.flush();
+}
+
 // ---- the router under test --------------------------------------------------------
 
 /// An ephemeral port the OS just handed out: bind, read the port, drop.
@@ -345,6 +525,14 @@ pub fn start_router(upstream_port: u16, extra_env: &[(&str, &str)]) -> Router {
         // daemon.rs.
         .env("LOS_NO_ADDONS", "1")
         .env("HERDR_BIN_PATH", "/nonexistent/herdr");
+    // Hermetic overflow: a key or base URL in the CALLER's environment must
+    // not leak into the daemon under test (test (c) needs "no key" to mean
+    // no key). extra_env, applied below, wins over this strip.
+    for (k, _) in std::env::vars() {
+        if k == "OPENROUTER_API_KEY" || k.starts_with("AUTOROUTER_OVERFLOW") {
+            cmd.env_remove(k);
+        }
+    }
     for (k, v) in extra_env {
         cmd.env(k, v);
     }

@@ -20,6 +20,7 @@
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -1055,53 +1056,70 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
         }
     };
 
+    // Overflow (issue #9): when the resolved local target has every slot busy
+    // in llama.cpp, the request would queue there; send it to the cloud model
+    // instead. Inert without a key (see config::overflow_*): the local path
+    // below then answers exactly as before.
+    let overflowed: Option<Overflowed> = match header_target.as_deref() {
+        Some(target) if overflow_wanted(proxy, &models, target) => {
+            overflow_chat(stream, &parsed, target, rewrite.as_deref(), tee.as_mut())?
+        }
+        _ => None,
+    };
+
     // Forward, then answer: aliased responses get the model field rewritten
     // back to the alias (SSE line by line, JSON whole); concrete ones pass
     // through raw. Both carry x-autorouter-target.
-    let mut up = forward(proxy, req, &req.target, &forward_body)?;
-    let status = up.status;
-    let mut usage = None;
-    let outcome = match &rewrite {
-        Some(alias) if status == 200 && up.is_event_stream() => {
-            usage = sse_rewrite(
-                stream,
-                &mut up,
-                alias,
-                header_target.as_deref(),
-                tee.as_mut(),
-            )
-            .map_err(io_fail)?;
-            format!("{} {}", label, status)
-        }
-        Some(alias) if status == 200 => {
-            let body = up.read_whole().map_err(io_fail)?;
-            let mut obj: Value =
-                serde_json::from_slice(&body).map_err(|e| io_fail(io::Error::other(e)))?;
-            usage = usage_of(&obj);
-            obj["model"] = json!(alias);
-            let out = serde_json::to_vec(&obj).map_err(|e| io_fail(io::Error::other(e)))?;
-            let len = out.len().to_string();
-            write_head(
-                stream,
-                &up.status_line,
-                &up.headers,
-                Some(&len),
-                false,
-                header_target.as_deref(),
-            )
-            .map_err(io_fail)?;
-            stream.write_all(&out).map_err(io_fail)?;
-            stream.flush().map_err(io_fail)?;
-            if let Some(t) = tee.as_mut() {
-                t.append(&out);
-            }
-            format!("{} {}", label, status)
-        }
-        _ => {
-            // An error status passes through as the router answered it.
-            raw_response(stream, &mut up, header_target.as_deref(), tee.as_mut())
-                .map_err(io_fail)?;
-            format!("{} {}", label, status)
+    let (status, usage, outcome) = match overflowed {
+        Some(v) => v,
+        None => {
+            let mut up = forward(proxy, req, &req.target, &forward_body)?;
+            let status = up.status;
+            let mut usage = None;
+            let outcome = match &rewrite {
+                Some(alias) if status == 200 && up.is_event_stream() => {
+                    usage = sse_rewrite(
+                        stream,
+                        &mut up,
+                        alias,
+                        header_target.as_deref(),
+                        tee.as_mut(),
+                    )
+                    .map_err(io_fail)?;
+                    format!("{} {}", label, status)
+                }
+                Some(alias) if status == 200 => {
+                    let body = up.read_whole().map_err(io_fail)?;
+                    let mut obj: Value =
+                        serde_json::from_slice(&body).map_err(|e| io_fail(io::Error::other(e)))?;
+                    usage = usage_of(&obj);
+                    obj["model"] = json!(alias);
+                    let out = serde_json::to_vec(&obj).map_err(|e| io_fail(io::Error::other(e)))?;
+                    let len = out.len().to_string();
+                    write_head(
+                        stream,
+                        &up.status_line,
+                        &up.headers,
+                        Some(&len),
+                        false,
+                        header_target.as_deref(),
+                    )
+                    .map_err(io_fail)?;
+                    stream.write_all(&out).map_err(io_fail)?;
+                    stream.flush().map_err(io_fail)?;
+                    if let Some(t) = tee.as_mut() {
+                        t.append(&out);
+                    }
+                    format!("{} {}", label, status)
+                }
+                _ => {
+                    // An error status passes through as the router answered it.
+                    raw_response(stream, &mut up, header_target.as_deref(), tee.as_mut())
+                        .map_err(io_fail)?;
+                    format!("{} {}", label, status)
+                }
+            };
+            (status, usage, outcome)
         }
     };
     // Publish the capture record: the tee owns the aggregated reply, the
@@ -1128,6 +1146,274 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
         return Ok(format!("{outcome} {}tok/{}pr", u.completion, u.prompt));
     }
     Ok(outcome)
+}
+
+// ---- the overflow to the cloud (issue #9) -----------------------------------------------
+
+/// The answered tuple of an overflowed chat request: status, usage, and the
+/// log's "what" column.
+type Overflowed = (u16, Option<Usage>, String);
+
+/// Should this request go to the cloud overflow model?
+///
+/// Active only when: overflow is enabled, an API key is present, the target's
+/// card is loaded, and llama.cpp reports zero free slots for it. The slot
+/// state is a direct loopback probe (~ms): the daemon's own slot snapshot is
+/// not shared with this proxy, and the lease arbiter's figures are promises,
+/// not real capacity -- when llama.cpp still has a free slot the request will
+/// NOT queue, so there is nothing to overflow. A failed probe stays local
+/// (fail safe), and so does every model that is not loaded: /slots on a
+/// sleeping model would wake it (the guard slots_view uses).
+fn overflow_wanted(proxy: &Proxy, models: &[router::Model], model_id: &str) -> bool {
+    if !config::overflow_enabled() || config::overflow_key().is_none() {
+        return false;
+    }
+    let Some(card) = models.iter().find(|m| m.id == model_id) else {
+        return false;
+    };
+    if card.state != "loaded" {
+        return false;
+    }
+    match router::probe_slots(&proxy.upstream, model_id, Duration::from_secs(2)) {
+        Some(s) => s.total > 0 && s.busy >= s.total,
+        None => false,
+    }
+}
+
+/// The overflow failure note: kill the child, log, and hand back "not
+/// answered" so the caller falls through to the local path.
+fn overflow_failed(child: &mut Child, target: &str, note: &str) -> Option<Overflowed> {
+    let _ = child.kill();
+    let _ = child.wait();
+    log(&format!(
+        "overflow {target} -> {}: {note}; local path",
+        config::overflow_model()
+    ));
+    None
+}
+
+/// The curl overflow transport. http.rs is plain TCP with no TLS and the
+/// crate keeps its dependency list (serde + serde_json + ratatui), so the
+/// HTTPS hop to the cloud goes through curl -- the codebase already shells
+/// out (herdr.rs, config.rs). The request body is the original parsed JSON
+/// with `model` replaced by the overflow model; everything else (messages,
+/// stream, temperature) rides along.
+///
+/// Ok(None) means "not answered yet": curl did not start, the connection
+/// failed, or the cloud answered non-2xx -- the caller falls back to the
+/// local path. Ok(Some(..)) means the client got the cloud's answer. An
+/// error AFTER the response head was written to the client propagates: the
+/// answer is already in flight, and falling back now would answer twice.
+fn overflow_chat(
+    stream: &mut TcpStream,
+    parsed: &Value,
+    target: &str,
+    alias: Option<&str>,
+    mut tee: Option<&mut capture::Tee>,
+) -> Result<Option<Overflowed>, Failed> {
+    let Some(key) = config::overflow_key() else {
+        return Ok(None); // unreachable through overflow_wanted; cheap insurance
+    };
+    let streaming = parsed.get("stream").and_then(|v| v.as_bool()) == Some(true);
+    let model = config::overflow_model();
+    let base = config::overflow_base().trim_end_matches('/').to_string();
+    let url = format!("{base}/chat/completions");
+    // The name the client gets back in the response's model field: the alias
+    // it asked for (auto / a tier), else the concrete id -- the router's
+    // contract holds either way.
+    let out_model = alias.unwrap_or(target);
+
+    let mut body = parsed.clone();
+    body["model"] = json!(model);
+    let body = serde_json::to_vec(&body).map_err(|e| io_fail(io::Error::other(e)))?;
+
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "-sS",
+        "-N",
+        "-D",
+        "-",
+        "-X",
+        "POST",
+        url.as_str(),
+        "-H",
+        &format!("Authorization: Bearer {key}"),
+        "-H",
+        "Content-Type: application/json",
+    ]);
+    if streaming {
+        cmd.args(["-H", "Accept: text/event-stream"]);
+    }
+    // --connect-timeout only, no --max-time: a generation can run long and
+    // the client's own timeout governs.
+    cmd.args(["--connect-timeout", "10", "--data-binary", "@-"]);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            // Nothing to kill: curl never started.
+            log(&format!(
+                "overflow {target} -> {model}: curl did not start ({e}); local path"
+            ));
+            return Ok(None);
+        }
+    };
+
+    // Feed the body to curl's stdin, then close it (@- reads to EOF).
+    {
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        if stdin.write_all(&body).is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            log(&format!(
+                "overflow {target} -> {model}: the body write failed; local path"
+            ));
+            return Ok(None);
+        }
+    }
+
+    // -D - puts the response head on stdout ahead of the body: read the head
+    // first, the rest is the body. The caps mirror the request parser's.
+    let mut reader = BufReader::new(child.stdout.take().expect("piped stdout"));
+    let mut head: Vec<String> = Vec::new();
+    let mut head_len = 0usize;
+    loop {
+        let mut line = String::new();
+        let n = match (&mut reader).take(MAX_LINE as u64 + 1).read_line(&mut line) {
+            Ok(n) => n,
+            Err(e) => {
+                return Ok(overflow_failed(
+                    &mut child,
+                    target,
+                    &format!("the head read failed ({e})"),
+                ));
+            }
+        };
+        if n == 0 {
+            return Ok(overflow_failed(
+                &mut child,
+                target,
+                "the connection closed before the response head",
+            ));
+        }
+        head_len += n;
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+        if line.len() > MAX_LINE || head_len > MAX_HEAD_TOTAL {
+            return Ok(overflow_failed(
+                &mut child,
+                target,
+                "the response head is too large",
+            ));
+        }
+        head.push(line.trim_end().to_string());
+    }
+    let status_line = head.first().cloned().unwrap_or_default();
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse::<u16>().ok())
+        .unwrap_or(502);
+    let mut headers: Vec<(String, String)> = Vec::new();
+    for line in &head[1..] {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.push((k.trim().to_string(), v.trim().to_string()));
+        }
+    }
+    if !(200..300).contains(&status) {
+        return Ok(overflow_failed(
+            &mut child,
+            target,
+            &format!("the cloud answered HTTP {status}"),
+        ));
+    }
+    // The overflow header makes the cloud answer traceable.
+    headers.push(("x-autorouter-overflow".to_string(), model.to_string()));
+
+    let outcome = format!("overflow {target} -> {model} {status}");
+    if streaming {
+        // Proxy the SSE body through as it arrives (curl already decoded the
+        // chunk framing): rewrite the model field line by line, like the
+        // local path's sse_rewrite, but off the curl pipe.
+        write_head(stream, &status_line, &headers, None, true, None).map_err(io_fail)?;
+        let mut usage = None;
+        let mut line_buf = String::new();
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                // The head is with the client: propagate, never fall back.
+                Err(e) => return Err(io_fail(e)),
+            };
+            line_buf.push_str(&String::from_utf8_lossy(&buf[..n]));
+            let mut out = String::new();
+            while let Some(pos) = line_buf.find('\n') {
+                let line: String = line_buf.drain(..=pos).collect();
+                out.push_str(&rewrite_sse_line(&line, out_model, &mut usage));
+            }
+            if !out.is_empty() {
+                write_chunk(stream, out.as_bytes()).map_err(io_fail)?;
+                if let Some(t) = tee.as_mut() {
+                    t.append_str(&out);
+                }
+            }
+        }
+        // A final line without its newline still gets rewritten.
+        if !line_buf.is_empty() {
+            let out = rewrite_sse_line(&line_buf, out_model, &mut usage);
+            write_chunk(stream, out.as_bytes()).map_err(io_fail)?;
+            if let Some(t) = tee.as_mut() {
+                t.append_str(&out);
+            }
+        }
+        write_chunk_end(stream).map_err(io_fail)?;
+        stream.flush().map_err(io_fail)?;
+        let _ = child.wait();
+        log(&format!("overflow {target} -> {model} {status}"));
+        return Ok(Some((status, usage, outcome)));
+    }
+
+    // Not streaming: buffer the JSON body, rewrite the model field, answer.
+    let mut out_body = Vec::new();
+    (&mut reader)
+        .take(MAX_BODY as u64 + 1)
+        .read_to_end(&mut out_body)
+        .map_err(io_fail)?;
+    if out_body.len() > MAX_BODY {
+        return Ok(overflow_failed(
+            &mut child,
+            target,
+            "the cloud body is over the cap",
+        ));
+    }
+    let mut obj: Value = match serde_json::from_slice(&out_body) {
+        Ok(v) => v,
+        // Nothing has reached the client yet: fall back like any other failure.
+        Err(e) => {
+            return Ok(overflow_failed(
+                &mut child,
+                target,
+                &format!("the cloud body is not JSON ({e})"),
+            ));
+        }
+    };
+    let usage = usage_of(&obj);
+    obj["model"] = json!(out_model);
+    let out = serde_json::to_vec(&obj).map_err(|e| io_fail(io::Error::other(e)))?;
+    let len = out.len().to_string();
+    write_head(stream, &status_line, &headers, Some(&len), false, None).map_err(io_fail)?;
+    stream.write_all(&out).map_err(io_fail)?;
+    stream.flush().map_err(io_fail)?;
+    if let Some(t) = tee.as_mut() {
+        t.append(&out);
+    }
+    let _ = child.wait();
+    log(&format!("overflow {target} -> {model} {status}"));
+    Ok(Some((status, usage, outcome)))
 }
 
 // ---- the model load handler -------------------------------------------------------------
