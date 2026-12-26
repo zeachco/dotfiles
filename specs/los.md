@@ -416,7 +416,9 @@ fake upstream).
 
 `proxy.rs` binds :7080 (`AUTOROUTER_HOST` / `AUTOROUTER_PORT`, 0 turns it off)
 in the daemon's own thread; a port it cannot bind costs the request path only,
-the daemon keeps watching the router. One thread per connection, no framework:
+the daemon keeps watching the router. `AUTOROUTER_HOST` defaults to loopback;
+the Linux unit sets `::` (dual-stack) so remote clients reach the alias as
+`ai.local:7080` (see docs/network-serving.md). One thread per connection, no framework:
 responses stream chunk by chunk, never buffered whole.
 
 - **`auto` resolution** -- the candidates are the router's chat cards (an
@@ -453,7 +455,8 @@ responses stream chunk by chunk, never buffered whole.
   (a tier never loads; `auto` loads the default when nothing is resident);
   everything else passes through raw.
 
-Loopback only, like the node version: the router stays the LAN-facing endpoint.
+The API has no authentication: on a LAN the port is exposed, and the slot leases
+come with it. Keep the firewall rule narrow (see docs/network-serving.md).
 
 ### What the old rejection said (and why it is reversed)
 

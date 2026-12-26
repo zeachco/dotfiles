@@ -63,7 +63,7 @@
       "npm": "@ai-sdk/openai-compatible",
       "name": "llama.cpp",
       "options": {
-        "baseURL": "http://oli-llms.local:7070/v1",
+        "baseURL": "http://ai.local:7080/v1",
         "timeout": false
       },
       "models": {}

@@ -22,7 +22,7 @@ through the user's shell, which would ignore the shebangs.
 | Port   | Unit                   | Bind            | Models           | Notes |
 | ------ | ---------------------- | --------------- | ---------------- | ----- |
 | `:7070` | `llama-router.service` | `::` (LAN, dual-stack) | `~/models/llama` | `--no-models-autoload`, `--models-max 8`, `--models-memory-margin 20480`: nothing loads until `los` / `los load` / pi's model picker asks; a load that would leave less than 20 GiB of GPU memory free (room for a game) evicts the idle least-recently-used model, or queues while every resident model is busy. The resource cap (`llamacpp_cap` in `profile.toml`, see `shared/_cap.sh`) replaces the 20 GiB with (100 - cap)% of the GPU memory and scales the thread count |
-| `:7080` | `los.service` (the los daemon) | `127.0.0.1` (loopback) | `auto` + every `:7070` id | the los daemon's request path: the `auto` alias that resolves per request to a model the box can serve now, plus the slot leases and the request log — see [The request path](#the-request-path-7080) |
+| `:7080` | `los.service` (the los daemon) | `::` (LAN, dual-stack on Linux; loopback by default) | `auto` + every `:7070` id | the los daemon's request path: the `auto` alias that resolves per request to a model the box can serve now, plus the slot leases and the request log — see [The request path](#the-request-path-7080) |
 
 One router since 2026-11-06. Before that there were three (light `:7070` with autoload,
 cheap `:7071` for the shell helpers, heavy `:7072` one-at-a-time) whose whole reason was
@@ -36,12 +36,12 @@ models: drafts live in `~/models/drafts`, the Laya encoder in `~/models/laya`, p
 weights in `~/models/retired`.
 
 The Mac runs a single router too (launchd agent, `osx.plist`), with autoload. Its los daemon
-also serves the request path on loopback `:7080`.
+also serves the request path on `:7080` (loopback there; the Linux unit binds it dual-stack).
 
 ## The request path
 
 The los daemon (`llamacpp/los`, unit `los.service` on Linux, `com.zeachco.los` on the Mac)
-sits in front of the router on loopback :7080. On the Mac its plist sets the ids of the Mac:
+sits in front of the router on :7080. On the Mac its plist sets the ids of the Mac:
 `AUTOROUTER_MAIN` and `AUTOROUTER_DEFAULT` are `Qwen4-35B-A3B-Q4_K_M`, `AUTOROUTER_FAST`
 is `Qwen3.8-27B`. The Mac has no GTT statistics, so with both mains resident the main model
 wins. The values below are those of the Arch box. The daemon adds one virtual model, `auto`,

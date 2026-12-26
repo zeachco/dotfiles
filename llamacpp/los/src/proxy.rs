@@ -500,7 +500,12 @@ pub fn run(upstream: &str) {
         log("request path: disabled (AUTOROUTER_PORT=0)");
         return;
     }
-    let addr = format!("{host}:{port}");
+    // A bare IPv6 host (`::`) needs brackets before the port.
+    let addr = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
     let listener = match TcpListener::bind(&addr) {
         Ok(l) => l,
         Err(e) => {

@@ -46,8 +46,8 @@ install_git_config
 
 # pi (coding agent) config, same shape as the shared setup: seed the machine-local
 # model files, link the skills one at a time, stow the package. The seed's
-# llamacpp-remote provider already points at the LLM box (oli-llms.local:7070),
-# which the board reaches over mDNS -- verified with GET /health from the Pi.
+# llamacpp-remote provider already points at the LLM box (ai.local:7080),
+# which the board reaches over mDNS -- verified with GET /v1/models from the Pi.
 #
 # The pi binary itself is NOT installed here (no variant installs it): the board
 # needs Node.js 22.19+, which is out of band. Install it, then re-run setup to
@@ -91,7 +91,7 @@ fi
 stow_link nvim
 
 # opencode: same seed-then-stow shape as pi. The seed's llamacpp provider already
-# points at the LLM box (oli-llms.local:7070), and the llm-source apply step in
+# points at the LLM box (ai.local:7080), and the llm-source apply step in
 # setup.sh re-points both pi's and opencode's providers when the user picks remote.
 seed_file "$DOT_DIR/configs/opencode/.config/opencode/opencode.seed.json" \
   "$DOT_DIR/configs/opencode/.config/opencode/opencode.json" \
@@ -117,7 +117,8 @@ if command -v herdr &>/dev/null; then
 fi
 
 # The board has no local router: pi opens on the LLM box's qwen3.8 through the
-# llamacpp-remote provider. Only a fallback -- when the user has answered
+# llamacpp-remote provider (the seed's model list; a live fetch picks auto).
+# Only a fallback -- when the user has answered
 # bin/pi-llm-source (setup.sh asks once, before this variant), that answer wins:
 # setup.sh applies it after every variant, the same way termux and osx do.
 llm_source_conf="$HOME/.pi/agent/llm-source.conf"

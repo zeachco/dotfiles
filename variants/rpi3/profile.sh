@@ -22,11 +22,12 @@ DOT_DIR="$HOME/dotfiles"
 [ -f "$DOT_DIR/variants/shared/_git_aliases.sh" ] && . "$DOT_DIR/variants/shared/_git_aliases.sh"
 
 # dotfiles_update: git pull + full setup. No stacks wizard here: the board
-# answers no optional stacks (no profile.toml is ever written), so --setup has
-# nothing extra to run.
+# answers no optional stacks (no profile.toml is ever written). --setup still
+# reaches setup.sh so setup mode turns on and pi-llm-source re-asks which LLM
+# box the board uses.
 dotfiles_update() {
   dotfiles_update_sync || return 1
-  "$SHELL" "$DOT_DIR/setup.sh"
+  "$SHELL" "$DOT_DIR/setup.sh" "$@"
 }
 
 alias update_dotfiles="dotfiles_update"

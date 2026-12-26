@@ -235,7 +235,9 @@ pub fn load_parallel() -> usize {
 // unit that set them keeps working unchanged; the defaults match the ones the
 // node autorouter shipped with. See specs/los.md "The request path".
 
-/// The proxy's bind host: AUTOROUTER_HOST, else loopback.
+/// The proxy's bind host: AUTOROUTER_HOST, else loopback. The Linux unit sets
+/// `::` (dual-stack) so the alias is the LAN endpoint; a bare `los daemon`
+/// keeps the loopback default.
 pub fn proxy_host() -> String {
     std::env::var("AUTOROUTER_HOST").unwrap_or_else(|_| "127.0.0.1".into())
 }

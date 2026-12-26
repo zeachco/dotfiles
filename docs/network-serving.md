@@ -1,11 +1,12 @@
-# Serving the main model server on the network
+# Serving the model servers on the network
 
-The main server is the llama.cpp router on port `7070`
-(`llama-router.service`). It serves every model in `~/models/llama`.
-The `los` daemon on port `7080` serves the `auto` alias and stays on
-loopback. It is not a network endpoint.
+The llama.cpp router on port `7070` (`llama-router.service`) serves every model
+in `~/models/llama`. The `los` daemon on port `7080` serves the `auto` alias
+and its tiers, the slot leases and the request log. Both are network
+endpoints: remote clients point at `ai.local:7080` for `auto`, or at
+`ai.local:7070` for a concrete model.
 
-Three settings make the router reachable from another device:
+Three settings make a port reachable from another device:
 
 1. a bind address that is not loopback;
 2. a firewall rule that allows the LAN subnet;
@@ -35,8 +36,19 @@ ss -tlnp | grep 7070
 The listener shows `*:7070` for the dual-stack bind, or `0.0.0.0:7070`
 for the IPv4-only bind.
 
-The `los` daemon on `:7080` stays on `127.0.0.1` on purpose. The alias is
-a local convenience. The router is the LAN endpoint.
+`llamacpp/los/los.service` sets `AUTOROUTER_HOST=::` for the `los` daemon, so
+its request path on `:7080` is also dual-stack. The code default stays
+`127.0.0.1` for a bare `los daemon`; the unit is what exposes the port.
+
+Apply it and check both listeners:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user restart los.service
+ss -tlnp | grep -E '7070|7080'
+```
+
+Both listeners show `*:7070` and `*:7080` for the dual-stack bind.
 
 ## 2. Allow the LAN subnet in the firewall
 
@@ -47,20 +59,26 @@ ip -4 addr show scope global
 ```
 
 On this box the wifi address is `192.168.10.124/24`, so the subnet is
-`192.168.10.0/24`. Add the rule for it:
+`192.168.10.0/24`. Add the rules for both ports:
 
 ```sh
 pkexec ufw allow from 192.168.10.0/24 to any port 7070 proto tcp
+pkexec ufw allow from 192.168.10.0/24 to any port 7080 proto tcp
 ```
 
 `sudo` works too. Use `pkexec` when the terminal cannot ask for a
 password; a desktop polkit dialog asks for it instead.
 
-The router binds `::`, so also allow the IPv6 link-local range:
+Both units bind `::`, so also allow the IPv6 link-local range:
 
 ```sh
 pkexec ufw allow from fe80::/10 to any port 7070 proto tcp
+pkexec ufw allow from fe80::/10 to any port 7080 proto tcp
 ```
+
+`llamacpp/los/setup.sh` installs the `:7080` rules itself on each setup run
+when ufw is enabled and a rule is missing, from the default route's subnet.
+The `:7070` rules are still added by hand.
 
 Check the rules:
 
@@ -73,7 +91,7 @@ To remove one, run `ufw delete` with the same arguments. A rule for another
 subnet does not open the router; this box also has an old `10.0.0.0/24`
 rule that does not match its LAN.
 
-`--host ::` does not open a hole in ufw by itself. Both steps are needed.
+A dual-stack bind does not open a hole in ufw by itself. Both steps are needed.
 
 ## 3. Resolve the name
 
@@ -103,9 +121,12 @@ The answer is `200`. Then list the models:
 
 ```sh
 curl -s http://ai.local:7070/v1/models
+curl -s -o /dev/null -w '%{http_code}\n' http://ai.local:7080/health
+curl -s http://ai.local:7080/v1/models
 ```
 
-Read the result, do not assume:
+The `:7080` model list is `auto` and the `auto-*` tiers. Read the result, do
+not assume:
 
 | What you see | What it means |
 | --- | --- |
@@ -114,14 +135,11 @@ Read the result, do not assume:
 | connection refused | the listener is missing or bound to loopback |
 | name not found | mDNS did not resolve; check `avahi-daemon` on both sides |
 
-`ping ai.local` proves only ICMP. It does not prove that TCP port 7070 is
+`ping ai.local` proves only ICMP. It does not prove that a TCP port is
 open.
 
 ## Security
 
-The router has no authentication. Anyone on the same LAN can list the
-models, load a model, and send prompts. Use a trusted LAN, or add a
-network rule that narrows the source.
-
-The `auto` alias (`:7080`) and its slot leases are loopback-only. Remote
-clients talk to the router and name a concrete model.
+The servers have no authentication. Anyone on the same LAN can list the
+models, load a model, send prompts, and claim slot leases on `:7080`. Use
+a trusted LAN, or add a network rule that narrows the source.

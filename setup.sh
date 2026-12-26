@@ -9,12 +9,28 @@ echo "Will install using $SHELL ($0)"
 # so this keeps them present on a fresh box and after an update.
 git -C "$DOT_DIR" submodule update --init --recursive
 
+# run the correct setup file
+# Detection lives in one place for the whole repo: dotfiles_variant (utils.sh)
+# prints the variant name (osx | nixos | archlinux | rpi3 | termux), or nothing
+# for a Linux with no OS-specific profile. herdr_fan_out and bin/dotfiles-job
+# call the same function, so all three paths agree on this box.
+unameOut="$(uname -s)"
+case "${unameOut}" in
+Linux*|Darwin*) ;;
+*) echo "No setup for this OS (${unameOut})" ;;
+esac
+variant="$(dotfiles_variant)"
+
 # --setup: same as `dotfiles_update --setup` without the git reset. Re-run the stacks
 # wizard (it rewrites profile.toml) and switch on setup mode, so the missing-model
 # offer happens. A missing profile.toml gets the same treatment further down.
+# The rpi3 minimal variant has no stacks to pick, so it only switches setup mode on
+# (bin/pi-llm-source re-asks which box the board uses).
 case " $* " in
 *" --setup "*)
-  bash "$DOT_DIR/bin/dotfiles-stack" setup || exit 1
+  if [[ "$variant" != rpi3 ]]; then
+    bash "$DOT_DIR/bin/dotfiles-stack" setup || exit 1
+  fi
   DOTFILES_SETUP=1
   export DOTFILES_SETUP
   ;;
@@ -34,18 +50,6 @@ fi
 # already answered must not be asked again on an ordinary ./setup.sh.
 models_ask=0
 [[ -n "${DOTFILES_SETUP:-}" || ! -f "$DOT_DIR/profile.toml" ]] && models_ask=1
-
-# run the correct setup file
-# Detection lives in one place for the whole repo: dotfiles_variant (utils.sh)
-# prints the variant name (osx | nixos | archlinux | rpi3 | termux), or nothing
-# for a Linux with no OS-specific profile. herdr_fan_out and bin/dotfiles-job
-# call the same function, so all three paths agree on this box.
-unameOut="$(uname -s)"
-case "${unameOut}" in
-Linux*|Darwin*) ;;
-*) echo "No setup for this OS (${unameOut})" ;;
-esac
-variant="$(dotfiles_variant)"
 
 # rpi3 is the deliberate minimum for the 1 GB board: its variant carries the git
 # config, the pi config and its own shell profile, so the shared stack is skipped

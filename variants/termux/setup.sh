@@ -42,7 +42,7 @@ fi
 
 # Point this phone's AI clients at the LLM box on this LAN (10.0.0.215:7070).
 # The shared setup seeds pi's models.json and opencode.json from tracked templates
-# whose remote llamacpp provider is the Mac's Strix Halo box (oli-llms.local:7070),
+# whose remote llamacpp provider is the Arch box (ai.local:7080),
 # which the phone cannot resolve. Both files are gitignored machine state, so rewrite
 # the provider URL here, on every run, the way pi_set_default_model re-applies the
 # model pick. Only a provider already present in the file is touched; when the box is

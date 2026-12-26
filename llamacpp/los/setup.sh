@@ -176,6 +176,56 @@ else
     rm -f "$HOME/.config/systemd/user/$old_ar"
     echo "los: retired $old_ar (the los daemon serves :7080 now)"
   fi
+
+  # ---- allow :7080 from the LAN in ufw --------------------------------------------
+  # The unit binds AUTOROUTER_HOST=:: (dual-stack), but ufw still default-denies
+  # incoming. Add the firewall rules here, the same set docs/network-serving.md
+  # describes for :7070: the default-route interface's subnet(s) over IPv4 and the
+  # IPv6 link-local range. Idempotent: read the world-readable user.rules files and
+  # only ask for sudo when a rule is missing.
+  ufw_rule_present() { # file subnet port
+    [ -r "$1" ] || return 1
+    awk -v s="$2" -v p="$3" '
+      index($0, "-p tcp ") && index($0, "--dport " p " ") &&
+      index($0, "-s " s " ") && index($0, "-j ACCEPT") { found = 1 }
+      END { exit !found }
+    ' "$1"
+  }
+  if [ -f /etc/ufw/ufw.conf ] && grep -q '^ENABLED=yes$' /etc/ufw/ufw.conf &&
+    command -v ufw >/dev/null 2>&1; then
+    missing=0
+    subnets=()
+    if command -v ip >/dev/null 2>&1; then
+      dev="$(ip -4 route show default 2>/dev/null |
+        awk '{ for (i = 1; i <= NF; i++) if ($i == "dev") { print $(i + 1); exit } }')"
+      if [ -n "$dev" ]; then
+        while IFS= read -r subnet; do
+          [ -n "$subnet" ] || continue
+          subnets+=("$subnet")
+          ufw_rule_present /etc/ufw/user.rules "$subnet" 7080 || missing=1
+        done < <(ip -4 route show dev "$dev" scope link 2>/dev/null |
+          awk '$1 ~ /^[0-9.]+\/[0-9]+$/ { print $1 }')
+      fi
+    fi
+    ufw_rule_present /etc/ufw/user6.rules fe80::/10 7080 || missing=1
+    if [ "$missing" == 1 ]; then
+      if sudo -v 2>/dev/null; then
+        for subnet in "${subnets[@]}"; do
+          ufw_rule_present /etc/ufw/user.rules "$subnet" 7080 ||
+            sudo ufw allow from "$subnet" to any port 7080 proto tcp >/dev/null
+        done
+        ufw_rule_present /etc/ufw/user6.rules fe80::/10 7080 ||
+          sudo ufw allow from fe80::/10 to any port 7080 proto tcp >/dev/null
+        echo "los: allowed :7080 from the LAN in ufw"
+      else
+        echo "los: allow :7080 from the LAN in ufw from a terminal, then re-run setup:"
+        for subnet in "${subnets[@]}"; do
+          echo "       sudo ufw allow from $subnet to any port 7080 proto tcp"
+        done
+        echo "       sudo ufw allow from fe80::/10 to any port 7080 proto tcp"
+      fi
+    fi
+  fi
 fi
 
 # ---- the Framework RGB addon: root helper + retirement of the old daemon -----
@@ -203,7 +253,7 @@ if [[ "$(uname -s)" == "Linux" ]]; then
 
   rgb_need_helper=0
   rgb_need_retire=0
-  if [[ -n "$RGB_FEATURES" ]]; then
+  if [[ " $LOS_BUILD_FEATURES " == *" framework-rgb "* ]]; then
     # The helper binary is the signal: it is world-readable and byte-comparable,
     # and the sudoers rule is written in the SAME sudo block below, so an
     # identical helper means the rule is installed too. The sudoers file itself

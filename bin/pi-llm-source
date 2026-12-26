@@ -28,7 +28,7 @@
 #   pi-llm-source apply           re-apply the saved answer, no prompt (setup.sh)
 #   pi-llm-source show            print the saved choice
 #   pi-llm-source local           choose this machine now
-#   pi-llm-source remote HOST     choose HOST[:PORT] now (default port 7070)
+#   pi-llm-source remote HOST     choose HOST[:PORT] now (default port 7080)
 #   pi-llm-source both HOST       local and HOST[:PORT] together
 #
 # Env:
@@ -48,10 +48,10 @@ OC_CONFIG="${OC_CONFIG:-$HOME/.config/opencode/opencode.json}"
 PI_SEED="$DOT_DIR/configs/pi/.pi/agent/models.seed.json"
 OC_SEED="$DOT_DIR/configs/opencode/.config/opencode/opencode.seed.json"
 FETCH_TIMEOUT="${PI_LLM_TIMEOUT:-5}"
-# The llama.cpp router listens on :7070. The auto alias (:7080) binds loopback, so
-# only the machine that runs it (the Arch box, the Mac) can use it.
-DEFAULT_ROUTER_PORT=7070
-LOCAL_ROUTER_URL="http://127.0.0.1:${DEFAULT_ROUTER_PORT}/v1"
+# The llama.cpp router listens on :7070. The auto alias (:7080) is the los
+# daemon's request path; a bare remote host gets :7080, the LAN endpoint.
+DEFAULT_REMOTE_PORT=7080
+LOCAL_ROUTER_URL="http://127.0.0.1:7070/v1"
 AUTO_ALIAS_URL="http://127.0.0.1:7080/v1"
 
 say_info() { echo -e "${INFO}llm${NORM} $*"; }
@@ -90,7 +90,7 @@ normalize_url() {
   u="${u%/v1}"
   case "$u" in
   *:*) ;;
-  *) u="$u:${DEFAULT_ROUTER_PORT}" ;;
+  *) u="$u:${DEFAULT_REMOTE_PORT}" ;;
   esac
   printf '%s://%s/v1\n' "$scheme" "$u"
 }
@@ -302,8 +302,8 @@ apply_pi_remote() {
   fi
 }
 
-# The auto alias (:7080) binds loopback: it is available only on a machine that runs
-# the auto router (the Arch box, the Mac).
+# The auto alias (:7080) on this machine: the los daemon serves it on loopback
+# (over the LAN it is another machine's URL, handled by the remote branch).
 local_auto_available() { fetch_models "$AUTO_ALIAS_URL" >/dev/null 2>&1; }
 
 apply_pi_local() {
@@ -407,7 +407,7 @@ ask_remote_url() {
   local host body count
   REMOTE_URL=""
   while :; do
-    printf '  remote host:port (for example my-spark-machine.local:8080 or 10.0.0.62:7070; empty cancels): '
+    printf '  remote host:port (for example ai.local:7080 or 10.0.0.62:7080; empty cancels): '
     IFS= read -r host || host=""
     host="$(printf '%s' "$host" | tr -d '[:space:]')"
     [ -n "$host" ] || return 1

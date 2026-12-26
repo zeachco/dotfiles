@@ -16,6 +16,9 @@ Documentation=file:///home/olivier/dotfiles/specs/los.md
 After=llama-router.service
 
 [Service]
+# The request path (:7080) is the LAN endpoint for the `auto` alias, beside the
+# router's --host ::. Dual-stack bind: one socket serves IPv6 and IPv4.
+Environment=AUTOROUTER_HOST=::
 ExecStart=%h/.local/bin/los daemon
 Restart=always
 RestartSec=2

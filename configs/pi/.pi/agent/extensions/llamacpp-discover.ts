@@ -65,15 +65,15 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 // client can reach -- the local providers are not running here and setup removed them
 // from models.json. The URL comes from the same file, so an IP works as well as mDNS.
 const LOCAL_ROUTER = { provider: "llamacpp", baseUrl: "http://127.0.0.1:7070/v1" };
-const REMOTE_ROUTER = { provider: "llamacpp-remote", baseUrl: "http://oli-llms.local:7070/v1" };
+const REMOTE_ROUTER = { provider: "llamacpp-remote", baseUrl: "http://ai.local:7080/v1" };
 /** The `auto` alias: the los daemon's request path in front of the local router
  *  (los.service on the box). It resolves `auto` per request to a model
  *  the box can serve now, and its GET /v1/models serves ONE router-shaped card
  *  mirroring the routed model (status.args, architecture, context_length), so this
  *  extension consumes it exactly like a router card -- and its self-heal works
  *  through it, because the alias's card goes `unloaded` only when the router itself
- *  holds nothing. Loopback-only, so it exists only on a machine that runs the los
- *  daemon: the Arch box and the Mac (com.zeachco.los). The Mac default
+ *  holds nothing. Served on :7080 by the los daemon (loopback by default, and on the
+ *  LAN as ai.local:7080 when AUTOROUTER_HOST=::). The Mac default
  *  model is `llamacpp-auto/auto`, so the provider must be in ROUTERS there: an empty
  *  provider makes pi open on the first `llamacpp` model, and the router then loads
  *  that model. In remote mode the provider is registered empty. */
