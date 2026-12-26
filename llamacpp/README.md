@@ -21,7 +21,7 @@ through the user's shell, which would ignore the shebangs.
 
 | Port   | Unit                   | Bind            | Models           | Notes |
 | ------ | ---------------------- | --------------- | ---------------- | ----- |
-| `:7070` | `llama-router.service` | `0.0.0.0` (LAN) | `~/models/llama` | `--no-models-autoload`, `--models-max 8`, `--models-memory-margin 20480`: nothing loads until `los` / `los load` / pi's model picker asks; a load that would leave less than 20 GiB of GPU memory free (room for a game) evicts the idle least-recently-used model, or queues while every resident model is busy. The resource cap (`llamacpp_cap` in `profile.toml`, see `shared/_cap.sh`) replaces the 20 GiB with (100 - cap)% of the GPU memory and scales the thread count |
+| `:7070` | `llama-router.service` | `::` (LAN, dual-stack) | `~/models/llama` | `--no-models-autoload`, `--models-max 8`, `--models-memory-margin 20480`: nothing loads until `los` / `los load` / pi's model picker asks; a load that would leave less than 20 GiB of GPU memory free (room for a game) evicts the idle least-recently-used model, or queues while every resident model is busy. The resource cap (`llamacpp_cap` in `profile.toml`, see `shared/_cap.sh`) replaces the 20 GiB with (100 - cap)% of the GPU memory and scales the thread count |
 | `:7080` | `los.service` (the los daemon) | `127.0.0.1` (loopback) | `auto` + every `:7070` id | the los daemon's request path: the `auto` alias that resolves per request to a model the box can serve now, plus the slot leases and the request log — see [The request path](#the-request-path-7080) |
 
 One router since 2026-11-06. Before that there were three (light `:7070` with autoload,
@@ -245,5 +245,8 @@ checkout, and only new-architecture models failed.
   files, replay semantics, install.
 - [docs/ryzen-llm-setup.md](../docs/ryzen-llm-setup.md) — the Strix Halo runbook: GTT unlock,
   backend choice (Vulkan vs ROCm), speculative decoding, per-model measurements, incidents.
+- [docs/network-serving.md](../docs/network-serving.md) — how to expose the router on the LAN:
+  dual-stack bind, ufw rules for the subnet, the `ai.local` mDNS name, and how to verify from
+  another device.
 - File headers are the local manual: `models.ini` explains every model's budget, `specs/los.md`
   explains the daemon's safety properties, `install.sh` (per-OS) explains the service contract.

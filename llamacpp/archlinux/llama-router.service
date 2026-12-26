@@ -54,9 +54,9 @@ Environment=LLAMA_CACHE=%h/.cache/llama.cpp-router
 # turn of that conversation re-prompts from scratch, the client's context is intact.
 #
 # --host ::: dual-stack bind. cpp-httplib binds :: with IPV6_V6ONLY=0, so one socket
-# serves IPv6 and IPv4. pi/opencode and phones address this box as ai.local, which
-# resolves to the LAN IPv4 and an IPv6 link-local; an IPv4-only bind made the phone's
-# mDNS (AAAA) TCP connect get refused. See docs/ryzen-llm-setup.md on exposure.
+# serves IPv6 and IPv4. Clients address this box as ai.local (mDNS), which resolves
+# to the LAN IPv4 and an IPv6 link-local. Serving on the network also needs a ufw
+# rule for the LAN subnet: see docs/network-serving.md.
 #
 # --metrics: the prometheus endpoint. The router itself has no aggregate metrics;
 # it proxies /metrics?model=<id> to the child, and the flag propagates to every
