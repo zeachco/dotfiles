@@ -17,7 +17,10 @@ script_install rg pkg install -y ripgrep
 install fzf
 install zsh
 install fish
-install neovim
+# `install nvim neovim`, not `install neovim`: the check tests for the COMMAND
+# the package ships (`nvim`), and `neovim` as a command never exists, so
+# `install neovim` reported neovim missing and re-ran pkg install on every run.
+install nvim neovim
 install htop
 
 # Android-specific packages (check if already available)
