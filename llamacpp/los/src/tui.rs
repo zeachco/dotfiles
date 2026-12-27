@@ -95,6 +95,10 @@ enum Op {
 enum Msg {
     Progress(String),
     Done(String),
+    /// The end of one batch (run_ops): the only message that may start the
+    /// next queued batch. A per-op Done can arrive mid-batch (a failed op
+    /// reports itself), so it must not trigger the queue.
+    BatchDone(String),
     /// The micd state fetched when the palette opened: (recording, muted).
     /// None when micd is not running or did not answer.
     VoiceState(Option<(bool, bool)>),
@@ -228,6 +232,19 @@ struct App {
     plugin_sel: usize,
     status: String,
     busy: Option<String>,
+    /// Toggles queued while a batch runs: (model id, is_tts), in the order
+    /// they arrived. The queued batch runs when the current one ends
+    /// (Msg::BatchDone); its ops are derived again from the fresh snapshot
+    /// at that point, so a stale intent cannot unload what just loaded.
+    pending: Vec<(String, bool)>,
+    /// The ids the batch in flight touches (load/unload ops): a toggle
+    /// queued mid-batch skips them, so an id in flight is never queued.
+    running: HashSet<String>,
+    /// Batch threads in flight: only the last BatchDone (batches back to 0)
+    /// may start the next queued batch. A failed op sends its own Done
+    /// mid-batch, and the user can start a new batch from there; the
+    /// counter keeps the chained batches from stacking.
+    batches: usize,
     menu: Option<Menu>,
     confirm: Option<Confirm>,
     overrides: Overrides,
@@ -279,6 +296,9 @@ impl App {
             plugin_sel: 0,
             status: String::new(),
             busy: None,
+            pending: Vec::new(),
+            running: HashSet::new(),
+            batches: 0,
             menu: None,
             confirm: None,
             overrides: Overrides::default(),
@@ -824,23 +844,70 @@ impl App {
                 Msg::Done(d) => {
                     self.busy = None;
                     self.status = d;
+                    // A non-batch op (voice, drain) ended: the queue runs
+                    // now, if any. A mid-batch failure Done arrives with
+                    // batches > 0 and must not trigger it; that batch's
+                    // BatchDone does.
+                    if self.batches == 0 && !self.pending.is_empty() {
+                        self.run_pending();
+                    }
+                }
+                Msg::BatchDone(d) => {
+                    self.busy = None;
+                    self.running.clear();
+                    self.batches = self.batches.saturating_sub(1);
+                    // The queued toggles run now, derived from the fresh
+                    // snapshot: only the last batch in flight triggers them.
+                    if self.batches == 0 && !self.pending.is_empty() {
+                        self.run_pending();
+                    } else {
+                        self.status = d;
+                    }
                 }
                 Msg::VoiceState(state) => self.voice_state = state,
             }
         }
     }
 
+    /// Run the queued toggles now, as one batch derived from the fresh
+    /// snapshot: an intent queued while a model was unloaded becomes a
+    /// load, or an unload if the model loaded meanwhile.
+    fn run_pending(&mut self) {
+        let batch = std::mem::take(&mut self.pending);
+        let ops = self.ops_for(&batch);
+        if ops.is_empty() {
+            self.status = "the queued toggle had nothing left to do".into();
+        } else {
+            self.status.clear();
+            self.run_ops(ops);
+        }
+    }
+
     /// Toggle the marked batch, or the single selected row. Unloads run BEFORE
     /// loads, always: marking "unload GLM" and "load qwen3.8" together is a swap,
     /// and it only fits if the memory is freed before the load is attempted.
+    /// While a batch runs, the toggle queues instead of dropping: the queued
+    /// batch runs when the current one ends (Msg::BatchDone).
     fn toggle(&mut self, ids: Vec<(String, bool)>) {
-        // (id, is_tts); resident -> unload, else load.
         if self.busy.is_some() {
+            self.queue_toggle(ids);
             return;
         }
+        let ops = self.ops_for(&ids);
+        if ops.is_empty() {
+            return;
+        }
+        self.status.clear();
+        self.run_ops(ops);
+    }
+
+    /// Derive the ops for a toggle intent from the current snapshot:
+    /// (id, is_tts); resident -> unload, else load. Unloads sort before
+    /// kokoro, kokoro before loads.
+    fn ops_for(&self, ids: &[(String, bool)]) -> Vec<Op> {
         let mut ops: Vec<Op> = Vec::new();
         let snap = self.snap.clone();
-        for (id, is_tts) in &ids {
+        for (id, is_tts) in ids {
             let resident = if *is_tts {
                 snap.as_ref()
                     .and_then(|s| s.tts.as_ref())
@@ -870,9 +937,6 @@ impl App {
                 ops.push(Op::Load { id: id.clone() });
             }
         }
-        if ops.is_empty() {
-            return;
-        }
         // Order: unloads first, then kokoro, then loads.
         let rank = |op: &Op| match op {
             Op::Unload { .. } => 0,
@@ -880,11 +944,42 @@ impl App {
             Op::Load { .. } => 2,
         };
         ops.sort_by_key(|op| rank(op));
-        self.status.clear();
-        self.run_ops(ops);
+        ops
+    }
+
+    /// Queue a toggle intent for after the current batch. Ids already in
+    /// flight or already queued are skipped. The queued batch derives its
+    /// ops from the fresh snapshot when it runs, so a stale intent cannot
+    /// unload what just loaded.
+    fn queue_toggle(&mut self, ids: Vec<(String, bool)>) {
+        let mut added = 0;
+        for (id, is_tts) in ids {
+            if self.running.contains(&id) || self.pending.iter().any(|(p, _)| *p == id) {
+                continue;
+            }
+            self.pending.push((id, is_tts));
+            added += 1;
+        }
+        if added > 0 {
+            self.status = if added == 1 {
+                "queued 1 -- runs when the current batch ends".into()
+            } else {
+                format!("queued {added} -- run when the current batch ends")
+            };
+        }
     }
 
     fn run_ops(&mut self, ops: Vec<Op>) {
+        // Track the ids in flight and the batch count: a toggle queued
+        // mid-batch skips the in-flight ids, and only the last BatchDone
+        // starts the next queued batch (drain_msgs).
+        self.running.clear();
+        for op in &ops {
+            if let Op::Load { id } | Op::Unload { id } = op {
+                self.running.insert(id.clone());
+            }
+        }
+        self.batches += 1;
         let tx = self.tx.clone();
         let parallel = config::load_parallel();
         self.busy = Some("working...".to_string());
@@ -907,7 +1002,7 @@ impl App {
             }
             for op in &unloads {
                 if !run_op(op, &tx, &socket, &url, via_daemon) {
-                    let _ = tx.send(Msg::Done("batch stopped -- see the failure above".into()));
+                    let _ = tx.send(Msg::BatchDone("batch stopped -- see the failure above".into()));
                     return;
                 }
             }
@@ -931,12 +1026,12 @@ impl App {
                     }
                 }
                 if !ok {
-                    let _ = tx.send(Msg::Done("batch stopped -- a failed load is usually memory, so the rest would fail too".into()));
+                    let _ = tx.send(Msg::BatchDone("batch stopped -- a failed load is usually memory, so the rest would fail too".into()));
                     return;
                 }
                 i += parallel;
             }
-            let _ = tx.send(Msg::Done("done".into()));
+            let _ = tx.send(Msg::BatchDone("done".into()));
         });
     }
 
@@ -972,9 +1067,6 @@ impl App {
     /// The enter menu for the selected row: load or unload (whichever is the
     /// opposite of the current state), plus the autorouter actions for a model.
     fn open_menu(&mut self) {
-        if self.busy.is_some() {
-            return;
-        }
         let rows = self.rows();
         let Some(row) = rows.get(self.visible_index()) else {
             return;
@@ -1080,14 +1172,19 @@ impl App {
     /// every other op; the three autorouter actions write the overrides file
     /// (the autorouter picks it up on its own, no restart).
     fn run_action(&mut self, action: Action) {
-        // A load/unload refused because another op is in flight leaves the
-        // menu open: the user can pick again once the box is free. Closing
-        // it first made the refused action look like it did nothing at all.
-        if matches!(
-            action,
-            Action::Load | Action::Unload | Action::UnloadAndLoad | Action::Delete
-        ) && self.busy.is_some()
-        {
+        // A load/unload while a batch runs queues instead: the menu closes,
+        // the status line says it is queued, and the batch runs when the
+        // current one ends. UnloadAndLoad and Delete still refuse while
+        // busy -- they unload other models or take files off the disk, and
+        // a queued misfire would cost more than a re-pick. The menu stays
+        // open for those, so the user can pick again once the box is free.
+        if matches!(action, Action::Load | Action::Unload) && self.busy.is_some() {
+            if let Some(menu) = self.menu.take() {
+                self.queue_toggle(vec![(menu.id.clone(), menu.id == TTS_ID)]);
+            }
+            return;
+        }
+        if matches!(action, Action::UnloadAndLoad | Action::Delete) && self.busy.is_some() {
             return;
         }
         let Some(menu) = self.menu.take() else { return };
@@ -3333,5 +3430,63 @@ mod tests {
         assert!(window_has(b"\x1b[?62;22c", b"\x1b[", b'c'));
         // Noise from before the push is not an answer.
         assert!(!window_has(b"hello", b"\x1b[?", b'u'));
+    }
+
+    #[test]
+    fn a_toggle_during_a_batch_is_queued_not_dropped() {
+        // The old code dropped the toggle silently while busy: the user
+        // pressed enter on a second model mid-load and nothing happened.
+        let mut app = app_with(vec![], false);
+        app.busy = Some("working...".into());
+        app.running.insert("a".into());
+        app.toggle(vec![
+            ("a".to_string(), false),
+            ("b".to_string(), false),
+            ("b".to_string(), false),
+        ]);
+        // "a" is in flight, "b" arrived twice: only one "b" is queued.
+        assert_eq!(app.pending, vec![("b".to_string(), false)]);
+        assert!(app.status.contains("queued"), "{}", app.status);
+    }
+
+    #[test]
+    fn ops_for_derives_load_and_unload_from_the_snapshot() {
+        let app = app_with(
+            vec![
+                loaded_model("resident", 0, 4),
+                router::Model {
+                    id: "cold".into(),
+                    state: "unloaded".into(),
+                    ..Default::default()
+                },
+            ],
+            true,
+        );
+        let ops = app.ops_for(&[
+            ("resident".to_string(), false),
+            ("cold".to_string(), false),
+            (TTS_ID.to_string(), true),
+        ]);
+        let kinds: Vec<String> = ops
+            .iter()
+            .map(|o| match o {
+                Op::Load { id } => format!("load {id}"),
+                Op::Unload { id } => format!("unload {id}"),
+                Op::Tts { action } => format!("tts {action}"),
+            })
+            .collect();
+        // Unloads first, then kokoro, then loads.
+        assert_eq!(kinds, vec!["unload resident", "tts unload", "load cold"]);
+    }
+
+    #[test]
+    fn a_queued_intent_is_rederived_when_the_batch_runs() {
+        // Queued while "x" was unloaded; "x" is loaded by the time the
+        // batch runs: the stale load intent becomes an unload, not a
+        // double load.
+        let app = app_with(vec![loaded_model("x", 0, 4)], false);
+        let ops = app.ops_for(&[("x".to_string(), false)]);
+        assert_eq!(ops.len(), 1);
+        assert!(matches!(&ops[0], Op::Unload { id } if id.as_str() == "x"));
     }
 }
