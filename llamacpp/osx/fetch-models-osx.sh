@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fetch the macOS router's model set. ~85 GB. Resumable and idempotent: re-run to
+# Fetch the macOS router's model set. ~104 GB. Resumable and idempotent: re-run to
 # continue an interrupted download; a completed file is skipped, not re-reported as
 # failed. Safe to run while the router is up -- a directory that appears mid-run is
 # picked up on the next router restart (`los-restart`).
@@ -86,6 +86,26 @@ for n in 1 2 3; do
 done
 fetch ggml-org/Qwen4-35B-A3B-GGUF mmproj-Qwen4-35B-A3B-Q8_0.gguf "$MODELS/Qwen4-35B-A3B-Q4_K_M"
 
+# --- id: Neutrino-2-Q5_0 -- 18.65 GB (17.37 GiB). 26.4B looped reasoning model. ---
+# Added 2026-12-27. Neutrino-2 is the Fermion Research compression of Inkling-2-Mini
+# (Thinking Machines Lab), arch inkling2_loop. The official release
+# (FermionResearch/Neutrino-2, 4.8 GB) is NOT a GGUF: only the `fermion` runtime reads
+# it. This file is an independent conversion by paulccg. It expands the compressed
+# weights to Q5_0 / Q8_0, and it is the only conversion that stock llama.cpp loads.
+# The 5.23 GB "packed" GGUFs (shurenberg23, hirokidesuyo) need a patched llama.cpp
+# with CUDA, Vulkan or AVX2 kernels, and there is no Metal kernel. So on this router
+# the model has the size and the speed of a normal 18 GB model, without the speculative
+# decoding head and without Fermion-KV. Fermion's benchmark scores are for the
+# original release, not for this requantized file.
+# Needs a llama.cpp build with the inkling2_loop architecture: brew's 0.3.0 does not
+# have it. Run llamacpp/osx/update.sh, then los-restart.
+# Single file at the TOP LEVEL of --models-dir, so the id is the filename stem.
+# LICENSE: Fermion Community License 1.1. Free for personal non-commercial use, for
+# research and education, and for organisations below US$1M of revenue and of funding.
+# Other organisations may evaluate it for 30 days, then need a commercial license.
+# Do not use the outputs to train another model.
+fetch paulccg/Neutrino-2-GGUF Neutrino-2-Q5_0.gguf "$MODELS"
+
 # --- MTP draft heads ------- 1.57 GB total. Optional speculative decode. ----------
 # Cheap enough to always have on disk; wiring them up is a commented-out block at the
 # bottom of llamacpp/osx/osx.ini, to be enabled one model at a time after reading the
@@ -105,7 +125,7 @@ routers_reload 7070
 echo
 echo "Confirm the ids the router actually assigned (restart with los-restart if it was down):"
 echo "  los-models"
-echo "They must be exactly: gemma-4-E2B-it, Qwen3.8-27B, GLM-4.7-Flash-UD-Q4_K_XL, Bespoke-Nimble-9B-v3-Q4_K_M, Qwen4-35B-A3B-Q4_K_M"
+echo "They must be exactly: gemma-4-E2B-it, Qwen3.8-27B, GLM-4.7-Flash-UD-Q4_K_XL, Bespoke-Nimble-9B-v3-Q4_K_M, Qwen4-35B-A3B-Q4_K_M, Neutrino-2-Q5_0"
 echo "Cross-check them against llamacpp/osx/osx.ini with: los-check"
 
 fetch_report
