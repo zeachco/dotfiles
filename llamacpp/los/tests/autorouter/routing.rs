@@ -58,15 +58,46 @@ fn models_serves_the_auto_card_mirroring_the_target_plus_tier_cards() {
     assert_eq!(cfg["fast"], FAST);
     assert_eq!(cfg["switch_gib"].as_f64(), Some(48.0));
     // The three default tiers ride along; auto-small was overridden to SMALL.
-    let mut tier_ids: Vec<&str> = data[1..].iter().filter_map(|t| t["id"].as_str()).collect();
+    // They are found by id, not position: the merged pool's concrete cards
+    // (remote-los-federation) follow the aliases.
+    let mut tier_ids: Vec<&str> = data
+        .iter()
+        .filter_map(|t| t["id"].as_str())
+        .filter(|id| id.starts_with("auto-"))
+        .collect();
     tier_ids.sort();
     assert_eq!(tier_ids, vec!["auto-fast", "auto-small", "auto-smart"]);
-    let small = data[1..]
+    let small = data
         .iter()
         .find(|t| t["id"] == "auto-small")
         .expect("auto-small card");
     assert!(small["routing"]["target"].is_null());
     assert_eq!(small["routing"]["members"], json!([SMALL]));
+    // The alias cards come first, the concrete cards after (the pinned order).
+    let first_concrete = data
+        .iter()
+        .position(|m| m.get("peer").is_some())
+        .expect("a concrete card");
+    assert!(
+        data[..first_concrete].iter().all(|m| m.get("peer").is_none()),
+        "the alias cards precede the concrete ones"
+    );
+    // The merged pool's concrete cards: every pooled id, local and remote,
+    // each with a `peer` (null for local -- no remote is configured here).
+    // They carry status + architecture, the shape llamacpp-sync requires of
+    // every card, so the whole list stays a llama.cpp router.
+    for id in [MAIN, FAST, SMALL] {
+        let card = data
+            .iter()
+            .find(|m| m["id"] == id)
+            .unwrap_or_else(|| panic!("{id} card"));
+        assert!(card["peer"].is_null(), "{id} is local (no remote configured)");
+        assert!(card["status"].is_object(), "{id} card has a status object");
+        assert!(
+            card["architecture"].is_object(),
+            "{id} card has an architecture"
+        );
+    }
     drop(fake);
     drop(router);
 }

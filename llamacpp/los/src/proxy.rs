@@ -375,6 +375,31 @@ fn alias_card(decision: &Decision, id: &str, upstream: &str, config_value: &Valu
     })
 }
 
+/// A concrete model card for the merged pool (remote-los-federation): the
+/// router-shaped card -- status + architecture, the shape llamacpp-sync
+/// requires of every card it reads -- plus the `peer` field naming the box
+/// that serves it (null for local). GET /v1/models appends these after the
+/// alias cards, so a harness pointing its base URL at :7080 sees one list,
+/// local and remote together.
+fn concrete_card(serve: &remotes::Serve) -> Value {
+    let architecture = serve.architecture.clone().unwrap_or_else(|| {
+        json!({"input_modalities": ["text"], "output_modalities": ["text"]})
+    });
+    json!({
+        "id": serve.id.clone(),
+        "name": serve.id.clone(),
+        "aliases": [],
+        "tags": ["autorouter"],
+        "object": "model",
+        "owned_by": "autorouter",
+        "created": now_ms() / 1000,
+        "peer": serve.peer.clone(),
+        "status": {"value": serve.state.clone()},
+        "architecture": architecture,
+        "context_length": serve.context_length,
+    })
+}
+
 /// The /proc/loadavg triplet, or null (macOS has no /proc).
 fn loadavg() -> Option<String> {
     #[cfg(target_os = "linux")]
@@ -792,6 +817,12 @@ fn dispatch(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<Stri
                 });
                 data.push(card);
             }
+            // The merged pool's concrete cards (remote-los-federation): every
+            // pooled id, local and remote, each with its `peer` (null for
+            // local). The alias cards stay first -- the pinned contract.
+            for serve in proxy.merged_pool(&models) {
+                data.push(concrete_card(&serve));
+            }
             let what = format!("200 target={}", decision.target.as_deref().unwrap_or("?"));
             write_json(stream, 200, &json!({"object": "list", "data": data})).map_err(io_fail)?;
             Ok(what)
@@ -843,8 +874,9 @@ fn dispatch(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<Stri
         // offers to the other los servers it federates with. The concrete model
         // list -- the cards the router's :7070 /v1/models serves -- plus this
         // box's name and free GTT, which is what lets a hub's `auto` make a
-        // memory-aware choice across boxes. /v1/models on :7080 stays the
-        // alias-card shape (llamacpp-sync consumes it); this is the peer one.
+        // memory-aware choice across boxes. This is the peer-to-peer endpoint:
+        // /v1/models on :7080 (llamacpp-sync consumes it) keeps the alias cards
+        // first, then appends these same concrete cards with a peer field.
         ("GET", "/v1/peers") | ("GET", "/peers") => {
             let models = proxy.models(false);
             let cards: Vec<Value> = models
@@ -1105,7 +1137,7 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
                     } else {
                         serve.url.clone()
                     };
-                    (req.body.clone(), None, serve.label(), Some(a.to_string()), base)
+                    (req.body.clone(), None, serve.label(), Some(serve.label()), base)
                 }
                 None => {
                     let msg = format!(
@@ -2247,7 +2279,14 @@ fn write_head(
     let mut out = format!("{}\r\n", status_line.trim_end_matches(['\r', '\n']));
     for (k, v) in headers {
         let lower = k.to_lowercase();
-        if lower == "connection" || lower == "transfer-encoding" || lower == "content-length" {
+        if lower == "connection"
+            || lower == "transfer-encoding"
+            || lower == "content-length"
+            // The hub's own x-autorouter-target is the one the client reads;
+            // a federated peer's would arrive duplicated in the upstream
+            // headers, so it is dropped here and replaced by `target`.
+            || lower == "x-autorouter-target"
+        {
             continue;
         }
         out.push_str(&format!("{k}: {v}\r\n"));
