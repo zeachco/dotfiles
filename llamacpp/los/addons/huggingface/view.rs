@@ -26,6 +26,11 @@ const JOB_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a pause in typing settles the filter before a search fires.
 pub const TYPING_PAUSE: Duration = Duration::from_millis(300);
 
+/// How often the TUI probes the daemon's job while no download is known to
+/// be running, to discover one started from the CLI (`los huggingface
+/// download`) or another client.
+pub const JOB_PROBE_EVERY: Duration = Duration::from_secs(5);
+
 // ---- the view state --------------------------------------------------------
 
 #[derive(Default)]
@@ -50,6 +55,8 @@ pub struct View {
     pub job: Option<Job>,
     /// A job poll is in flight.
     pub job_pending: bool,
+    /// When the job was last probed, for the discovery throttle.
+    pub job_probe_at: Option<Instant>,
     /// When the filter last changed, for the typing pause.
     pub typed_at: Option<Instant>,
 }

@@ -527,6 +527,26 @@ impl App {
                 });
             }
         }
+        // The repo being downloaded keeps its row while the job runs, whatever
+        // the filter does: the download stays visible in the list the whole
+        // time it runs. A search hit for the same repo (filter matching the
+        // query) already carries the row, so it is not added twice.
+        #[cfg(feature = "huggingface")]
+        if let Some(j) = &self.hf.job
+            && j.active()
+            && !rows.iter().any(|r| r.id == j.repo)
+        {
+            rows.push(Row {
+                id: j.repo.clone(),
+                is_tts: false,
+                state: "downloading".into(),
+                model: None,
+                remote: Some(hf::Hit {
+                    repo: j.repo.clone(),
+                    ..Default::default()
+                }),
+            });
+        }
         rows
     }
 
@@ -549,6 +569,26 @@ impl App {
     /// gate already paces it.
     #[cfg(feature = "huggingface")]
     fn hf_tick(&mut self) {
+        // Job polling first, before the filter gates the search side: a
+        // download keeps updating whatever the filter holds, and a slow probe
+        // discovers one started from the CLI or another client.
+        if self.daemon_up && !self.hf.job_pending {
+            let due = self.hf.job_active()
+                || self
+                    .hf
+                    .job_probe_at
+                    .map(|t| t.elapsed() >= hf::JOB_PROBE_EVERY)
+                    .unwrap_or(true);
+            if due {
+                self.hf.job_pending = true;
+                self.hf.job_probe_at = Some(Instant::now());
+                let tx = self.tx.clone();
+                std::thread::spawn(move || {
+                    let result = hf::job();
+                    let _ = tx.send(Msg::HfJob { result });
+                });
+            }
+        }
         let q = self.filter.trim().to_string();
         if q.chars().count() < hf::MIN_QUERY_CHARS {
             if self.hf.query != q || !self.hf.hits.is_empty() {
@@ -579,15 +619,6 @@ impl App {
         // confirmation both read them.
         if let Some(repo) = self.hf_selected_repo() {
             self.ensure_hf_details(&repo);
-        }
-        // Job polling while a download runs.
-        if self.daemon_up && self.hf.job_active() && !self.hf.job_pending {
-            self.hf.job_pending = true;
-            let tx = self.tx.clone();
-            std::thread::spawn(move || {
-                let result = hf::job();
-                let _ = tx.send(Msg::HfJob { result });
-            });
         }
     }
 
@@ -627,6 +658,15 @@ impl App {
     /// cached plan, or fetch the details first and open it when they land.
     #[cfg(feature = "huggingface")]
     fn open_hf_confirm(&mut self, repo: String) {
+        // The repo is already being fetched: the row shows the progress,
+        // there is no second download to confirm.
+        if let Some(j) = &self.hf.job
+            && j.repo == repo
+            && j.active()
+        {
+            self.status = format!("{} is already downloading ({}%)", repo, hf::pct(j));
+            return;
+        }
         if self.busy.is_some() {
             self.status = "another operation is in flight -- try again".into();
             return;
@@ -1175,11 +1215,23 @@ impl App {
                             let was_active = self.hf.job_active();
                             if was_active && !job.active() {
                                 self.status = hf::job_done_line(&job);
+                            } else if !was_active && job.active() {
+                                // Discovered a download started elsewhere
+                                // (the CLI or another client): the row joins
+                                // the list and the status says so.
+                                self.status =
+                                    format!("downloading {} from huggingface...", job.repo);
                             }
                             self.hf.job = Some(job);
                         }
                         Ok(None) => self.hf.job = None,
-                        Err(e) => self.status = format!("huggingface job: {e}"),
+                        // The discovery probe runs every few seconds: only
+                        // surface its errors while a job is actually tracked,
+                        // so a daemon without the addon stays quiet.
+                        Err(e) if self.hf.job.is_some() => {
+                            self.status = format!("huggingface job: {e}")
+                        }
+                        Err(_) => {}
                     }
                 }
             }
@@ -2161,6 +2213,14 @@ fn prefix_of(r: &Row) -> (String, Style) {
 fn size_of(app: &App, r: &Row) -> String {
     #[cfg(feature = "huggingface")]
     if let Some(hit) = &r.remote {
+        // The repo being downloaded: the bytes landed so far, so the size
+        // column tracks the job instead of showing a search figure.
+        if let Some(j) = &app.hf.job
+            && j.repo == hit.repo
+            && j.active()
+        {
+            return format!("{} / {} dl", gib(j.done_bytes), gib(j.total_bytes));
+        }
         if let Some(plan) = app.hf.plan(&hit.repo) {
             return format!("{} on HF", gib(plan.total_bytes));
         }
@@ -4114,6 +4174,60 @@ mod tests {
         // A different long filter hides the stale hits too.
         app.filter = "gemma".into();
         assert!(app.rows().iter().all(|r| r.remote.is_none()));
+    }
+
+    #[cfg(feature = "huggingface")]
+    #[test]
+    fn a_running_download_keeps_its_row_in_the_list() {
+        // The repo being downloaded stays visible whatever the filter does:
+        // the row joins the list while the job is active, with the progress
+        // badge, and leaves once the job settles.
+        let mut app = app_with(vec![unloaded_model("qwen4-local")], false);
+        app.filter = "gemma".into();
+        app.hf.job = Some(hf::Job {
+            repo: "ggml-org/Qwen4-35B-A3B-GGUF".into(),
+            phase: "downloading".into(),
+            total_bytes: 2 << 30,
+            done_bytes: 1 << 30,
+            ..Default::default()
+        });
+        let rows = app.rows();
+        let row = rows
+            .iter()
+            .find(|r| r.id == "ggml-org/Qwen4-35B-A3B-GGUF")
+            .expect("the downloading row is in the list");
+        assert!(row.remote.is_some());
+        assert_eq!(
+            hf_badge(&app, "ggml-org/Qwen4-35B-A3B-GGUF").0,
+            "getting 50%"
+        );
+        assert_eq!(
+            size_of(&app, row),
+            "1.0 GiB / 2.0 GiB dl",
+            "the size column tracks the bytes landed"
+        );
+        // A settled job no longer holds a row of its own.
+        app.hf.job.as_mut().unwrap().phase = "done".into();
+        assert!(
+            app.rows()
+                .iter()
+                .all(|r| r.id != "ggml-org/Qwen4-35B-A3B-GGUF")
+        );
+        // An active job whose repo is also a search hit is not added twice.
+        app.hf.job.as_mut().unwrap().phase = "downloading".into();
+        app.filter = "qwen4".into();
+        app.hf.query = "qwen4".into();
+        app.hf.hits = vec![hf::Hit {
+            repo: "ggml-org/Qwen4-35B-A3B-GGUF".into(),
+            downloads: 10,
+            likes: 1,
+        }];
+        let hits = app
+            .rows()
+            .iter()
+            .filter(|r| r.id == "ggml-org/Qwen4-35B-A3B-GGUF")
+            .count();
+        assert_eq!(hits, 1, "one row per downloading repo");
     }
 
     #[cfg(feature = "huggingface")]

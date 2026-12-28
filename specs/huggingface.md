@@ -50,6 +50,13 @@ llamacpp/los/
   of marks, load/unload, or any local model action.
 - Rows are shown only while the filter still matches the query the results
   were fetched for.
+- The repo being downloaded keeps its row while the
+  job runs, whatever the filter holds: the badge reads `getting <pct>%` and
+  the size column reads `<done> / <total> dl`. The row leaves once the job
+  settles; by then the router reload has listed the model among the local
+  ones. A download started from the CLI or another client joins the list the
+  same way: the TUI probes the job every few seconds while none is known to
+  run.
 
 ## Details (the plan and the preset options)
 
@@ -105,7 +112,9 @@ Destination, following the router's layout rules:
 - Progress is polled with `{"op":"huggingface","action":"job"}`: `repo`, `id`,
   `phase` (`downloading` | `registering` | `done` | `failed` | `cancelled`),
   `total_bytes`, `done_bytes`, `files_total`, `files_done`, `error`, `started`.
-  The TUI shows the percentage in the row's badge.
+  The TUI shows the percentage in the row's badge. While no job is known to
+  run, the same poll discovers one
+  started from the CLI or another client.
 - Each file is fetched with `curl -L --fail --retry 10 --retry-delay 5
   --retry-all-errors -C -`, resumable; a file already at the expected size is
   skipped.
