@@ -11,7 +11,7 @@
 // cadences, and one place where "the router restarted" is actually detected
 // (the router process's start time), instead of a systemd Wants= hook.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -864,10 +864,52 @@ fn op_overlay(d: &Daemon, req: &Value) -> Value {
 }
 
 /// Load one model through the load gate and wait for the router's verdict.
+/// Where this id is served from, by the same resolution as the request path:
+/// the local router plus every up remote, the serve-from pin applied. None
+/// when no box lists the id. The daemon's pool may lag the request path's by
+/// one tick; for a load decision that is fine.
+fn merged_serve(d: &Daemon, id: &str) -> Option<remotes::Serve> {
+    let local = d
+        .latest
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|s| s.models.clone())
+        .unwrap_or_default();
+    let pool = d.pool.lock().unwrap().clone();
+    let pins: HashMap<String, String> = overrides::read().serve_from.into_iter().collect();
+    remotes::resolve_pool(&local, &d.url, &config::local_name(), &pool, &pins)
+        .into_iter()
+        .find(|s| s.id == id)
+}
+
 fn op_load(d: &Daemon, req: &Value) -> Value {
     let id = req.get("model").and_then(|v| v.as_str()).unwrap_or("");
     if id.is_empty() {
         return api::error_reply("no model given");
+    }
+    // A model a remote box serves: the serving box decides. Load it there --
+    // the hub holds no files for it, and its slots are not the remote's, so
+    // the local load gate is not taken. The remote los applies its own gate.
+    if let Some(serve) = merged_serve(d, id) {
+        if serve.peer.is_some() {
+            d.op_begin(id, "loading");
+            let result: Result<String, String> = (|| {
+                router::load(&serve.url, id, Duration::from_secs(30))?;
+                router::wait_loaded(&serve.url, id, Duration::from_secs(5))
+            })();
+            d.op_end(id);
+            return match result {
+                Ok(s) => {
+                    log(&format!("op: load {id} on {} -> {s}", serve.label()));
+                    json!({"ok": true, "state": s})
+                }
+                Err(e) => {
+                    log(&format!("op: load {id} on {} FAILED: {e}", serve.label()));
+                    api::error_reply(e)
+                }
+            };
+        }
     }
     d.op_begin(id, "loading");
     d.gate.acquire();
@@ -893,6 +935,25 @@ fn op_load(d: &Daemon, req: &Value) -> Value {
 /// Unload one model; the refusal reason (if any) is the reply's error.
 fn op_unload(d: &Daemon, req: &Value) -> Value {
     let id = req.get("model").and_then(|v| v.as_str()).unwrap_or("");
+    // A model a remote box serves: unload it there. The hub holds no files for
+    // it; the serving box decides.
+    if let Some(serve) = merged_serve(d, id) {
+        if serve.peer.is_some() {
+            d.op_begin(id, "unloading");
+            let result = router::unload(&serve.url, id, Duration::from_secs(30));
+            d.op_end(id);
+            return match result {
+                Ok(()) => {
+                    log(&format!("op: unload {id} on {} -> ok", serve.label()));
+                    api::ok_reply()
+                }
+                Err(e) => {
+                    log(&format!("op: unload {id} on {} FAILED: {e}", serve.label()));
+                    api::error_reply(e)
+                }
+            };
+        }
+    }
     d.op_begin(id, "unloading");
     let result = router::unload(&d.url, id, Duration::from_secs(30));
     d.op_end(id);

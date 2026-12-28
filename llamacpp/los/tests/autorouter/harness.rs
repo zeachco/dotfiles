@@ -63,6 +63,10 @@ pub struct FakeState {
     pub sse: bool,
     pub last_chat: Option<Value>,
     pub bad: Option<String>,
+    /// When set, a /models/load makes the named model resident (the way a real
+    /// box would), so a hub's load-and-retry sees the new state on its next
+    /// /v1/peers poll. Off by default: existing tests are unaffected.
+    pub load_residents: bool,
 }
 
 /// The fake llama.cpp router: one connection at a time per accept, every
@@ -197,7 +201,23 @@ fn handle_conn(sock: &mut TcpStream, state: &Arc<Mutex<FakeState>>) {
                 return write_json(sock, 200, &Value::Array(out));
             }
             ("POST", "/models/load") => {
+                let model = parsed
+                    .get("model")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 st.loads.push(parsed);
+                if st.load_residents {
+                    if let Some(c) = st
+                        .models
+                        .iter_mut()
+                        .find(|c| c["id"].as_str() == Some(model.as_str()))
+                    {
+                        c["status"]["value"] = json!("loaded");
+                        c["status"]["args"] =
+                            json!(["--port", "9123", "--parallel", "4", "--ctx-size", "65536"]);
+                    }
+                }
                 return write_json(sock, 200, &json!({ "status": "ok" }));
             }
             ("POST", "/v1/chat/completions") | ("POST", "/v1/completions") => {

@@ -139,3 +139,39 @@ fn a_tier_member_on_a_remote_box_is_served_from_that_box() {
     // The response's model is rewritten back to the tier alias.
     assert_eq!(resp.json()["model"], json!("auto-fast"));
 }
+
+#[test]
+fn a_chat_for_an_unloaded_remote_model_loads_it_then_forwards() {
+    let local = Fake::start();
+    local.set_models(vec![card(MAIN, "loaded")]);
+    let remote = Fake::start();
+    // The remote lists the model but holds it unloaded; a load makes it
+    // resident (load_residents), the way a real box would.
+    remote.set_models(vec![card(REMOTE_MODEL, "unloaded")]);
+    remote.state.lock().unwrap().load_residents = true;
+    let router = hub_with_remote(&local, &remote, None);
+    wait_for_model(router.port, REMOTE_MODEL);
+
+    let resp = http_post(
+        router.port,
+        "/v1/chat/completions",
+        &json!({ "model": REMOTE_MODEL, "messages": [{ "role": "user", "content": "hi" }] })
+            .to_string(),
+    )
+    .expect("chat");
+    assert_eq!(resp.status, 200);
+    // The hub asked the remote box to load it...
+    let loads = remote.state.lock().unwrap().loads.clone();
+    assert_eq!(loads.len(), 1);
+    assert_eq!(loads[0]["model"], json!(REMOTE_MODEL));
+    // ...and only then forwarded the chat, which passes through untouched.
+    let last = remote
+        .state
+        .lock()
+        .unwrap()
+        .last_chat
+        .clone()
+        .expect("chat forwarded");
+    assert_eq!(last["model"], json!(REMOTE_MODEL));
+    assert_eq!(resp.json()["model"], json!(REMOTE_MODEL));
+}

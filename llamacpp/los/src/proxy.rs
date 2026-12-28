@@ -418,6 +418,58 @@ fn alias_card(decision: &Decision, id: &str, upstream: &str, config_value: &Valu
     })
 }
 
+/// Load a model on a remote box and wait for it (remote-los-federation): the
+/// hub forwards the load to the serving box's :7080 -- its los applies its own
+/// gate and GTT rules -- then polls that box's /v1/peers until the model is
+/// routable. Same shape as the local default load: LOAD_WAIT deadline, LOAD_POLL
+/// cadence. Err is the 503 the client gets.
+fn load_remote_wait(serve: &remotes::Serve) -> Result<(), String> {
+    let body = json!({"model": serve.id}).to_string();
+    // A non-2xx is NOT an error: an already-loading or already-resident model
+    // still ends up loaded.
+    let _ = http::request(
+        "POST",
+        &format!("{}/models/load", serve.url),
+        Some(&body),
+        Duration::from_secs(10),
+    );
+    let deadline = Instant::now() + LOAD_WAIT;
+    while Instant::now() < deadline {
+        std::thread::sleep(LOAD_POLL);
+        let state = remote_state(&serve.url, &serve.id).unwrap_or_default();
+        if router::is_routable(&state) {
+            return Ok(());
+        }
+        if state == "failed" {
+            return Err(format!(
+                "{} failed to load on {}; check: los load {}",
+                serve.id,
+                serve.label(),
+                serve.id
+            ));
+        }
+    }
+    Err(format!(
+        "timed out waiting for {} to load on {}",
+        serve.id,
+        serve.label()
+    ))
+}
+
+/// The state of `id` on a remote box, read fresh from its /v1/peers. None when
+/// the box does not answer: the caller treats it as "not yet routable".
+fn remote_state(url: &str, id: &str) -> Option<String> {
+    let resp = http::request("GET", &format!("{url}/v1/peers"), None, Duration::from_secs(5)).ok()?;
+    let v: Value = serde_json::from_str(&resp.body).ok()?;
+    v["models"]
+        .as_array()?
+        .iter()
+        .find(|m| m["id"] == json!(id))?
+        .get("state")?
+        .as_str()
+        .map(|s| s.to_string())
+}
+
 /// A concrete model card for the merged pool (remote-los-federation): the
 /// router-shaped card -- status + architecture, the shape llamacpp-sync
 /// requires of every card it reads -- plus the `peer` field naming the box
@@ -1186,6 +1238,20 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
             let pool = proxy.merged_pool(&models);
             match pool.iter().find(|serve| serve.id == *a) {
                 Some(serve) => {
+                    // A remote model that is not loaded: load it on its box
+                    // first and wait, then forward. The local path is
+                    // untouched -- a local request stays byte-for-byte today's
+                    // path (the local router auto-loads), and tiers never load.
+                    if serve.peer.is_some()
+                        && !router::is_routable(&serve.state)
+                        && let Err(msg) = load_remote_wait(&serve)
+                    {
+                        write_json(stream, 503, &error_body(&msg, None)).map_err(io_fail)?;
+                        return Err(Failed {
+                            status: 503,
+                            note: "load failed".into(),
+                        });
+                    }
                     let base = if serve.peer.is_none() {
                         proxy.upstream.clone()
                     } else {
