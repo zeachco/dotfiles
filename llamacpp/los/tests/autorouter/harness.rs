@@ -170,6 +170,27 @@ fn handle_conn(sock: &mut TcpStream, state: &Arc<Mutex<FakeState>>) {
                 let out = json!({ "object": "list", "data": st.models.clone() });
                 return write_json(sock, 200, &out);
             }
+            ("GET", "/v1/peers") => {
+                // The los peer-exchange shape: this fake stands in for a
+                // federated los box, so it serves its models as
+                // {id, state, architecture, context_length} -- the fields the
+                // hub's poller reads. state comes from the router card's status.
+                let models: Vec<Value> = st
+                    .models
+                    .iter()
+                    .map(|c| {
+                        json!({
+                            "id": c["id"],
+                            "state": c["status"]["value"],
+                            "architecture": c["architecture"],
+                            "context_length": c["context_length"],
+                        })
+                    })
+                    .collect();
+                let out =
+                    json!({ "name": "peer", "up": true, "models": models, "free_gtt": null });
+                return write_json(sock, 200, &out);
+            }
             ("GET", "/health") => return write_json(sock, 200, &json!({ "status": "ok" })),
             ("GET", "/slots") => {
                 let out = st.busy.clone();
