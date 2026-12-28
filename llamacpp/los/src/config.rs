@@ -37,6 +37,14 @@ pub fn is_mac() -> bool {
     cfg!(target_os = "macos")
 }
 
+/// Termux on Android. $PREFIX points inside the Termux container
+/// (/data/data/com.termux/files/usr), which no other supported box sets.
+pub fn is_termux() -> bool {
+    std::env::var("PREFIX")
+        .map(|p| p.contains("com.termux"))
+        .unwrap_or(false)
+}
+
 /// The router base URL. Same default as every caller had: http://127.0.0.1:7070.
 pub fn router_url() -> String {
     std::env::var("LOS_URL").unwrap_or_else(|_| "http://127.0.0.1:7070".into())
@@ -68,12 +76,24 @@ pub fn uid() -> u32 {
     }
 }
 
+/// The platform's llamacpp subdirectory: osx on the Mac, termux on the phone,
+/// archlinux everywhere else (the desktop is the default box).
+fn platform_dir() -> &'static str {
+    if is_mac() {
+        "osx"
+    } else if is_termux() {
+        "termux"
+    } else {
+        "archlinux"
+    }
+}
+
 /// The preset ini each box's router runs with (llamacpp/archlinux/models.ini,
-/// llamacpp/osx/osx.ini). `los check` diffs its sections against the live ids.
+/// llamacpp/osx/osx.ini, llamacpp/termux/models.ini). `los check` diffs its
+/// sections against the live ids.
 pub fn preset_ini() -> PathBuf {
-    let dir = if is_mac() { "osx" } else { "archlinux" };
     let name = if is_mac() { "osx.ini" } else { "models.ini" };
-    dot_dir().join("llamacpp").join(dir).join(name)
+    dot_dir().join("llamacpp").join(platform_dir()).join(name)
 }
 
 /// Remove a model's section from the preset ini: the `[id]` header and its
@@ -127,11 +147,12 @@ fn remove_preset_section_in(path: &Path, id: &str) -> Result<bool, String> {
 
 /// The startup profile: the baseline roles (thinking / classifier / summary) the
 /// daemon replays when the router comes up empty. Arch only in practice; the file
-/// simply does not exist on the Mac, and a missing profile is a no-op, not an error.
+/// simply does not exist on the Mac or the phone, and a missing profile is a
+/// no-op, not an error.
 pub fn profile_ini() -> PathBuf {
     dot_dir()
         .join("llamacpp")
-        .join("archlinux")
+        .join(platform_dir())
         .join("startup-profile.ini")
 }
 

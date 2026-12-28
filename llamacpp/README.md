@@ -1,7 +1,8 @@
 # llamacpp/
 
-Local model serving. Only two machines in this repo run local models — an Apple Silicon Mac
-(Metal, unified memory) and the Strix Halo desktop (Vulkan, 128 GiB unified memory) — and
+Local model serving. Three machines in this repo run local models — an Apple Silicon Mac
+(Metal, unified memory), the Strix Halo desktop (Vulkan, 128 GiB unified memory) and the
+Termux phone (CPU, small models only) — and
 `shared/_hw-gate.sh` is the single place that decision is made, so no other host that runs
 `dotfiles_update` installs llama.cpp, installs a router service, or rebuilds anything.
 
@@ -13,6 +14,7 @@ Local model serving. Only two machines in this repo run local models — an Appl
 | `los/`            | The los daemon + TUI in Rust (the `los` binary): watches the router, keeps the resident snapshot + measured footprints, replays them when the router comes up empty, feeds herdr, serves the control API and the request path on :7080 (the `auto` alias, the slot leases, the request log — see [The request path](#the-request-path-7080)), and is the whole control surface (`los`, `los load`, `los drain`, …). Its `addons/` folder carries the hardware-feedback addons (the Framework keyboard-LED ring, issue #5). Spec: [specs/los.md](../specs/los.md), addons: `los/addons/README.md` |
 | `osx/`            | `setup.sh` (brew install + launchd user agent + wired-memory cap daemon), `osx.ini` presets, `install*.sh` + plist templates, `fetch-models-osx.sh` (opt-in via `LOS_FETCH_MODELS=1`), `update.sh` (build sync) |
 | `archlinux/`      | `setup.sh` (installs the router unit), `llama-router.service` template, `models.ini` presets, `startup-profile.ini` (the thinking / classifier / summary baseline loaded on every router start), `fetch-models.sh`, `install.sh` (also retires the pre-2026-11-06 tier units and migrates `~/models/{light,heavy,cheap}` into `~/models/llama`), `update.sh` (checkout + Vulkan build sync, gated to the Strix Halo box) |
+| `termux/`         | `setup.sh` (builds llama.cpp CPU-only + los, installs the launcher), `llamacpp-termux` (start/stop/status the router :7070 + los :7080 pair — nohup + pidfiles, no systemd on Android), `models.ini` (phone-scale preset: c 16384, np 1, small models only) |
 
 Everything is invoked with literal `bash` (not `$SHELL`) because the setup scripts are run
 through the user's shell, which would ignore the shebangs.

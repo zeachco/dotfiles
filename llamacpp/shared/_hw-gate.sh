@@ -1,12 +1,13 @@
 # shellcheck shell=bash
 # Hardware gate for the llama.cpp setup. SOURCED, not executed.
 #
-# Only two machines in this repo run local models: the Apple Silicon Mac (Metal,
-# unified memory) and the Strix Halo desktop (Vulkan, 128 GiB unified memory).
-# Every other host that runs `dotfiles_update` -- Intel Macs, x86 laptops, Termux,
-# a bare Arch server -- has no business brew-installing llama.cpp, installing a
-# router service, or spending 32 cores on a rebuild. These predicates are the one
-# place that decision is made, so the Mac and the Arch box cannot drift apart.
+# Only three machines in this repo run local models: the Apple Silicon Mac (Metal,
+# unified memory), the Strix Halo desktop (Vulkan, 128 GiB unified memory) and the
+# Termux phone (CPU, small models only). Every other host that runs
+# `dotfiles_update` -- Intel Macs, x86 laptops, a bare Arch server -- has no
+# business brew-installing llama.cpp, installing a router service, or spending 32
+# cores on a rebuild. These predicates are the one place that decision is made, so
+# the Mac and the Arch box cannot drift apart.
 #
 # PORTABILITY: macOS ships bash 3.2.57 with no Homebrew bash, so nothing here may
 # use associative arrays, ${var,,}, mapfile/readarray or globstar.
@@ -51,4 +52,11 @@ is_apple_silicon() {
 is_ryzen_ai_max() {
   [[ -r /proc/cpuinfo ]] || return 1
   grep -qi "ryzen ai max" /proc/cpuinfo 2>/dev/null
+}
+
+# Termux on Android. $PREFIX points inside the Termux container
+# (/data/data/com.termux/files/usr); no other supported box sets it. The phone
+# runs small models on the CPU only -- see llamacpp/termux/.
+is_termux() {
+  [[ -n "${PREFIX:-}" && "$PREFIX" == *com.termux* ]]
 }

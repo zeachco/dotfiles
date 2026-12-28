@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# llamacpp-termux -- start/stop/status the phone's llama.cpp stack.
+#
+# No systemd on Android, so this is nohup + pidfiles under
+# ~/.local/state/llamacpp-termux/. Two processes, in order:
+#
+#   :7070  llama-server in router mode (models dir + preset, no autoload)
+#   :7080  los daemon in front of it (the `auto` alias, slot leases)
+#
+# Both bind loopback by default. Set LLAMACPP_TERMUX_HOST=0.0.0.0 to expose
+# them on the LAN (then the phone is a server like the Arch box).
+#
+# Usage: llamacpp-termux start|stop|status|restart
+set -u
+
+LLAMA_SERVER="${LLAMA_SERVER:-$HOME/llama.cpp/build/bin/llama-server}"
+LOS="${LOS:-$HOME/.local/bin/los}"
+DOT_DIR="${DOT_DIR:-$HOME/dotfiles}"
+PRESET="$DOT_DIR/llamacpp/termux/models.ini"
+MODELS_DIR="${MODELS_DIR:-$HOME/models/llama}"
+HOST="${LLAMACPP_TERMUX_HOST:-127.0.0.1}"
+ROUTER_PORT=7070
+AUTO_PORT=7080
+STATE_DIR="$HOME/.local/state/llamacpp-termux"
+ROUTER_PID="$STATE_DIR/router.pid"
+LOS_PID="$STATE_DIR/los.pid"
+
+up() { curl -sf -o /dev/null --max-time 2 "http://$HOST:$1/health"; }
+
+alive() { [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; }
+
+start_router() {
+  if up "$ROUTER_PORT"; then echo "router: already up (:7070)"; return 0; fi
+  [ -x "$LLAMA_SERVER" ] || { echo "llamacpp-termux: no llama-server at $LLAMA_SERVER (run setup.sh)"; exit 1; }
+  [ -f "$PRESET" ] || { echo "llamacpp-termux: no preset at $PRESET"; exit 1; }
+  mkdir -p "$MODELS_DIR" "$STATE_DIR"
+  # setsid: its own session, so the daemon survives this shell ending (a
+  # killed command tree must not take the server down with it).
+  setsid nohup "$LLAMA_SERVER" \
+    --models-dir "$MODELS_DIR" \
+    --models-preset "$PRESET" \
+    --no-models-autoload \
+    --metrics \
+    --host "$HOST" --port "$ROUTER_PORT" \
+    -to 3600 \
+    >"$STATE_DIR/router.log" 2>&1 &
+  echo $! >"$ROUTER_PID"
+  local i
+  for i in $(seq 1 30); do up "$ROUTER_PORT" && break; sleep 1; done
+  up "$ROUTER_PORT" || { echo "llamacpp-termux: router did not come up; see $STATE_DIR/router.log"; exit 1; }
+  echo "router: up on :$ROUTER_PORT (models: $MODELS_DIR)"
+}
+
+start_los() {
+  if up "$AUTO_PORT"; then echo "los: already up (:7080)"; return 0; fi
+  [ -x "$LOS" ] || { echo "llamacpp-termux: no los at $LOS (run setup.sh)"; exit 1; }
+  mkdir -p "$STATE_DIR"
+  setsid nohup "$LOS" daemon >"$STATE_DIR/los.log" 2>&1 &
+  echo $! >"$LOS_PID"
+  local i
+  for i in $(seq 1 30); do up "$AUTO_PORT" && break; sleep 1; done
+  up "$AUTO_PORT" || { echo "llamacpp-termux: los did not come up; see $STATE_DIR/los.log"; exit 1; }
+  echo "los: up on :$AUTO_PORT (auto alias, slot leases)"
+}
+
+stop_los() {
+  if alive "$LOS_PID"; then
+    kill "$(cat "$LOS_PID")" 2>/dev/null
+  fi
+  pkill -f 'los daemon' 2>/dev/null
+  rm -f "$LOS_PID"
+  echo "los: stopped"
+}
+
+stop_router() {
+  if alive "$ROUTER_PID"; then
+    kill "$(cat "$ROUTER_PID")" 2>/dev/null
+  fi
+  # Router mode forks a child per loaded model; make sure none survive.
+  pkill -f "llama-server.*--models-dir $MODELS_DIR" 2>/dev/null
+  rm -f "$ROUTER_PID"
+  echo "router: stopped"
+}
+
+status() {
+  if up "$ROUTER_PORT"; then echo "router: up (:7070)"; else echo "router: DOWN"; fi
+  if up "$AUTO_PORT"; then echo "los: up (:7080)"; else echo "los: DOWN"; fi
+  if up "$AUTO_PORT"; then "$LOS" status --line 2>/dev/null || true; fi
+}
+
+case "${1:-}" in
+  start)   start_router; start_los ;;
+  stop)    stop_los; stop_router ;;
+  restart) stop_los; stop_router; sleep 1; start_router; start_los ;;
+  status)  status ;;
+  *) echo "usage: llamacpp-termux start|stop|status|restart" >&2; exit 2 ;;
+esac
