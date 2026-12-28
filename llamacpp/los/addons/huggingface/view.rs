@@ -121,11 +121,12 @@ pub fn details(repo: &str) -> Result<Selection, String> {
         .map_err(|e| format!("bad huggingface details reply: {e}"))
 }
 
-pub fn download(repo: &str) -> Result<Job, String> {
-    let v = call(
-        json!({"op": "huggingface", "action": "download", "repo": repo}),
-        START_TIMEOUT,
-    )?;
+pub fn download(repo: &str, preset: Option<&str>) -> Result<Job, String> {
+    let mut req = json!({"op": "huggingface", "action": "download", "repo": repo});
+    if let Some(name) = preset {
+        req["preset"] = json!(name);
+    }
+    let v = call(req, START_TIMEOUT)?;
     serde_json::from_value(v.get("job").cloned().unwrap_or(json!(null)))
         .map_err(|e| format!("bad huggingface download reply: {e}"))
 }

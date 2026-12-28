@@ -49,6 +49,9 @@ use std::io::Write;
 // rows in the model list and the download confirmation.
 #[cfg(feature = "huggingface")]
 use crate::addons::huggingface::view as hf;
+#[cfg(feature = "huggingface")]
+#[allow(unused_imports)]
+use crate::model_presets::PresetKind;
 
 static GRN: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Green));
 static YEL: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Yellow));
@@ -176,9 +179,36 @@ enum Confirm {
         plan: router::LoadPlan,
     },
     /// The huggingface download confirmation: the fetched plan (the chosen
-    /// quant, its files, the recommended context, the destination).
+    /// quant, its files, the recommended context, the destination) and the
+    /// preset picker cursor (model_presets options, recommended first).
     #[cfg(feature = "huggingface")]
-    HfDownload(Box<hf::Selection>),
+    HfDownload(Box<HfDownloadConfirm>),
+}
+
+/// The huggingface download popup's state: the plan and which preset option
+/// the cursor is on. A plan without presets (the GGUF header could not be
+/// read) shows the HF recommended context instead of the picker.
+#[cfg(feature = "huggingface")]
+struct HfDownloadConfirm {
+    plan: hf::Selection,
+    sel: usize,
+}
+
+#[cfg(feature = "huggingface")]
+impl HfDownloadConfirm {
+    fn new(plan: hf::Selection) -> HfDownloadConfirm {
+        let sel = plan
+            .presets
+            .iter()
+            .position(|o| o.recommended)
+            .unwrap_or(0);
+        HfDownloadConfirm { plan, sel }
+    }
+
+    /// The chosen preset kind, as the API names it (None for the fallback).
+    fn kind(&self) -> Option<&'static str> {
+        self.plan.presets.get(self.sel).map(|o| o.kind.name())
+    }
 }
 
 /// One entry of the ^P command palette: every command the TUI has, with its
@@ -589,7 +619,7 @@ impl App {
         }
         if let Some(plan) = self.hf.plans.get(&repo).cloned() {
             self.status.clear();
-            self.confirm = Some(Confirm::HfDownload(Box::new(plan)));
+            self.confirm = Some(Confirm::HfDownload(Box::new(HfDownloadConfirm::new(plan))));
         } else {
             self.hf.want_confirm = Some(repo.clone());
             self.ensure_hf_details(&repo);
@@ -600,12 +630,14 @@ impl App {
     /// Start the download after the confirmation: the daemon runs the job on
     /// its own thread, the TUI polls the job for progress in the row badge.
     #[cfg(feature = "huggingface")]
-    fn run_hf_download(&mut self, plan: hf::Selection) {
+    fn run_hf_download(&mut self, confirm: HfDownloadConfirm) {
+        let kind = confirm.kind();
+        let plan = confirm.plan;
         self.status = format!("starting the {} download...", plan.id);
         let repo = plan.repo.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let result = hf::download(&repo);
+            let result = hf::download(&repo, kind);
             let _ = tx.send(Msg::HfStarted { result });
         });
     }
@@ -1095,7 +1127,9 @@ impl App {
                             {
                                 self.hf.want_confirm = None;
                                 self.status.clear();
-                                self.confirm = Some(Confirm::HfDownload(Box::new(plan)));
+                                self.confirm = Some(Confirm::HfDownload(Box::new(
+                                    HfDownloadConfirm::new(plan),
+                                )));
                             }
                         }
                         Err(e) => {
@@ -2308,6 +2342,122 @@ fn draw_menu(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_stateful_widget(list, popup, &mut state);
 }
 
+/// The huggingface download popup's lines: the repo, the chosen quant, the
+/// files and destination, and the preset picker (model_presets options with
+/// the cursor on one), or the HF recommended context when no preset options
+/// could be advised. Returns (title, hint, lines) for draw_confirm.
+#[cfg(feature = "huggingface")]
+fn hf_confirm_lines(c: &HfDownloadConfirm) -> (String, &'static str, Vec<String>) {
+    let plan = &c.plan;
+    let mut lines = vec![
+        format!("Download {} from huggingface?", plan.repo),
+        String::new(),
+        format!(
+            "quant {}  ·  {}  ·  {}",
+            if plan.quant.is_empty() {
+                "-"
+            } else {
+                plan.quant.as_str()
+            },
+            hf::files_summary(plan),
+            gib(plan.total_bytes)
+        ),
+    ];
+    for f in plan.files.iter().take(4) {
+        lines.push(format!("  {}  {}", hf::file_name(&f.path), gib(f.size)));
+    }
+    if plan.files.len() > 4 {
+        lines.push(format!("  ... {} more", plan.files.len() - 4));
+    }
+    lines.push(format!("Destination: {}", plan.dest_display));
+    if plan.already_on_disk {
+        lines.push("Already on disk: complete files are skipped.".to_string());
+    }
+    if plan.presets.is_empty() {
+        if let Some(ctx) = plan.context_length {
+            lines.push(format!(
+                "Recommended context: {}",
+                hf::ctx_line(ctx, hf::preset_np())
+            ));
+        }
+        if let Some(arch) = &plan.architecture {
+            lines.push(format!("Architecture: {arch}"));
+        }
+        lines.push(String::new());
+        lines.push("Writes the [id] section with that context to models.ini,".to_string());
+        lines.push(
+            "records provenance, adds the fetch recipe, and reloads the router.".to_string(),
+        );
+        return (
+            format!(" download {} ", plan.id),
+            " enter download · esc keep ",
+            lines,
+        );
+    }
+    lines.push(String::new());
+    lines.push("Configuration (up/down picks, saved as the [id] preset):".to_string());
+    for (i, o) in plan.presets.iter().enumerate() {
+        let mark = if i == c.sel { "▶" } else { " " };
+        let rec = if o.recommended { " *" } else { "" };
+        lines.push(format!(
+            "{mark} {:<26} c {:<8} np {:<2} ~{}{rec}",
+            o.title,
+            o.context,
+            o.slots,
+            gib(o.est_bytes)
+        ));
+    }
+    let opt = &plan.presets[c.sel.min(plan.presets.len() - 1)];
+    lines.push(String::new());
+    lines.push(format!(
+        "per slot: {} tokens  ·  KV {}  ·  est. {}",
+        opt.per_slot,
+        gib(opt.kv_bytes),
+        gib(opt.est_bytes)
+    ));
+    let verdict = if !opt.fits_total {
+        format!(
+            "does not fit the box: {} short",
+            gib(opt.short_bytes)
+        )
+    } else if opt.fits_free {
+        "fits the memory free now".to_string()
+    } else {
+        format!("fits after unloading {}", gib(opt.needs_unload))
+    };
+    lines.push(verdict);
+    for chunk in wrap_text(&opt.note, 62) {
+        lines.push(chunk);
+    }
+    lines.push(String::new());
+    lines.push("Records provenance and reloads the router.".to_string());
+    (
+        format!(" download {} ", plan.id),
+        " up/down preset · enter download · esc keep ",
+        lines,
+    )
+}
+
+/// Wrap one text into lines of at most `width` characters on word boundaries.
+#[cfg(feature = "huggingface")]
+fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > width {
+            out.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        out.push(line);
+    }
+    out
+}
+
 /// The delete confirmation: what goes, how much disk it frees, and what stays
 /// behind. Modal like the menu -- the event loop gives it every key until
 /// enter deletes or esc keeps.
@@ -2360,52 +2510,7 @@ fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
             )
         }
         #[cfg(feature = "huggingface")]
-        Confirm::HfDownload(plan) => {
-            let mut lines = vec![
-                format!("Download {} from huggingface?", plan.repo),
-                String::new(),
-                format!(
-                    "quant {}  ·  {}  ·  {}",
-                    if plan.quant.is_empty() {
-                        "-"
-                    } else {
-                        plan.quant.as_str()
-                    },
-                    hf::files_summary(plan),
-                    gib(plan.total_bytes)
-                ),
-            ];
-            for f in plan.files.iter().take(6) {
-                lines.push(format!("  {}  {}", hf::file_name(&f.path), gib(f.size)));
-            }
-            if plan.files.len() > 6 {
-                lines.push(format!("  ... {} more", plan.files.len() - 6));
-            }
-            lines.push(String::new());
-            lines.push(format!("Destination: {}", plan.dest_display));
-            if let Some(c) = plan.context_length {
-                lines.push(format!(
-                    "Recommended context: {}",
-                    hf::ctx_line(c, hf::preset_np())
-                ));
-            }
-            if let Some(a) = &plan.architecture {
-                lines.push(format!("Architecture: {a}"));
-            }
-            if plan.already_on_disk {
-                lines.push("Already on disk: complete files are skipped.".to_string());
-            }
-            lines.push(String::new());
-            lines.push("Writes the [id] section with that context to models.ini,".to_string());
-            lines.push(
-                "records provenance, adds the fetch recipe, and reloads the router.".to_string(),
-            );
-            (
-                format!(" download {} ", plan.id),
-                " enter download · esc keep ",
-                lines,
-            )
-        }
+        Confirm::HfDownload(c) => hf_confirm_lines(c),
     };
     // Two cells for the borders plus the bottom title; centered() clamps to
     // the screen, and Wrap folds the long model path inside it.
@@ -2658,6 +2763,24 @@ fn preview_hf(app: &App, hit: &hf::Hit) -> Vec<Line<'static>> {
             );
             kv(&mut out, "id", plan.id.clone());
             kv(&mut out, "dest", plan.dest_display.clone());
+            if let Some(rec) = plan
+                .presets
+                .iter()
+                .find(|o| o.recommended)
+                .or_else(|| plan.presets.first())
+            {
+                kv(
+                    &mut out,
+                    "preset",
+                    format!(
+                        "{} · c {} · np {} · ~{}",
+                        rec.title,
+                        rec.context,
+                        rec.slots,
+                        gib(rec.est_bytes)
+                    ),
+                );
+            }
             if plan.already_on_disk {
                 out.push(Line::from(Span::styled("  already on disk", *YEL)));
             }
@@ -3312,9 +3435,23 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                         app.run_unload_and_load(target, plan)
                     }
                     #[cfg(feature = "huggingface")]
-                    Some(Confirm::HfDownload(plan)) => app.run_hf_download(*plan),
+                    Some(Confirm::HfDownload(c)) => app.run_hf_download(*c),
                     None => {}
                 },
+                // The download popup's preset picker: up/down moves the
+                // cursor across the advised options.
+                #[cfg(feature = "huggingface")]
+                KeyCode::Up | KeyCode::Down | KeyCode::Char('k') | KeyCode::Char('j') => {
+                    if let Some(Confirm::HfDownload(c)) = app.confirm.as_mut() {
+                        let n = c.plan.presets.len();
+                        if n > 0 {
+                            match key.code {
+                                KeyCode::Up | KeyCode::Char('k') => c.sel = c.sel.saturating_sub(1),
+                                _ => c.sel = (c.sel + 1).min(n - 1),
+                            }
+                        }
+                    }
+                }
                 _ => {}
             }
             continue;
@@ -3763,6 +3900,77 @@ mod tests {
         // A different long filter hides the stale hits too.
         app.filter = "gemma".into();
         assert!(app.rows().iter().all(|r| r.remote.is_none()));
+    }
+
+    #[cfg(feature = "huggingface")]
+    #[test]
+    fn the_hf_download_popup_offers_the_preset_options_and_starts_on_the_recommended() {
+        use crate::model_presets::{
+            self, ModelClass, ModelProfile, Overhead, Preset, Resources,
+        };
+        let meta = model_presets::GgufMeta {
+            arch: "qwen4exp".into(),
+            block_count: 40,
+            context_length: Some(1048576),
+            head_count_kv: Some(2),
+            key_length: Some(256),
+            value_length: Some(256),
+            full_attention_interval: Some(4),
+            ..Default::default()
+        };
+        let weights = 31u64 << 30;
+        let res = Resources {
+            total: 126 << 30,
+            free: 100 << 30,
+            desktop_reserve: 16 << 30,
+        };
+        let class = model_presets::models::classify(&meta.arch, weights, res.total);
+        assert_eq!(class, ModelClass::Primary);
+        let defaults = model_presets::models::defaults_for(&meta.arch, "m", class, res.total);
+        let profile = ModelProfile::build("m", weights, None, &meta, class);
+        let presets = model_presets::advise(&profile, &defaults, &res, &Overhead::default());
+        let plan = hf::Selection {
+            repo: "ggml-org/Qwen4-35B-A3B-GGUF".into(),
+            id: "Qwen4-35B-A3B-Q4_K_M".into(),
+            quant: "Q4_K_M".into(),
+            total_bytes: weights,
+            dest: "/tmp/models".into(),
+            dest_display: "~/models/llama/Qwen4-35B-A3B-Q4_K_M".into(),
+            presets,
+            ..Default::default()
+        };
+        let confirm = HfDownloadConfirm::new(plan);
+        assert_eq!(confirm.kind(), Some("parallel"), "starts on the recommended option");
+        let (title, hint, lines) = hf_confirm_lines(&confirm);
+        assert!(title.contains("download Qwen4-35B-A3B-Q4_K_M"));
+        assert!(hint.contains("up/down preset"));
+        let text = lines.join("\n");
+        assert!(text.contains("single fast slot"), "{text}");
+        assert!(text.contains("parallel slots (6)"), "{text}");
+        assert!(text.contains("share the box"), "{text}");
+        assert!(text.contains("▶ parallel slots"), "the cursor marks the selected option: {text}");
+        assert!(text.contains("per slot:"), "{text}");
+        assert!(text.contains("fits the memory free now"), "{text}");
+
+        // Moving the cursor switches the variant that is downloaded and shown.
+        let mut moved = confirm;
+        moved.sel = 0;
+        assert_eq!(moved.kind(), Some("single"));
+        let text = hf_confirm_lines(&moved).2.join("\n");
+        assert!(text.contains("▶ single fast slot"), "{text}");
+
+        // A plan with no preset options keeps the HF fallback popup.
+        let fallback = HfDownloadConfirm::new(hf::Selection {
+            repo: "r/x".into(),
+            id: "x".into(),
+            context_length: Some(8192),
+            ..Default::default()
+        });
+        assert_eq!(fallback.kind(), None);
+        let (_, hint, lines) = hf_confirm_lines(&fallback);
+        assert_eq!(hint, " enter download · esc keep ");
+        assert!(lines.join("\n").contains("Recommended context: 8192 tokens"));
+        let _ = Preset::base();
     }
 
     #[test]

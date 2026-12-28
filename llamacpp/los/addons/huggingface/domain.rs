@@ -65,8 +65,16 @@ pub struct Selection {
     /// The same path with `~` for the home directory, for display.
     pub dest_display: String,
     pub already_on_disk: bool,
-    /// The models.ini section text; empty when the repo carries no context.
+    /// The models.ini section text fallback (HF's bare recommended context):
+    /// used when the GGUF header could not be read and no preset options
+    /// were advised. Empty when the repo carries no context.
     pub section: String,
+    /// The preset options the wizard offers, from the box's live memory
+    /// budget and the model's GGUF header (model_presets::advise). Empty
+    /// when the header could not be read: the popup then falls back to the
+    /// HF recommended context.
+    #[serde(default)]
+    pub presets: Vec<crate::model_presets::PresetOption>,
 }
 
 /// One download job: the running one or the last settled one.
@@ -540,6 +548,7 @@ pub fn select(details: &Details, models_dir: &Path, home: &Path) -> Result<Selec
         dest_display: tilde_path(&dest, home),
         already_on_disk: false,
         section,
+        presets: Vec::new(),
     })
 }
 

@@ -541,7 +541,8 @@ pub fn advise(
     let usable_total = res.total.saturating_sub(reserve);
     let usable_free = res.free.saturating_sub(reserve);
     let known = res.known();
-    let floor = 4096u64;
+    // The floor is never above the model's own trained context.
+    let floor = 4096u64.min(profile.native_ctx).max(1);
 
     let mut out: Vec<PresetOption> = Vec::new();
     let mut push_option = |kind: PresetKind, slots: u32, context: u64, title: String, note: String| {

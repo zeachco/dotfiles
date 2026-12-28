@@ -1233,7 +1233,13 @@ pub fn huggingface(args: &[String]) -> i32 {
             Err(c) => return c,
         },
         "download" => match repo_arg(args) {
-            Ok(repo) => json!({"op": "huggingface", "action": "download", "repo": repo}),
+            Ok(repo) => {
+                let mut req = json!({"op": "huggingface", "action": "download", "repo": repo});
+                if let Some(preset) = args.get(2).filter(|s| !s.is_empty()) {
+                    req["preset"] = json!(preset);
+                }
+                req
+            }
             Err(c) => return c,
         },
         "cancel" => json!({"op": "huggingface", "action": "cancel"}),
@@ -1307,6 +1313,39 @@ pub fn huggingface(args: &[String]) -> i32 {
                 .unwrap_or(false);
             if on_disk {
                 println!("already on disk");
+            }
+            let presets = p
+                .get("presets")
+                .and_then(|x| x.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if !presets.is_empty() {
+                println!("presets (schedule: los huggingface download <repo> <kind>):");
+                for o in &presets {
+                    let kind = o.get("kind").and_then(|x| x.as_str()).unwrap_or("?");
+                    let title = o.get("title").and_then(|x| x.as_str()).unwrap_or(kind);
+                    let rec = if o
+                        .get("recommended")
+                        .and_then(|x| x.as_bool())
+                        .unwrap_or(false)
+                    {
+                        " *"
+                    } else {
+                        ""
+                    };
+                    let c = o.get("context").and_then(|x| x.as_u64()).unwrap_or(0);
+                    let np = o.get("slots").and_then(|x| x.as_u64()).unwrap_or(0);
+                    let per = o.get("per_slot").and_then(|x| x.as_u64()).unwrap_or(0);
+                    let est = o.get("est_bytes").and_then(|x| x.as_u64()).unwrap_or(0);
+                    println!("  {kind:<8} {title}{rec}");
+                    println!(
+                        "           c {c}  np {np}  per slot {per}  est. {}",
+                        fmt::gib(est)
+                    );
+                    if let Some(note) = o.get("note").and_then(|x| x.as_str()) {
+                        println!("           {note}");
+                    }
+                }
             }
         }
         "download" => {

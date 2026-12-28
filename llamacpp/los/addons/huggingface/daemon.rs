@@ -16,12 +16,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::addons::HardwareAddon;
+use crate::model_presets::{self, ModelProfile, Overhead, PresetKind, Resources};
 use crate::{api, config, router};
 
 use super::domain::{self, Job, Selection};
 
 /// How long one HuggingFace API call may take.
 const API_MAX_SECS: &str = "15";
+/// The GGUF header prefix read for the KV estimate: the metadata keys sit
+/// before the tokenizer arrays, well inside the first 256 KiB.
+const HEAD_RANGE: &str = "0-262143";
 /// How often the download poll reads the output file's size.
 const PROGRESS_POLL: Duration = Duration::from_millis(200);
 
@@ -78,27 +82,41 @@ impl HuggingFaceAddon {
     }
 
     /// One repo's download plan: the GGUF metadata (recommended context and
-    /// architecture), the chosen quant, its files, the destination.
+    /// architecture), the chosen quant, its files, the destination, and the
+    /// preset options the wizard offers from the box's live budget.
     fn api_details(&self, req: &Value) -> Value {
         let repo = match repo_arg(req) {
             Ok(r) => r,
             Err(e) => return api::error_reply(e),
         };
-        match plan_for(&repo) {
-            Ok(mut plan) => {
-                plan.already_on_disk = already_on_disk(&plan);
-                json!({"ok": true, "plan": plan})
+        match prepare(&repo, None) {
+            Ok(mut prepared) => {
+                prepared.plan.already_on_disk = already_on_disk(&prepared.plan);
+                json!({"ok": true, "plan": prepared.plan})
             }
             Err(e) => api::error_reply(e),
         }
     }
 
     /// Start one download job on a thread of its own; the reply carries the
-    /// fresh job at once and the TUI polls `job` for progress.
+    /// fresh job at once and the TUI polls `job` for progress. `preset` names
+    /// the wizard option to write as the model's section (single | parallel |
+    /// share); absent, the advisor's recommended option stands.
     fn api_download(&self, req: &Value) -> Value {
         let repo = match repo_arg(req) {
             Ok(r) => r,
             Err(e) => return api::error_reply(e),
+        };
+        let kind = match req.get("preset").and_then(|v| v.as_str()) {
+            Some(name) => match PresetKind::from_name(name) {
+                Some(k) => Some(k),
+                None => {
+                    return api::error_reply(format!(
+                        "unknown preset '{name}' (single|parallel|share)"
+                    ));
+                }
+            },
+            None => None,
         };
         {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -133,7 +151,7 @@ impl HuggingFaceAddon {
         let state = self.state.clone();
         let cancel = self.cancel.clone();
         let r = repo.clone();
-        let handle = std::thread::spawn(move || run_job(&state, &cancel, &r));
+        let handle = std::thread::spawn(move || run_job(&state, &cancel, &r, kind));
         *self.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
         json!({"ok": true, "job": job})
     }
@@ -285,11 +303,90 @@ fn fetch_recipe_path() -> PathBuf {
         .join(name)
 }
 
-/// Fetch details and build the download plan for one repo.
-fn plan_for(repo: &str) -> Result<Selection, String> {
+/// A prepared download: the plan (with its preset options) and the models.ini
+/// section the chosen preset resolves to. `replace` says whether the writer
+/// replaces an existing section (a chosen preset does) or keeps it (the bare
+/// HF fallback, added only when the id has no section yet).
+struct Prepared {
+    plan: Selection,
+    section: String,
+    replace: bool,
+}
+
+/// The first main GGUF of a plan: the file the GGUF header is read from (for
+/// a sharded model, the 00001 shard, which carries the metadata).
+fn first_main_file(plan: &Selection) -> Option<&domain::FileEntry> {
+    plan.files.iter().find(|f| domain::is_main(&f.path))
+}
+
+/// Details, file selection, and the preset options: the GGUF header prefix
+/// gives the KV cost per token and the trained context, the live memory
+/// budget gives the fit. When the header cannot be read, the plan carries no
+/// presets and the HF recommended context is the fallback section.
+fn prepare(repo: &str, kind: Option<PresetKind>) -> Result<Prepared, String> {
     let body = curl_get(&domain::details_url(&endpoint(), repo))?;
     let details = domain::parse_details(repo, &body)?;
-    domain::select(&details, &models_dir(), &config::home())
+    let mut plan = domain::select(&details, &models_dir(), &config::home())?;
+    let res = Resources::live();
+    let overhead = Overhead::default();
+    if let Some(head) = first_main_file(&plan)
+        && let Ok(bytes) = curl_range(
+            &domain::file_url(&endpoint(), repo, &head.path),
+            HEAD_RANGE,
+        )
+    {
+        let meta = model_presets::gguf::parse_gguf(&bytes);
+        if !meta.arch.is_empty() {
+            let class = model_presets::models::classify(&meta.arch, plan.total_bytes, res.total);
+            let defaults =
+                model_presets::models::defaults_for(&meta.arch, &plan.id, class, res.total);
+            let profile =
+                ModelProfile::build(&plan.id, plan.total_bytes, plan.context_length, &meta, class);
+            plan.presets = model_presets::advise(&profile, &defaults, &res, &overhead);
+            if let Some(chosen) = model_presets::pick(&plan.presets, kind).cloned() {
+                let comment = model_presets::comment(&profile, &chosen, &overhead);
+                return Ok(Prepared {
+                    section: chosen.preset.section_text(&plan.id, &comment),
+                    plan,
+                    replace: true,
+                });
+            }
+        }
+    }
+    // Fallback: the HF recommended context alone, added only when missing.
+    Ok(Prepared {
+        section: plan.section.clone(),
+        plan,
+        replace: false,
+    })
+}
+
+/// One file's prefix over a byte range (the GGUF header on HuggingFace).
+/// `-L` follows the huggingface.co 302 to the CDN; `-s` keeps curl's
+/// redirect notice out of stderr.
+fn curl_range(url: &str, range: &str) -> Result<Vec<u8>, String> {
+    let out = Command::new("curl")
+        .args([
+            "-s",
+            "--fail",
+            "-L",
+            "--max-time",
+            API_MAX_SECS,
+            "-r",
+            range,
+            "--",
+        ])
+        .arg(url)
+        .output()
+        .map_err(|e| format!("curl: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "huggingface range request failed: {}",
+            err.trim()
+        ));
+    }
+    Ok(out.stdout)
 }
 
 /// Whether the plan's model file is already in place: a main GGUF in the
@@ -335,15 +432,23 @@ fn fail_job(state: &Arc<Mutex<State>>, msg: String) {
 // ---- the download job ------------------------------------------------------
 
 /// The job body: details, plan, one resumable curl per file, then the
-/// registration (provenance, ini section, fetch recipe, router reload).
-fn run_job(state: &Arc<Mutex<State>>, cancel: &Arc<AtomicBool>, repo: &str) {
-    let plan = match plan_for(repo) {
+/// registration (provenance, preset section, fetch recipe, router reload).
+fn run_job(
+    state: &Arc<Mutex<State>>,
+    cancel: &Arc<AtomicBool>,
+    repo: &str,
+    kind: Option<PresetKind>,
+) {
+    let prepared = match prepare(repo, kind) {
         Ok(p) => p,
         Err(e) => {
             fail_job(state, e);
             return;
         }
     };
+    let plan = prepared.plan;
+    let section = prepared.section;
+    let replace = prepared.replace;
     let dest = PathBuf::from(&plan.dest);
     if let Err(e) = std::fs::create_dir_all(&dest) {
         fail_job(state, format!("cannot create {}: {e}", dest.display()));
@@ -397,7 +502,7 @@ fn run_job(state: &Arc<Mutex<State>>, cancel: &Arc<AtomicBool>, repo: &str) {
     }
     update_job(state, |j| j.done_bytes = total);
     update_job(state, |j| j.phase = "registering".into());
-    let warnings = register(&plan);
+    let warnings = register(&plan, &section, replace);
     update_job(state, |j| {
         j.phase = "done".into();
         j.done_bytes = total;
@@ -479,7 +584,7 @@ fn download_one(
 /// After the files land: provenance rows, the preset ini section, the fetch
 /// recipe line, then a router reload. Every step is best effort; a failure
 /// comes back as a warning on the done job, never as a failed download.
-fn register(plan: &Selection) -> Vec<String> {
+fn register(plan: &Selection, section: &str, replace: bool) -> Vec<String> {
     let mut warnings: Vec<String> = Vec::new();
     let dest = PathBuf::from(&plan.dest);
 
@@ -507,18 +612,23 @@ fn register(plan: &Selection) -> Vec<String> {
         }
     }
 
-    // 2. the models.ini section with the recommended context, when missing.
-    if !plan.section.trim().is_empty() {
-        let path = config::preset_ini();
-        match std::fs::read_to_string(&path) {
-            Ok(old) => {
-                if let Some(new) = domain::ini_add_section(&old, &plan.id, &plan.section)
-                    && let Err(e) = write_atomic(&path, &new)
-                {
-                    warnings.push(format!("preset ini: {e}"));
-                }
-            }
-            Err(e) => warnings.push(format!("preset ini: {e}")),
+    // 2. the models.ini preset: a chosen preset replaces any existing
+    // section (the user picked it); the HF fallback is added only when the id
+    // has no section yet.
+    if !section.trim().is_empty() {
+        let res = if replace {
+            config::write_preset_section(&plan.id, section).map(|_| ())
+        } else {
+            let path = config::preset_ini();
+            std::fs::read_to_string(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|old| match domain::ini_add_section(&old, &plan.id, section) {
+                    Some(new) => write_atomic(&path, &new),
+                    None => Ok(()),
+                })
+        };
+        if let Err(e) = res {
+            warnings.push(format!("preset ini: {e}"));
         }
     }
 
