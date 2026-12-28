@@ -94,6 +94,11 @@ struct TierDecision {
     alias: String,
     target: Option<String>,
     card: Option<router::Model>,
+    /// The box that serves the target (remote-los-federation): None when no
+    /// member is resident, otherwise the merged-pool entry -- a remote member
+    /// carries its box's url, a local one the local router. The chat tier
+    /// branch forwards to it.
+    target_serve: Option<remotes::Serve>,
     members: Vec<String>,
     resident: Vec<String>,
     missing: Vec<String>,
@@ -282,7 +287,10 @@ impl Proxy {
     }
 
     /// One tier's decision: members = the tier minus the unlisted overrides;
-    /// the first resident member wins.
+    /// the first resident member wins. A member's state is read from the merged
+    /// pool, so a member may live on a remote box and the tier spans the whole
+    /// pool (remote-los-federation). Tiers never load: a member that is not
+    /// loaded on its box is `missing`, the user loads it (or names another).
     fn decide_tier(&self, alias: &str, models: &[router::Model]) -> TierDecision {
         let ov = overrides::read();
         let members: Vec<String> = config::tiers()
@@ -293,29 +301,45 @@ impl Proxy {
             .into_iter()
             .filter(|id| !ov.unlisted.iter().any(|x| x == id))
             .collect();
-        let state = |id: &str| models.iter().find(|m| m.id == id).map(|m| m.state.clone());
+        // The merged pool: each member's state is the state on the box that
+        // serves it, local or remote. With no remotes this is the local list,
+        // so a single-box tier behaves exactly as before.
+        let pool = self.merged_pool(models);
+        let serve_of = |id: &str| pool.iter().find(|s| s.id == id);
         let resident: Vec<String> = members
             .iter()
-            .filter(|id| state(id).as_deref().is_some_and(router::is_routable))
+            .filter(|id| serve_of(id).is_some_and(|s| router::is_routable(&s.state)))
             .cloned()
             .collect();
         let target = resident.first().cloned();
-        let card = target
-            .as_ref()
-            .and_then(|id| models.iter().find(|m| &m.id == id).cloned());
+        let target_serve = target.as_ref().and_then(|id| serve_of(id).cloned());
+        // The card: the real local card when the target is local (it carries
+        // the argv and slots); a Serve-built card for a remote target.
+        let card = target_serve.as_ref().map(|serve| {
+            if serve.peer.is_none() {
+                models
+                    .iter()
+                    .find(|m| m.id == serve.id)
+                    .cloned()
+                    .unwrap_or_else(|| serve_model(serve))
+            } else {
+                serve_model(serve)
+            }
+        });
         TierDecision {
             alias: alias.to_string(),
             target: target.clone(),
             card,
+            target_serve,
             members: members.clone(),
             missing: members
                 .iter()
-                .filter(|id| state(id).is_some() && !resident.contains(id))
+                .filter(|id| serve_of(id).is_some() && !resident.contains(id))
                 .cloned()
                 .collect(),
             unknown: members
                 .iter()
-                .filter(|id| state(id).is_none())
+                .filter(|id| serve_of(id).is_none())
                 .cloned()
                 .collect(),
             resident,
@@ -331,6 +355,25 @@ fn ctx_of(m: &router::Model) -> i64 {
     router::per_slot_context(&m.args)
         .or(m.context_length)
         .unwrap_or(0)
+}
+
+/// A card built from a remote peer's Serve: the fields /v1/peers carries
+/// (state, architecture, context). argv and preset stay empty -- a remote does
+/// not expose them -- so a tier card for a remote target shows what is known.
+fn serve_model(serve: &remotes::Serve) -> router::Model {
+    router::Model {
+        id: serve.id.clone(),
+        state: serve.state.clone(),
+        args: Vec::new(),
+        preset: String::new(),
+        n_ctx: None,
+        meta_size: None,
+        slots: None,
+        gtt: 0,
+        bytes: 0,
+        architecture: serve.architecture.clone(),
+        context_length: serve.context_length,
+    }
 }
 
 /// The router-shaped card GET /v1/models serves for `auto` and the tiers,
@@ -1112,14 +1155,25 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
                     return Err(f);
                 }
                 Some(target) => {
+                    // The target may live on a remote box: forward to the box
+                    // that serves it, and name it <peer>/<model> in the header.
+                    let serve = t.target_serve.clone();
+                    let base = match &serve {
+                        Some(s) if s.peer.is_some() => s.url.clone(),
+                        _ => proxy.upstream.clone(),
+                    };
+                    let header = serve
+                        .as_ref()
+                        .map(|s| s.label())
+                        .unwrap_or_else(|| target.clone());
                     let mut body = parsed.clone();
                     body["model"] = json!(target);
                     (
                         serde_json::to_vec(&body).unwrap_or_default(),
                         Some(a.to_string()),
                         format!("{a}->{target}"),
-                        Some(target),
-                        proxy.upstream.clone(),
+                        Some(header),
+                        base,
                     )
                 }
             }
