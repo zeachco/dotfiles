@@ -571,13 +571,16 @@ impl App {
             });
         }
         // The federated pool's remote models follow the local rows: one row
-        // per model an UP remote serves, badged with its box. An id the local
-        // box already lists (or another remote already added) stays a single
-        // row, so the pool shows each id once -- local wins by default.
-        for rem in &snap.remotes {
-            if rem.status != "up" {
-                continue;
-            }
+        // per model a remote serves, badged with its box. Up remotes come
+        // first, then down ones: an id an up remote serves wins over the same
+        // id a down remote last listed, and an id the local box lists (or
+        // another remote added) stays a single row, so each id shows once.
+        // A down box keeps its rows -- the daemon retains its last-known list
+        // -- greyed and badged "down" until it answers again.
+        let up_rems = snap.remotes.iter().filter(|r| r.status == "up");
+        let down_rems = snap.remotes.iter().filter(|r| r.status == "down");
+        for rem in up_rems.chain(down_rems) {
+            let is_down = rem.status == "down";
             for pm in &rem.models {
                 if !filter.is_empty() && !pm.id.to_lowercase().contains(&filter) {
                     continue;
@@ -588,7 +591,11 @@ impl App {
                 rows.push(Row {
                     id: pm.id.clone(),
                     is_tts: false,
-                    state: pm.state.clone(),
+                    state: if is_down {
+                        "down".to_string()
+                    } else {
+                        pm.state.clone()
+                    },
                     model: None,
                     #[cfg(feature = "huggingface")]
                     remote: None,
@@ -2072,7 +2079,11 @@ fn badge_of(app: &App, r: &Row, ops: &[daemon::OpInfo], now: u64) -> (String, St
     }
     if let Some(name) = &r.peer {
         // A remote row's badge is the serving box, coloured by the state the
-        // box reports: no local slot figures for a model served elsewhere.
+        // box reports: no local slot figures for a model served elsewhere. A
+        // box that went down keeps its name and adds "down", greyed.
+        if r.state == "down" {
+            return (format!("@{name} down"), *DIM);
+        }
         let style = if r.state == "loaded" || r.state == "busy" {
             *GRN
         } else {
@@ -2474,7 +2485,16 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
                 // edge. The emoji column stays left.
                 Span::styled(format!("{:>pw$}", prefix, pw = m.pw), prefix_style),
                 Span::raw("  "),
-                Span::styled(format!("{:<pad$}", r.id, pad = m.wid), *BOLD),
+                // A down remote's row is greyed: the box is gone, so the id
+                // dims with the badge instead of standing out in bold.
+                Span::styled(
+                    format!("{:<pad$}", r.id, pad = m.wid),
+                    if r.peer.is_some() && r.state == "down" {
+                        *DIM
+                    } else {
+                        *BOLD
+                    },
+                ),
                 Span::raw("  "),
                 Span::styled(format!("{:<bw$}", badge.0, bw = m.bw), badge.1),
                 Span::raw(" "),
@@ -4258,15 +4278,34 @@ mod tests {
     }
 
     #[test]
-    fn a_down_remote_contributes_no_rows() {
+    fn a_down_remote_keeps_its_rows_greyed() {
+        // The daemon keeps a down box's last-known list, so the rows stay --
+        // badged with the box and "down" -- until it answers again.
         let mut app = app_with(vec![loaded_model("local", 0, 4)], false);
         app.snap.as_mut().unwrap().remotes =
             vec![remote_state("strix", "down", vec![("ghost", "loaded")])];
         let rows = app.rows();
-        assert!(
-            rows.iter().all(|r| r.id != "ghost"),
-            "a down remote's models leave the list"
-        );
+        let ghost: Vec<_> = rows.iter().filter(|r| r.id == "ghost").collect();
+        assert_eq!(ghost.len(), 1, "the down box keeps its row");
+        assert_eq!(ghost[0].peer.as_deref(), Some("strix"));
+        assert_eq!(ghost[0].state, "down", "the row is marked down");
+    }
+
+    #[test]
+    fn an_up_remote_wins_the_id_over_a_down_one() {
+        // Both remotes list "shared", but strix is down and helix is up, and
+        // strix is listed first: the row shows the up remote's live state,
+        // not the down one's grey.
+        let mut app = app_with(vec![], false);
+        app.snap.as_mut().unwrap().remotes = vec![
+            remote_state("strix", "down", vec![("shared", "loaded")]),
+            remote_state("helix", "up", vec![("shared", "loaded")]),
+        ];
+        let rows = app.rows();
+        let shared: Vec<_> = rows.iter().filter(|r| r.id == "shared").collect();
+        assert_eq!(shared.len(), 1);
+        assert_eq!(shared[0].peer.as_deref(), Some("helix"), "the up remote wins");
+        assert_eq!(shared[0].state, "loaded");
     }
 
     #[test]

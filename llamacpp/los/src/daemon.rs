@@ -194,7 +194,7 @@ pub fn gather(url: &str) -> Snapshot {
 /// delay the local snapshot. One entry per enabled remote -- up, unsupported
 /// (an old los with no /v1/peers) or down -- so the TUI shows a remote that
 /// stopped answering instead of dropping it silently.
-fn poll_remotes() -> Vec<RemoteState> {
+fn poll_remotes(prev: &[RemoteState]) -> Vec<RemoteState> {
     let configured = remotes::read();
     let enabled: Vec<Remote> = configured
         .remotes
@@ -226,7 +226,16 @@ fn poll_remotes() -> Vec<RemoteState> {
                     remotes::PollResult::Unsupported => ("unsupported".to_string(), Vec::new(), None),
                     remotes::PollResult::Down(e) => {
                         log(&format!("remote {name} ({url}): down -- {e}"));
-                        ("down".to_string(), Vec::new(), None)
+                        // Keep the last-known list so the TUI keeps the rows,
+                        // greyed and badged "down", until the box answers
+                        // again. resolve_pool skips down remotes, so the
+                        // request path and /v1/models are unaffected.
+                        let last = prev
+                            .iter()
+                            .find(|p| p.name == name)
+                            .map(|p| p.models.clone())
+                            .unwrap_or_default();
+                        ("down".to_string(), last, None)
                     }
                 };
                 RemoteState {
@@ -390,9 +399,12 @@ fn tick(d: &Arc<Daemon>) {
     // The local observation and the remote polls run together: a slow remote
     // must not delay the local snapshot (remote-los-federation).
     let url = d.url.clone();
+    // The previous pool, so a remote that just went down keeps its last-known
+    // model list for the TUI's greyed rows (specs/los.md, Remote los).
+    let prev = { d.pool.lock().unwrap().remotes.clone() };
     let (mut snap, remote_states) = std::thread::scope(|s| {
         let g = s.spawn(move || gather(&url));
-        let p = s.spawn(poll_remotes);
+        let p = s.spawn(move || poll_remotes(&prev));
         (g.join().expect("gather thread"), p.join().unwrap_or_default())
     });
     // The shared pool the request path (:7080) reads: one source of truth for
