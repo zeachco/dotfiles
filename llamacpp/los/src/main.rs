@@ -36,6 +36,7 @@ mod hoststats;
 mod http;
 mod mem;
 mod metrics;
+mod model_presets;
 mod overrides;
 mod proxy;
 mod restore;

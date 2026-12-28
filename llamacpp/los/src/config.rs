@@ -145,6 +145,71 @@ fn remove_preset_section_in(path: &Path, id: &str) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Write one model's preset section (the `[id]` header plus its keys, with
+/// the comment block directly above it) into the preset ini: replace an
+/// existing section in place, or append a new one. Atomic (tmp + rename) for
+/// the same reason `remove_preset_section` is: the router may rescan at any
+/// moment. Returns true when an existing section was replaced.
+pub fn write_preset_section(id: &str, section: &str) -> Result<bool, String> {
+    write_preset_section_in(&preset_ini(), id, section)
+}
+
+fn write_preset_section_in(path: &Path, id: &str, section: &str) -> Result<bool, String> {
+    let content = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let header = format!("[{id}]");
+    let body: Vec<&str> = section.trim_end().lines().collect();
+    let lines: Vec<&str> = content.lines().collect();
+    let text = if let Some(start) = lines.iter().position(|l| l.trim() == header.as_str()) {
+        // The section runs to the next header, minus the comment run that
+        // introduces that next header (the remove rule). The old section's
+        // own comment run directly above its header goes with it, so a
+        // rewritten preset never keeps the previous explanation.
+        let next_header = lines[start + 1..]
+            .iter()
+            .position(|l| l.trim_start().starts_with('['))
+            .map(|p| start + 1 + p)
+            .unwrap_or(lines.len());
+        let mut cut = next_header;
+        while cut > start + 1 && lines[cut - 1].trim().starts_with(';') {
+            cut -= 1;
+        }
+        let mut begin = start;
+        while begin > 0 && lines[begin - 1].trim().starts_with(';') {
+            begin -= 1;
+        }
+        let mut out: Vec<String> = lines[..begin].iter().map(|s| s.to_string()).collect();
+        while out.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
+            out.pop();
+        }
+        if !out.is_empty() {
+            out.push(String::new());
+        }
+        out.extend(body.iter().map(|s| s.to_string()));
+        let rest: Vec<&str> = lines[cut..]
+            .iter()
+            .skip_while(|l| l.trim().is_empty())
+            .copied()
+            .collect();
+        if !rest.is_empty() {
+            out.push(String::new());
+            out.extend(rest.iter().map(|s| s.to_string()));
+        }
+        out.join("\n") + "\n"
+    } else {
+        let mut s = content.trim_end().to_string();
+        if !s.is_empty() {
+            s.push_str("\n\n");
+        }
+        s.push_str(section.trim_end());
+        s.push('\n');
+        s
+    };
+    let tmp = path.with_extension("ini.tmp");
+    std::fs::write(&tmp, &text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    Ok(lines.iter().any(|l| l.trim() == header.as_str()))
+}
+
 /// The startup profile: the baseline roles (thinking / classifier / summary) the
 /// daemon replays when the router comes up empty. Arch only in practice; the file
 /// simply does not exist on the Mac or the phone, and a missing profile is a
@@ -584,6 +649,44 @@ mod tests {
         assert!(remove_preset_section_in(&path, "last").unwrap());
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(after, "[first]\nc = 1\n");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn write_preset_section_replaces_an_existing_section_and_its_comment_run() {
+        let dir = std::env::temp_dir().join(format!("los-ini-write-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("models.ini");
+        std::fs::write(
+            &path,
+            "version = 1\n\n[*]\nc = 65536\n\n; old tuning notes\n; second line\n[model-a]\nc = 1\nnp = 2\n\n; comments for b\n[model-b]\nc = 2\n",
+        )
+        .unwrap();
+        let section = "; los preset: model-a\n[model-a]\nc = 262144\nnp = 4\n";
+        assert!(write_preset_section_in(&path, "model-a", section).unwrap());
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(after.contains("[*]\nc = 65536\n\n; los preset: model-a\n[model-a]\nc = 262144\nnp = 4\n"), "{after}");
+        assert!(!after.contains("old tuning notes"), "the old comment run goes: {after}");
+        assert!(after.contains("; comments for b\n[model-b]\nc = 2\n"), "the next section and its comment stay: {after}");
+        assert!(!after.contains("c = 1\n"), "the old keys are replaced: {after}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn write_preset_section_appends_a_new_section() {
+        let dir = std::env::temp_dir().join(format!("los-ini-append-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("models.ini");
+        std::fs::write(&path, "[*]\nc = 65536").unwrap();
+        let section = "; los preset: new\n[new]\nc = 4096\n";
+        assert!(!write_preset_section_in(&path, "new", section).unwrap());
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(after, "[*]\nc = 65536\n\n; los preset: new\n[new]\nc = 4096\n");
+        // A second write replaces instead of duplicating.
+        assert!(write_preset_section_in(&path, "new", "; los preset: new v2\n[new]\nc = 8192\n").unwrap());
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(after.matches("[new]").count(), 1, "{after}");
+        assert!(after.contains("c = 8192"));
         std::fs::remove_dir_all(&dir).ok();
     }
 }
