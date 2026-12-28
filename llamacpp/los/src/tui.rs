@@ -96,6 +96,10 @@ struct Row {
     /// model (specs/huggingface.md). None on every local row.
     #[cfg(feature = "huggingface")]
     remote: Option<hf::Hit>,
+    /// The federated box serving this row, by name, or None for a local
+    /// model. A remote row carries the serving box's state, not local slots
+    /// or disk figures (specs/los.md, Remote los).
+    peer: Option<String>,
 }
 
 #[derive(Clone)]
@@ -160,6 +164,9 @@ enum Action {
     /// configurations that fit this box and writes the chosen one as the
     /// model's section in models.ini.
     ConfigurePreset,
+    /// Pin the id to the box that serves it (the collision choice): opens
+    /// the server picker and writes the serve_from override.
+    ServeFrom,
 }
 
 /// The open enter menu: one model's actions, plus the cursor.
@@ -190,6 +197,9 @@ enum Confirm {
     /// The local model preset wizard: the advised options for a model on
     /// disk, the comment header per option and the picker cursor.
     LocalPreset(Box<LocalPresetConfirm>),
+    /// The serve-from picker: the servers hosting the id (local marked), the
+    /// server serving it now and the picker cursor.
+    ServeFrom(Box<ServeFromConfirm>),
 }
 
 /// The local model preset popup's state: the options the advisor proposed
@@ -202,6 +212,15 @@ struct LocalPresetConfirm {
     comments: Vec<String>,
     sel: usize,
     resident: bool,
+}
+
+/// The serve-from popup's state: the model id, the servers that host it (name,
+/// is_local), the server serving it now, and the picker cursor.
+struct ServeFromConfirm {
+    id: String,
+    servers: Vec<(String, bool)>,
+    current: String,
+    sel: usize,
 }
 
 /// The huggingface download popup's state: the plan and which preset option
@@ -432,6 +451,7 @@ impl App {
                 model: Some(m.clone()),
                 #[cfg(feature = "huggingface")]
                 remote: None,
+                peer: None,
             });
         }
         if let Some(t) = &snap.tts
@@ -451,6 +471,7 @@ impl App {
                 model: None,
                 #[cfg(feature = "huggingface")]
                 remote: None,
+                peer: None,
             });
         }
         let measured = &snap.measured;
@@ -524,6 +545,7 @@ impl App {
                     state: "huggingface".into(),
                     model: None,
                     remote: Some(hit.clone()),
+                    peer: None,
                 });
             }
         }
@@ -545,7 +567,34 @@ impl App {
                     repo: j.repo.clone(),
                     ..Default::default()
                 }),
+                peer: None,
             });
+        }
+        // The federated pool's remote models follow the local rows: one row
+        // per model an UP remote serves, badged with its box. An id the local
+        // box already lists (or another remote already added) stays a single
+        // row, so the pool shows each id once -- local wins by default.
+        for rem in &snap.remotes {
+            if rem.status != "up" {
+                continue;
+            }
+            for pm in &rem.models {
+                if !filter.is_empty() && !pm.id.to_lowercase().contains(&filter) {
+                    continue;
+                }
+                if rows.iter().any(|r| r.id == pm.id) {
+                    continue;
+                }
+                rows.push(Row {
+                    id: pm.id.clone(),
+                    is_tts: false,
+                    state: pm.state.clone(),
+                    model: None,
+                    #[cfg(feature = "huggingface")]
+                    remote: None,
+                    peer: Some(rem.name.clone()),
+                });
+            }
         }
         rows
     }
@@ -1435,18 +1484,68 @@ impl App {
 
     /// The enter menu for the selected row: load or unload (whichever is the
     /// opposite of the current state), plus the autorouter actions for a model.
+    /// The box that serves an id in the merged pool right now: the serve-from
+    /// pin when one is set, else local when the local list has it, else the
+    /// first UP remote that lists it. Mirrors resolve_pool's default.
+    fn serve_of(&self, id: &str) -> String {
+        let Some(snap) = &self.snap else {
+            return "local".into();
+        };
+        if let Some(pin) = self.overrides.serve_from.get(id) {
+            return pin.clone();
+        }
+        if snap.models.iter().any(|m| m.id == id) {
+            return "local".into();
+        }
+        for rem in &snap.remotes {
+            if rem.status == "up" && rem.models.iter().any(|m| m.id == id) {
+                return rem.name.clone();
+            }
+        }
+        "local".into()
+    }
+
+    /// The servers that host an id, for the serve-from picker: the local box
+    /// first (marked), then each UP remote that lists it, in file order.
+    fn servers_for(&self, id: &str) -> Vec<(String, bool)> {
+        let Some(snap) = &self.snap else {
+            return Vec::new();
+        };
+        let mut out: Vec<(String, bool)> = Vec::new();
+        if snap.models.iter().any(|m| m.id == id) {
+            out.push(("local".to_string(), true));
+        }
+        for rem in &snap.remotes {
+            if rem.status == "up" && rem.models.iter().any(|m| m.id == id) {
+                out.push((rem.name.clone(), false));
+            }
+        }
+        out
+    }
+
     fn open_menu(&mut self) {
         let rows = self.rows();
         let Some(row) = rows.get(self.visible_index()) else {
             return;
         };
-        let resident = self.resident_of(&row.id, row.is_tts);
+        // A remote row's residency is the serving box's state (the local
+        // snapshot does not list it); a local row's comes from the snapshot.
+        let resident = match &row.peer {
+            Some(_) => matches!(row.state.as_str(), "loaded" | "busy" | "sleeping"),
+            None => self.resident_of(&row.id, row.is_tts),
+        };
         let mut options = vec![if resident {
             Action::Unload
         } else {
             Action::Load
         }];
-        if !row.is_tts {
+        if row.peer.is_some() {
+            // A remote row: load/unload (the daemon forwards them to the box
+            // that serves it) and the serve-from pin. No delete (the files
+            // are not on this box), no preset wizard (no local GGUF), no
+            // local autorouter toggles.
+            options.push(Action::ServeFrom);
+        } else if !row.is_tts {
             // The load does not fit and loaded models could free the room:
             // offer the unload-and-load proposal right after the plain load.
             if !resident && self.load_plan_of(&row.id).is_some() {
@@ -1456,6 +1555,7 @@ impl App {
             options.push(Action::ToggleAutoload);
             options.push(Action::ToggleUnlisted);
             options.push(Action::ToggleFavorite);
+            options.push(Action::ServeFrom);
             // The resources-aware preset wizard: reads the model's GGUF header
             // and the box's memory, advises the configurations that fit.
             options.push(Action::ConfigurePreset);
@@ -1538,6 +1638,7 @@ impl App {
                 }
             }
             Action::ConfigurePreset => "configure preset (memory-aware wizard)".into(),
+            Action::ServeFrom => format!("serve from... (now: {})", self.serve_of(id)),
         }
     }
 
@@ -1618,6 +1719,25 @@ impl App {
                     target: menu.id,
                     plan,
                 });
+            }
+            Action::ServeFrom => {
+                let servers = self.servers_for(&menu.id);
+                if servers.is_empty() {
+                    self.status =
+                        format!("no server lists {} -- add a remote or load it", menu.id);
+                    return;
+                }
+                let current = self.serve_of(&menu.id);
+                let sel = servers
+                    .iter()
+                    .position(|(n, _)| *n == current)
+                    .unwrap_or(0);
+                self.confirm = Some(Confirm::ServeFrom(Box::new(ServeFromConfirm {
+                    id: menu.id,
+                    servers,
+                    current,
+                    sel,
+                })));
             }
             _ => {
                 let mut ov = overrides::read();
@@ -1950,6 +2070,16 @@ fn badge_of(app: &App, r: &Row, ops: &[daemon::OpInfo], now: u64) -> (String, St
             _ => (o.phase.clone(), *YEL),
         };
     }
+    if let Some(name) = &r.peer {
+        // A remote row's badge is the serving box, coloured by the state the
+        // box reports: no local slot figures for a model served elsewhere.
+        let style = if r.state == "loaded" || r.state == "busy" {
+            *GRN
+        } else {
+            *DIM
+        };
+        return (format!("@{name}"), style);
+    }
     match r.state.as_str() {
         "loaded" => ("loaded".to_string(), *GRN),
         "busy" => ("busy".to_string(), *YEL),
@@ -2178,6 +2308,10 @@ fn prefix_of(r: &Row) -> (String, Style) {
     if r.remote.is_some() {
         return ("      ".into(), *DIM);
     }
+    if r.peer.is_some() {
+        // A remote row has no local slot bar: the serving box runs it.
+        return ("      ".into(), *DIM);
+    }
     match &r.model {
         Some(m) if m.state == "loaded" => match m.slots {
             Some(s) => {
@@ -2225,6 +2359,10 @@ fn size_of(app: &App, r: &Row) -> String {
             return format!("{} on HF", gib(plan.total_bytes));
         }
         return format!("{} dl", hf::human_count(hit.downloads));
+    }
+    if r.peer.is_some() {
+        // A remote row's files and size live on the serving box, not here.
+        return String::new();
     }
     match &r.model {
         Some(m) => {
@@ -2391,6 +2529,7 @@ fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
             preview_hf(app, row.remote.as_ref().unwrap())
         }
         Some(row) if row.is_tts => preview_tts(app),
+        Some(row) if row.peer.is_some() => preview_peer(app, row),
         Some(row) => preview_model(app, row.model.as_ref().unwrap()),
         None => vec![Line::from(Span::styled("nothing to preview", *DIM))],
     };
@@ -2544,6 +2683,31 @@ fn preset_options_lines(options: &[PresetOption], sel: usize) -> Vec<String> {
 
 /// The local model preset wizard's popup lines: the same picker block for a
 /// model on disk, with the resident note when the change waits for a reload.
+/// The serve-from popup's lines: the id, the servers hosting it (the cursor on
+/// one, the local box marked, the current server noted) and what writing the
+/// pin does. Returns (title, hint, lines) for draw_confirm.
+fn serve_from_confirm_lines(c: &ServeFromConfirm) -> (String, &'static str, Vec<String>) {
+    let mut lines = vec![
+        format!("Which box serves {}?", c.id),
+        String::new(),
+        "Servers (up/down picks):".to_string(),
+    ];
+    for (i, (name, is_local)) in c.servers.iter().enumerate() {
+        let mark = if i == c.sel { "▶" } else { " " };
+        let tag = if *is_local { "  (this box)" } else { "" };
+        let now = if name == &c.current { "   <- now" } else { "" };
+        lines.push(format!("{mark} {name}{tag}{now}"));
+    }
+    lines.push(String::new());
+    lines.push("Writes the serve_from pin: the hub forwards requests for this".to_string());
+    lines.push("id to that box. Picking the current one clears the pin.".to_string());
+    (
+        format!(" serve from {} ", c.id),
+        " up/down pick · enter write · esc keep ",
+        lines,
+    )
+}
+
 fn preset_confirm_lines(c: &LocalPresetConfirm) -> (String, &'static str, Vec<String>) {
     let mut lines = vec![format!("Choose the preset for {}.", c.id), String::new()];
     lines.extend(preset_options_lines(&c.options, c.sel));
@@ -2725,6 +2889,7 @@ fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
         #[cfg(feature = "huggingface")]
         Confirm::HfDownload(c) => hf_confirm_lines(c),
         Confirm::LocalPreset(c) => preset_confirm_lines(c),
+        Confirm::ServeFrom(c) => serve_from_confirm_lines(c),
     };
     // Two cells for the borders plus the bottom title; centered() clamps to
     // the screen, and Wrap folds the long model path inside it.
@@ -2757,6 +2922,28 @@ fn kv(out: &mut Vec<Line<'static>>, k: &str, v: String) {
     out.push(Line::from(format!("  {k:<10} {v}")));
 }
 
+/// The preview of a federated row: the serving box, the state it reports and
+/// its context. No local GTT or disk figures -- the files are on that box.
+fn preview_peer(app: &App, row: &Row) -> Vec<Line<'static>> {
+    let mut out: Vec<Line> = vec![
+        Line::from(Span::styled(row.id.clone(), *BOLD)),
+        Line::from(""),
+    ];
+    kv(&mut out, "served by", row.peer.clone().unwrap_or_default());
+    kv(&mut out, "state", row.state.clone());
+    if let Some(snap) = &app.snap
+        && let Some(rem) = snap
+            .remotes
+            .iter()
+            .find(|r| row.peer.as_deref() == Some(r.name.as_str()))
+        && let Some(pm) = rem.models.iter().find(|m| m.id == row.id)
+        && let Some(ctx) = pm.context_length
+    {
+        kv(&mut out, "context", ctx.to_string());
+    }
+    out
+}
+
 fn preview_model(app: &App, m: &router::Model) -> Vec<Line<'static>> {
     let Some(snap) = &app.snap else {
         return Vec::new();
@@ -2768,6 +2955,12 @@ fn preview_model(app: &App, m: &router::Model) -> Vec<Line<'static>> {
 
     kv(&mut out, "router", config::router_url());
     kv(&mut out, "state", m.state.clone());
+    // The box that serves this id in the merged pool: shown only when it is
+    // not the local box (a serve-from pin moved it to a remote).
+    let serves = app.serve_of(&m.id);
+    if serves != "local" {
+        kv(&mut out, "serves", serves);
+    }
     // The autorouter's view of this model, from the overrides file the menu
     // edits: default, auto-load, and tier membership.
     let mut roles: Vec<String> = Vec::new();
@@ -3651,6 +3844,7 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                     #[cfg(feature = "huggingface")]
                     Some(Confirm::HfDownload(c)) => app.run_hf_download(*c),
                     Some(Confirm::LocalPreset(c)) => app.run_local_preset(*c),
+                    Some(Confirm::ServeFrom(c)) => app.run_serve_from(*c),
                     None => {}
                 },
                 // The preset pickers: up/down moves the cursor across the
@@ -3895,7 +4089,42 @@ impl App {
                     l.sel = step(l.sel, n);
                 }
             }
+            Confirm::ServeFrom(s) => {
+                let n = s.servers.len();
+                if n > 0 {
+                    s.sel = step(s.sel, n);
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// Write the serve-from pin for the picker's chosen server: the literal
+    /// "local" for the local box, the box's name for a remote. Choosing the
+    /// server that already serves the id clears the pin, so pins do not pile
+    /// up on a choice the default already makes.
+    fn run_serve_from(&mut self, c: ServeFromConfirm) {
+        let Some((server, _)) = c.servers.get(c.sel).cloned() else {
+            return;
+        };
+        let mut ov = overrides::read();
+        if server == c.current {
+            let cleared = ov.serve_from.remove(&c.id).is_some();
+            self.overrides = ov;
+            self.status = if cleared {
+                format!("{}: pin cleared -- {} serves it by default", c.id, c.current)
+            } else {
+                format!("{}: {} already serves it, no pin", c.id, c.current)
+            };
+            return;
+        }
+        ov.serve_from.insert(c.id.clone(), server.clone());
+        match overrides::write(&ov) {
+            Ok(()) => {
+                self.overrides = ov;
+                self.status = format!("{} is served from {server} now", c.id);
+            }
+            Err(e) => self.status = format!("could not write the serve-from pin: {e}"),
         }
     }
 
@@ -3949,6 +4178,7 @@ mod tests {
             model: None,
             #[cfg(feature = "huggingface")]
             remote: None,
+            peer: None,
         }
     }
 
@@ -3985,6 +4215,81 @@ mod tests {
             ..Default::default()
         });
         app
+    }
+
+    /// A remote's polled state for the TUI tests: one row per (id, state).
+    fn remote_state(name: &str, status: &str, models: Vec<(&str, &str)>) -> crate::remotes::RemoteState {
+        crate::remotes::RemoteState {
+            name: name.into(),
+            url: format!("http://{name}:7080"),
+            status: status.into(),
+            models: models
+                .into_iter()
+                .map(|(id, st)| crate::remotes::PeerModel {
+                    id: id.into(),
+                    state: st.into(),
+                    ..Default::default()
+                })
+                .collect(),
+            free_gtt: None,
+            last_poll: None,
+        }
+    }
+
+    #[test]
+    fn a_remote_model_gets_its_own_row_and_a_collision_stays_local() {
+        // The local box lists "shared"; the remote lists "shared" and
+        // "remote-only". The pool shows each id once: "shared" stays the local
+        // row (local wins by default), "remote-only" gains a row badged with
+        // the serving box.
+        let mut app = app_with(vec![loaded_model("shared", 0, 4)], false);
+        app.snap.as_mut().unwrap().remotes = vec![remote_state(
+            "strix",
+            "up",
+            vec![("shared", "loaded"), ("remote-only", "unloaded")],
+        )];
+        let rows = app.rows();
+        let shared: Vec<_> = rows.iter().filter(|r| r.id == "shared").collect();
+        assert_eq!(shared.len(), 1, "the collision stays one row");
+        assert!(shared[0].peer.is_none(), "the local row wins the collision");
+        let only: Vec<_> = rows.iter().filter(|r| r.id == "remote-only").collect();
+        assert_eq!(only.len(), 1);
+        assert_eq!(only[0].peer.as_deref(), Some("strix"));
+    }
+
+    #[test]
+    fn a_down_remote_contributes_no_rows() {
+        let mut app = app_with(vec![loaded_model("local", 0, 4)], false);
+        app.snap.as_mut().unwrap().remotes =
+            vec![remote_state("strix", "down", vec![("ghost", "loaded")])];
+        let rows = app.rows();
+        assert!(
+            rows.iter().all(|r| r.id != "ghost"),
+            "a down remote's models leave the list"
+        );
+    }
+
+    #[test]
+    fn serve_of_reads_the_pin_then_the_pool() {
+        let mut app = app_with(vec![loaded_model("local", 0, 4)], false);
+        app.snap.as_mut().unwrap().remotes = vec![remote_state(
+            "strix",
+            "up",
+            vec![("local", "loaded"), ("remote-only", "loaded")],
+        )];
+        // No pin: local lists "local", so the local box serves it.
+        assert_eq!(app.serve_of("local"), "local");
+        // No pin and not local: the first up remote that lists it.
+        assert_eq!(app.serve_of("remote-only"), "strix");
+        // A pin moves it off local.
+        app.overrides.serve_from.insert("local".into(), "strix".into());
+        assert_eq!(app.serve_of("local"), "strix");
+        // servers_for lists the local box first (marked), then the up remotes.
+        let servers = app.servers_for("local");
+        assert_eq!(
+            servers,
+            vec![("local".to_string(), true), ("strix".to_string(), false)]
+        );
     }
 
     #[test]
