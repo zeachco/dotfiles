@@ -23,7 +23,7 @@ use serde_json::json;
 
 use crate::fmt::{self, gib};
 use crate::overrides::Overrides;
-use crate::{api, config, daemon, herdr, overrides, router, tts};
+use crate::{api, config, daemon, gpu, herdr, overrides, router, tts};
 
 // The monitoring view (^M) lives behind the `monitoring` feature: the view
 // type, its draw, and its key handler. The Kitty keyboard protocol flags
@@ -49,9 +49,9 @@ use std::io::Write;
 // rows in the model list and the download confirmation.
 #[cfg(feature = "huggingface")]
 use crate::addons::huggingface::view as hf;
-#[cfg(feature = "huggingface")]
-#[allow(unused_imports)]
-use crate::model_presets::PresetKind;
+// The model presets: the base preset, the GGUF header reader and the
+// resources-aware advisor (specs/model-presets.md).
+use crate::model_presets::{self, PresetOption};
 
 static GRN: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Green));
 static YEL: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Yellow));
@@ -156,6 +156,10 @@ enum Action {
     /// Delete the model's files from disk (frees space), behind the
     /// confirmation popup -- the one destructive action in the menu.
     Delete,
+    /// Open the resources-aware preset wizard for this model: advises the
+    /// configurations that fit this box and writes the chosen one as the
+    /// model's section in models.ini.
+    ConfigurePreset,
 }
 
 /// The open enter menu: one model's actions, plus the cursor.
@@ -183,6 +187,21 @@ enum Confirm {
     /// preset picker cursor (model_presets options, recommended first).
     #[cfg(feature = "huggingface")]
     HfDownload(Box<HfDownloadConfirm>),
+    /// The local model preset wizard: the advised options for a model on
+    /// disk, the comment header per option and the picker cursor.
+    LocalPreset(Box<LocalPresetConfirm>),
+}
+
+/// The local model preset popup's state: the options the advisor proposed
+/// from the model's GGUF header and the box's memory, their comment
+/// headers, and the cursor. `resident` says the model is loaded now, so the
+/// new preset applies on its next load.
+struct LocalPresetConfirm {
+    id: String,
+    options: Vec<PresetOption>,
+    comments: Vec<String>,
+    sel: usize,
+    resident: bool,
 }
 
 /// The huggingface download popup's state: the plan and which preset option
@@ -1385,6 +1404,9 @@ impl App {
             options.push(Action::ToggleAutoload);
             options.push(Action::ToggleUnlisted);
             options.push(Action::ToggleFavorite);
+            // The resources-aware preset wizard: reads the model's GGUF header
+            // and the box's memory, advises the configurations that fit.
+            options.push(Action::ConfigurePreset);
             // Last and behind a confirmation: the one action that takes files
             // off the disk, where a misfire costs a re-download.
             options.push(Action::Delete);
@@ -1463,6 +1485,7 @@ impl App {
                     "delete files".into()
                 }
             }
+            Action::ConfigurePreset => "configure preset (memory-aware wizard)".into(),
         }
     }
 
@@ -1516,6 +1539,21 @@ impl App {
                     path,
                     bytes,
                 });
+            }
+            Action::ConfigurePreset => {
+                let model = self
+                    .snap
+                    .as_ref()
+                    .and_then(|s| s.models.iter().find(|m| m.id == menu.id))
+                    .cloned();
+                let Some(model) = model else {
+                    self.status = format!("{} is not in the current snapshot", menu.id);
+                    return;
+                };
+                let gpu = self.snap.as_ref().map(|s| s.gpu).unwrap_or_default();
+                self.confirm = Some(Confirm::LocalPreset(Box::new(local_preset_confirm(
+                    &model, &gpu,
+                ))));
             }
             Action::UnloadAndLoad => {
                 // The plan is computed at confirm time and stored: what the
@@ -2395,40 +2433,7 @@ fn hf_confirm_lines(c: &HfDownloadConfirm) -> (String, &'static str, Vec<String>
         );
     }
     lines.push(String::new());
-    lines.push("Configuration (up/down picks, saved as the [id] preset):".to_string());
-    for (i, o) in plan.presets.iter().enumerate() {
-        let mark = if i == c.sel { "▶" } else { " " };
-        let rec = if o.recommended { " *" } else { "" };
-        lines.push(format!(
-            "{mark} {:<26} c {:<8} np {:<2} ~{}{rec}",
-            o.title,
-            o.context,
-            o.slots,
-            gib(o.est_bytes)
-        ));
-    }
-    let opt = &plan.presets[c.sel.min(plan.presets.len() - 1)];
-    lines.push(String::new());
-    lines.push(format!(
-        "per slot: {} tokens  ·  KV {}  ·  est. {}",
-        opt.per_slot,
-        gib(opt.kv_bytes),
-        gib(opt.est_bytes)
-    ));
-    let verdict = if !opt.fits_total {
-        format!(
-            "does not fit the box: {} short",
-            gib(opt.short_bytes)
-        )
-    } else if opt.fits_free {
-        "fits the memory free now".to_string()
-    } else {
-        format!("fits after unloading {}", gib(opt.needs_unload))
-    };
-    lines.push(verdict);
-    for chunk in wrap_text(&opt.note, 62) {
-        lines.push(chunk);
-    }
+    lines.extend(preset_options_lines(&plan.presets, c.sel));
     lines.push(String::new());
     lines.push("Records provenance and reloads the router.".to_string());
     (
@@ -2438,8 +2443,156 @@ fn hf_confirm_lines(c: &HfDownloadConfirm) -> (String, &'static str, Vec<String>
     )
 }
 
+/// The preset picker block shared by the download popup and the local model
+/// wizard: one line per advised option with the cursor on the selected one,
+/// then that option's numbers, fit verdict and tradeoff note.
+fn preset_options_lines(options: &[PresetOption], sel: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    lines.push("Configuration (up/down picks, saved as the [id] preset):".to_string());
+    for (i, o) in options.iter().enumerate() {
+        let mark = if i == sel { "▶" } else { " " };
+        let rec = if o.recommended { " *" } else { "" };
+        lines.push(format!(
+            "{mark} {:<26} c {:<8} np {:<2} ~{}{rec}",
+            o.title,
+            o.context,
+            o.slots,
+            gib(o.est_bytes)
+        ));
+    }
+    let Some(opt) = options.get(sel.min(options.len().saturating_sub(1))) else {
+        return lines;
+    };
+    lines.push(String::new());
+    lines.push(format!(
+        "per slot: {} tokens  ·  KV {}  ·  est. {}",
+        opt.per_slot,
+        gib(opt.kv_bytes),
+        gib(opt.est_bytes)
+    ));
+    let verdict = if !opt.fits_total {
+        format!("does not fit the box: {} short", gib(opt.short_bytes))
+    } else if opt.fits_free {
+        "fits the memory free now".to_string()
+    } else {
+        format!("fits after unloading {}", gib(opt.needs_unload))
+    };
+    lines.push(verdict);
+    lines.extend(wrap_text(&opt.note, 62));
+    lines
+}
+
+/// The local model preset wizard's popup lines: the same picker block for a
+/// model on disk, with the resident note when the change waits for a reload.
+fn preset_confirm_lines(c: &LocalPresetConfirm) -> (String, &'static str, Vec<String>) {
+    let mut lines = vec![format!("Choose the preset for {}.", c.id), String::new()];
+    lines.extend(preset_options_lines(&c.options, c.sel));
+    lines.push(String::new());
+    if c.resident {
+        lines.push("The model is resident now: unload and reload it to apply.".to_string());
+    }
+    lines.push("Writes the [id] section to models.ini and reloads the router.".to_string());
+    (
+        format!(" preset {} ", c.id),
+        " up/down preset · enter save · esc keep ",
+        lines,
+    )
+}
+
+/// The first 256 KiB of a local model's GGUF header: the `--model` file, or
+/// its 00001 shard when the model is split (the metadata lives in the first
+/// shard). None when the path is unknown or unreadable.
+fn local_gguf_head(args: &[String]) -> Option<Vec<u8>> {
+    let path = std::path::Path::new(router::arg(args, "--model")?);
+    let mut file = if path.is_file() {
+        path.to_path_buf()
+    } else if path.is_dir() {
+        let mut found: Option<std::path::PathBuf> = None;
+        if let Ok(rd) = std::fs::read_dir(path) {
+            let mut files: Vec<std::path::PathBuf> = rd.flatten().map(|e| e.path()).collect();
+            files.sort();
+            found = files.into_iter().find(|f| {
+                let n = f
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_ascii_lowercase();
+                n.ends_with(".gguf") && !n.starts_with("mmproj")
+            });
+        }
+        found?
+    } else {
+        return None;
+    };
+    // A split model's metadata sits in the 00001 shard; look for it beside
+    // the file the router was started with.
+    let name = file
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    if name.contains("-of-")
+        && let Some(dir) = file.parent()
+        && let Ok(rd) = std::fs::read_dir(dir)
+    {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.contains("-00001-of-") && n.ends_with(".gguf") {
+                file = e.path();
+                break;
+            }
+        }
+    }
+    use std::io::Read;
+    let mut f = std::fs::File::open(&file).ok()?;
+    let mut buf = vec![0u8; 256 * 1024];
+    let n = f.read(&mut buf).ok()?;
+    buf.truncate(n);
+    Some(buf)
+}
+
+/// Build the local model preset wizard's state: the model's GGUF header (for
+/// the KV cost per token and the trained context), its on-disk weight size,
+/// and the box's memory budget from the snapshot's GPU probe (or the live
+/// host RAM on a box without GTT).
+fn local_preset_confirm(model: &router::Model, gpu: &gpu::Gpu) -> LocalPresetConfirm {
+    let desktop_reserve =
+        (config::headroom_gib().max(0.0) * (1u64 << 30) as f64) as u64;
+    let res = match (gpu.gtt_total, gpu::free_gtt(gpu)) {
+        (Some(total), Some(free)) => model_presets::Resources {
+            total,
+            free,
+            desktop_reserve,
+        },
+        _ => model_presets::Resources::live(),
+    };
+    let head = local_gguf_head(&model.args);
+    let meta = head
+        .as_deref()
+        .map(model_presets::gguf::parse_gguf)
+        .unwrap_or_default();
+    let weights = router::model_files_bytes(&model.args, &model.id).max(model.bytes);
+    let native_hint = model.context_length.and_then(|c| u64::try_from(c).ok());
+    let class = model_presets::models::classify(&meta.arch, weights, res.total);
+    let defaults = model_presets::models::defaults_for(&meta.arch, &model.id, class, res.total);
+    let profile = model_presets::ModelProfile::build(&model.id, weights, native_hint, &meta, class);
+    let overhead = model_presets::Overhead::default();
+    let options = model_presets::advise(&profile, &defaults, &res, &overhead);
+    let comments: Vec<String> = options
+        .iter()
+        .map(|o| model_presets::comment(&profile, o, &overhead))
+        .collect();
+    let sel = options.iter().position(|o| o.recommended).unwrap_or(0);
+    LocalPresetConfirm {
+        id: model.id.clone(),
+        options,
+        comments,
+        sel,
+        resident: router::is_resident(&model.state),
+    }
+}
+
 /// Wrap one text into lines of at most `width` characters on word boundaries.
-#[cfg(feature = "huggingface")]
 fn wrap_text(text: &str, width: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut line = String::new();
@@ -2511,6 +2664,7 @@ fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
         }
         #[cfg(feature = "huggingface")]
         Confirm::HfDownload(c) => hf_confirm_lines(c),
+        Confirm::LocalPreset(c) => preset_confirm_lines(c),
     };
     // Two cells for the borders plus the bottom title; centered() clamps to
     // the screen, and Wrap folds the long model path inside it.
@@ -3436,21 +3590,17 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                     }
                     #[cfg(feature = "huggingface")]
                     Some(Confirm::HfDownload(c)) => app.run_hf_download(*c),
+                    Some(Confirm::LocalPreset(c)) => app.run_local_preset(*c),
                     None => {}
                 },
-                // The download popup's preset picker: up/down moves the
-                // cursor across the advised options.
-                #[cfg(feature = "huggingface")]
+                // The preset pickers: up/down moves the cursor across the
+                // advised options (the other confirmations have no cursor).
                 KeyCode::Up | KeyCode::Down | KeyCode::Char('k') | KeyCode::Char('j') => {
-                    if let Some(Confirm::HfDownload(c)) = app.confirm.as_mut() {
-                        let n = c.plan.presets.len();
-                        if n > 0 {
-                            match key.code {
-                                KeyCode::Up | KeyCode::Char('k') => c.sel = c.sel.saturating_sub(1),
-                                _ => c.sel = (c.sel + 1).min(n - 1),
-                            }
-                        }
-                    }
+                    let delta = match key.code {
+                        KeyCode::Up | KeyCode::Char('k') => -1,
+                        _ => 1,
+                    };
+                    app.confirm_step(delta);
                 }
                 _ => {}
             }
@@ -3660,6 +3810,70 @@ impl App {
         if let Some(r) = rows.get(i) {
             self.selected = r.id.clone();
         }
+    }
+
+    /// Move the preset picker cursor of whichever confirmation popup is open
+    /// by `delta` (-1 up, +1 down), clamped to the options.
+    fn confirm_step(&mut self, delta: isize) {
+        let step = |sel: usize, n: usize| -> usize {
+            (sel as isize + delta).clamp(0, n.saturating_sub(1) as isize) as usize
+        };
+        let Some(c) = self.confirm.as_mut() else {
+            return;
+        };
+        match c {
+            #[cfg(feature = "huggingface")]
+            Confirm::HfDownload(h) => {
+                let n = h.plan.presets.len();
+                if n > 0 {
+                    h.sel = step(h.sel, n);
+                }
+            }
+            Confirm::LocalPreset(l) => {
+                let n = l.options.len();
+                if n > 0 {
+                    l.sel = step(l.sel, n);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Save the preset the local wizard's cursor is on: write the section,
+    /// then reload the router. Off the main thread with the busy badge so a
+    /// slow reload never freezes the TUI.
+    fn run_local_preset(&mut self, c: LocalPresetConfirm) {
+        if self.busy.is_some() {
+            self.status = "another operation is in flight -- try again".into();
+            return;
+        }
+        let Some(opt) = c.options.get(c.sel).cloned() else {
+            return;
+        };
+        let comment = c.comments.get(c.sel).cloned().unwrap_or_default();
+        let section = opt.preset.section_text(&c.id, &comment);
+        let id = c.id.clone();
+        self.status.clear();
+        self.busy = Some(format!("saving the {} preset...", opt.title));
+        let tx = self.tx.clone();
+        let resident = c.resident;
+        std::thread::spawn(move || {
+            let done = match config::write_preset_section(&id, &section) {
+                Ok(_) => {
+                    let note = if resident {
+                        " -- unload and reload it to apply"
+                    } else {
+                        ""
+                    };
+                    match router::reload(&config::router_url(), Duration::from_secs(10)) {
+                        Ok(()) => format!("preset saved for {id}{note}"),
+                        Err(e) => format!("preset saved for {id}{note} (router reload: {e})"),
+                    }
+                }
+                Err(e) => format!("could not save the preset for {id}: {e}"),
+            };
+            let _ = tx.send(Msg::Done(done));
+        });
     }
 }
 
@@ -3971,6 +4185,37 @@ mod tests {
         assert_eq!(hint, " enter download · esc keep ");
         assert!(lines.join("\n").contains("Recommended context: 8192 tokens"));
         let _ = Preset::base();
+    }
+
+    #[test]
+    fn the_local_preset_wizard_lists_the_advised_options_and_holds_the_selected_preset() {
+        let mut model = unloaded_model("qwen4-local");
+        model.context_length = Some(1048576);
+        let gpu = gpu::Gpu {
+            gtt_total: Some(126 << 30),
+            gtt_used: Some(26 << 30),
+            ..Default::default()
+        };
+        let c = local_preset_confirm(&model, &gpu);
+        assert!(c.options.len() >= 2, "advised options even without a read header");
+        assert!(c.options.iter().any(|o| o.recommended));
+        assert_eq!(c.comments.len(), c.options.len());
+        assert!(c.comments[c.sel].contains("los preset: qwen4-local"), "{}", c.comments[c.sel]);
+        let (title, hint, lines) = preset_confirm_lines(&c);
+        assert!(title.contains("preset qwen4-local"));
+        assert!(hint.contains("up/down preset"));
+        let text = lines.join("\n");
+        assert!(
+            text.contains("single fast slot") && text.contains("parallel slots"),
+            "{text}"
+        );
+        assert!(text.contains("▶"), "the cursor marks the selected option: {text}");
+        // The selected preset's section carries the chosen numbers and the
+        // comment records the profile it was computed from.
+        let section = c.options[c.sel].preset.section_text(&c.id, &c.comments[c.sel]);
+        assert!(section.contains("[qwen4-local]"), "{section}");
+        assert!(section.contains("np = "), "{section}");
+        assert!(section.starts_with("; los preset: qwen4-local"), "{section}");
     }
 
     #[test]

@@ -1,4 +1,3 @@
-#![allow(dead_code)] // wired into the download wizard and the TUI next
 // Model presets: one base struct shared by every preset, the per-model
 // defaults (models.rs), the GGUF header reader (gguf.rs), and the
 // resources-aware advisor that proposes the configurations a model can run
@@ -11,8 +10,6 @@
 
 pub mod gguf;
 pub mod models;
-
-use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -104,11 +101,6 @@ impl Preset {
         } else {
             (c / np).max(1)
         }
-    }
-
-    /// The KV cache element type asked for (`cache-type-k`, else f16).
-    pub fn cache(&self) -> CacheType {
-        CacheType::from_name(self.cache_type_k.as_deref())
     }
 
     /// The models.ini section for this preset: the comment header plus the
@@ -266,6 +258,7 @@ pub enum PresetKind {
 }
 
 impl PresetKind {
+    #[cfg_attr(not(feature = "huggingface"), allow(dead_code))]
     pub fn from_name(name: &str) -> Option<PresetKind> {
         match name.to_ascii_lowercase().as_str() {
             "single" => Some(PresetKind::Single),
@@ -275,6 +268,7 @@ impl PresetKind {
         }
     }
 
+    #[cfg_attr(not(feature = "huggingface"), allow(dead_code))]
     pub fn name(self) -> &'static str {
         match self {
             PresetKind::Single => "single",
@@ -670,7 +664,8 @@ pub fn advise(
 
 /// Find the option for one kind in an advised list; the recommended one when
 /// the kind is absent or unknown (the default when the user did not pick).
-pub fn pick<'a>(options: &'a [PresetOption], kind: Option<PresetKind>) -> Option<&'a PresetOption> {
+#[cfg_attr(not(feature = "huggingface"), allow(dead_code))]
+pub fn pick(options: &[PresetOption], kind: Option<PresetKind>) -> Option<&PresetOption> {
     if let Some(k) = kind
         && let Some(o) = options.iter().find(|o| o.kind == k)
     {
@@ -697,24 +692,6 @@ pub fn comment(profile: &ModelProfile, option: &PresetOption, overhead: &Overhea
         (overhead.pct(&option.preset) * 100.0).round() as u64,
         option.note,
     )
-}
-
-/// A short map of the preset's keys for CLI output and logs.
-pub fn summary_kv(preset: &Preset) -> BTreeMap<&'static str, String> {
-    let mut m = BTreeMap::new();
-    if let Some(c) = preset.context {
-        m.insert("c", c.to_string());
-    }
-    if let Some(n) = preset.slots {
-        m.insert("np", n.to_string());
-    }
-    if let Some(v) = preset.kv_unified {
-        m.insert("kv-unified", v.to_string());
-    }
-    if let Some(v) = preset.kv_unified_per_slot {
-        m.insert("kv-unified-per-slot", v.to_string());
-    }
-    m
 }
 
 #[cfg(test)]
@@ -767,7 +744,7 @@ mod tests {
         // Overridable: a model or user can switch to f16.
         let mut p = base;
         p.cache_type_k = Some("f16".into());
-        assert_eq!(p.cache(), CacheType::F16);
+        assert_eq!(CacheType::from_name(p.cache_type_k.as_deref()), CacheType::F16);
     }
 
     #[test]
