@@ -7,6 +7,9 @@
 //                       control API on $XDG_RUNTIME_DIR/los.sock
 //   los status          the resources view (--line for the plain herdr one)
 //   los models          the id list scripts used to read via _los_model_ids
+//   los remotes         the federated peers and what the daemon last saw
+//   los remote ...      add / remove / test a federated peer
+//   los serve-from ...  pin a model id to the box that serves it
 //   los load|unload     one model in or out
 //   los delete          a model's files off the disk (the TUI menu's action)
 //   los drain [--idle]  unload everything / everything not generating
@@ -73,6 +76,11 @@ usage: los [command]
                    and the request log
   status           resources view (--line: plain one-liner, --wait: block on key)
   models           model ids (--resident | --loaded | --status)
+  remotes          the federated peers and what the daemon last saw
+  remote [add <url> [name] | remove <name> | test <name|url>]
+                   manage the peer list this box federates with
+  serve-from [<model> [<server> | --clear]]
+                   which box serves a model id more than one lists
   load <model>     load a model and wait until it reports loaded. When it
                    does not fit, propose unloading the loaded models that
                    would free room (--yes skips the prompt, for scripts)
@@ -118,6 +126,9 @@ fn main() {
         Some("daemon") => daemon::run(),
         Some("status") => cli::status(&args[1..]),
         Some("models") => cli::models(&args[1..]),
+        Some("remotes") => cli::remotes(&args[1..]),
+        Some("remote") => cli::remote(&args[1..]),
+        Some("serve-from") => cli::serve_from(&args[1..]),
         Some("load") => cli::load(&args[1..]),
         Some("unload") => cli::unload(&args[1..]),
         Some("delete") => cli::delete(&args[1..]),

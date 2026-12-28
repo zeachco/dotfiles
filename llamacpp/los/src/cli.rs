@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::{api, config, daemon, fmt, gpu, router, tts};
+use crate::{api, config, daemon, fmt, gpu, overrides, remotes, router, tts};
 
 const DIM: &str = "\x1b[2m";
 const GRN: &str = "\x1b[32m";
@@ -1383,5 +1383,262 @@ fn print_hf_job(j: &Value) {
         && !e.is_empty()
     {
         println!("  {e}");
+    }
+}
+// ---- remotes: the federated peer list (remote-los-federation) ------------------------
+
+/// "5s ago" / "3m ago" / "2h ago" / "never" -- the poll freshness of a peer.
+fn ago(ts: Option<u64>) -> String {
+    let Some(t) = ts else {
+        return "never".to_string();
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let d = now.saturating_sub(t);
+    if d < 60 {
+        format!("{d}s ago")
+    } else if d < 3600 {
+        format!("{}m ago", d / 60)
+    } else {
+        format!("{}h ago", d / 3600)
+    }
+}
+
+/// `los remotes`: the configured peers and what the daemon last saw from each
+/// (state, models, free memory, poll freshness). With the daemon down the
+/// configured list alone still prints -- a missing daemon never hides the
+/// intent, and `los remote test <name>` checks one peer live.
+pub fn remotes(_args: &[String]) -> i32 {
+    let cfg = remotes::read();
+    let local = config::local_name();
+    if cfg.remotes.is_empty() {
+        println!("no remotes configured (this box: {local})");
+        println!("add one with: los remote add http://<host>:7080 [name]");
+        return 0;
+    }
+    let snap = snapshot_from_daemon();
+    let states: Vec<remotes::RemoteState> =
+        snap.as_ref().map(|s| s.remotes.clone()).unwrap_or_default();
+    if snap.is_none() {
+        println!("(the daemon did not answer: showing the configured list; `los remote test <name>` checks a peer live)");
+    }
+    println!("this box: {local}");
+    for r in &cfg.remotes {
+        let name = r.name();
+        println!("{name}  {}", r.url);
+        match states.iter().find(|s| s.name == name) {
+            Some(s) => {
+                let free = s
+                    .free_gtt
+                    .map(|g| format!(", {} free", fmt::gib(g)))
+                    .unwrap_or_default();
+                println!(
+                    "  {} - {} model(s){free} - polled {}",
+                    s.status,
+                    s.models.len(),
+                    ago(s.last_poll)
+                );
+                if !s.models.is_empty() {
+                    let ids: Vec<String> = s
+                        .models
+                        .iter()
+                        .map(|m| format!("{} ({})", m.id, m.state))
+                        .collect();
+                    println!("    {}", ids.join(", "));
+                }
+            }
+            None => {
+                let note = if r.enabled { "not polled yet" } else { "disabled" };
+                println!("  {note}");
+            }
+        }
+    }
+    0
+}
+
+/// `los remote`: the write side of the peer list.
+///   los remote                  the list (same as `los remotes`)
+///   los remote add <url> [name] add a peer
+///   los remote remove <name>    remove a peer, and the pins that named it
+///   los remote test <name|url>  poll one peer's /v1/peers now
+pub fn remote(args: &[String]) -> i32 {
+    match args.first().map(|s| s.as_str()).unwrap_or("") {
+        "" | "list" => remotes(args),
+        "add" => remote_add(&args[1..]),
+        "remove" | "rm" => remote_remove(&args[1..]),
+        "test" => remote_test(&args[1..]),
+        other => {
+            eprintln!("los remote: unknown subcommand '{other}'");
+            eprintln!("usage: los remote [add <url> [name] | remove <name> | test <name|url>]");
+            1
+        }
+    }
+}
+
+fn remote_add(args: &[String]) -> i32 {
+    let Some(url) = args.first() else {
+        eprintln!("usage: los remote add <url> [name]");
+        return 1;
+    };
+    let mut cfg = remotes::read();
+    cfg.remotes.push(remotes::Remote {
+        url: url.clone(),
+        name: args.get(1).cloned(),
+        enabled: true,
+    });
+    let local = config::local_name();
+    if let Err(e) = remotes::validate(&cfg, &local) {
+        eprintln!("los remote add: {e}");
+        return 1;
+    }
+    if let Err(e) = remotes::write(&cfg) {
+        eprintln!("los remote add: {e}");
+        return 1;
+    }
+    let added = cfg.remotes.last().map(|r| r.name()).unwrap_or_default();
+    println!("added {added} -> {url}");
+    println!(
+        "the daemon picks it up within one heartbeat; `los remote test {added}` checks it now"
+    );
+    0
+}
+
+fn remote_remove(args: &[String]) -> i32 {
+    let Some(name) = args.first() else {
+        eprintln!("usage: los remote remove <name>");
+        return 1;
+    };
+    let mut cfg = remotes::read();
+    let before = cfg.remotes.len();
+    cfg.remotes.retain(|r| r.name() != *name);
+    if cfg.remotes.len() == before {
+        eprintln!("los remote remove: no remote named '{name}'");
+        return 1;
+    }
+    if let Err(e) = remotes::write(&cfg) {
+        eprintln!("los remote remove: {e}");
+        return 1;
+    }
+    // Drop the pins that named it: they would fall back to local-wins anyway,
+    // but a pin to a box that is gone should not linger in the file.
+    let mut ov = overrides::read();
+    ov.serve_from.retain(|_, server| server != name);
+    if let Err(e) = overrides::write(&ov) {
+        eprintln!(
+            "los remote remove: the peer is gone, but a serve-from pin could not be cleaned: {e}"
+        );
+    }
+    println!("removed {name}");
+    0
+}
+
+fn remote_test(args: &[String]) -> i32 {
+    let Some(target) = args.first() else {
+        eprintln!("usage: los remote test <name|url>");
+        return 1;
+    };
+    // A configured name resolves through the file; anything else is a URL.
+    let url = match remotes::read()
+        .remotes
+        .iter()
+        .find(|r| r.name() == *target)
+    {
+        Some(r) => r.url.clone(),
+        None => target.clone(),
+    };
+    match remotes::poll(&url, Duration::from_secs(5)) {
+        remotes::PollResult::Up { models, free_gtt } => {
+            let free = free_gtt
+                .map(|g| format!(", {} free", fmt::gib(g)))
+                .unwrap_or_default();
+            println!("{} is up - {} model(s){free}", target, models.len());
+            for m in &models {
+                println!("  {}  {}", m.id, m.state);
+            }
+            0
+        }
+        remotes::PollResult::Unsupported => {
+            println!(
+                "{target} answered, but has no /v1/peers: its los is too old to federate"
+            );
+            1
+        }
+        remotes::PollResult::Down(e) => {
+            println!("{target} is down: {e}");
+            1
+        }
+    }
+}
+
+/// `los serve-from`: the collision pins (which box serves an id more than one
+/// lists). The daemon reads these on every request, so a change takes effect
+/// at once -- no restart, no waiting for a heartbeat.
+///   los serve-from                    every pin
+///   los serve-from <model>            who serves <model> now
+///   los serve-from <model> <server>   pin <model> to <server>
+///   los serve-from <model> --clear    drop the pin (local-wins again)
+pub fn serve_from(args: &[String]) -> i32 {
+    let mut ov = overrides::read();
+    match args {
+        [] => {
+            if ov.serve_from.is_empty() {
+                println!("no serve-from pins (this box serves each model it lists, else the first peer that does)");
+            } else {
+                for (model, server) in &ov.serve_from {
+                    println!("{model} -> {server}");
+                }
+            }
+            0
+        }
+        [model] => {
+            match ov.serve_from.get(model) {
+                Some(server) => println!("{model} is pinned to {server}"),
+                None => println!(
+                    "{model} has no pin (this box serves it if it lists it, else the first peer that does)"
+                ),
+            }
+            0
+        }
+        [model, clear] if clear.as_str() == "--clear" => {
+            if ov.serve_from.remove(model).is_none() {
+                eprintln!("los serve-from: '{model}' has no pin to clear");
+                return 1;
+            }
+            if let Err(e) = overrides::write(&ov) {
+                eprintln!("los serve-from: {e}");
+                return 1;
+            }
+            println!("cleared the pin for {model}");
+            0
+        }
+        [model, server] => {
+            let local = config::local_name();
+            let peers: Vec<String> = remotes::read()
+                .remotes
+                .iter()
+                .map(|r| r.name())
+                .collect();
+            let ok = server == "local" || server == &local || peers.iter().any(|p| p == server);
+            if !ok {
+                eprintln!("los serve-from: '{server}' is not this box or a configured peer");
+                let mut known = peers;
+                known.push(local.clone());
+                eprintln!("known names: {}, or the literal 'local'", known.join(", "));
+                return 1;
+            }
+            ov.serve_from.insert(model.clone(), server.clone());
+            if let Err(e) = overrides::write(&ov) {
+                eprintln!("los serve-from: {e}");
+                return 1;
+            }
+            println!("serving {model} from {server}");
+            0
+        }
+        _ => {
+            eprintln!("usage: los serve-from [<model> [<server> | --clear]]");
+            1
+        }
     }
 }

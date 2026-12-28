@@ -185,11 +185,11 @@ pub struct RemotePool {
 
 // ---- the poll: GET /v1/peers on a remote --------------------------------------------
 
-/// The reply a remote's /v1/peers carries.
+/// The reply a remote's /v1/peers carries. The remote's self-reported name is
+/// not part of it: the name this box configured for the peer is the canonical
+/// one (the serve-from pins and the logs use it), so the poll does not read it.
 #[derive(Deserialize)]
 struct PeerReply {
-    #[serde(default)]
-    name: Option<String>,
     #[serde(default)]
     models: Vec<PeerModel>,
     #[serde(default)]
