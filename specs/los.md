@@ -81,6 +81,11 @@ the whole tick is a handful of small requests.
 | `los addon <name> on\|off` | Enable or disable one addon (the TUI's ^P command palette opens the same toggles; the state persists across daemon restarts). |
 | `los monitoring [status\|snapshot\|usage]` | Read the monitoring addon's live store over the control socket: capture state + chat count, the chat list, or the usage rows (see [Addons](#addons)). |
 | `los huggingface [search <query>\|details <repo>\|download <repo>\|job\|cancel]` | The huggingface addon's control surface: search HuggingFace for GGUF repos, show the recommended context details, download the picked quant into the router's directory and register it (specs/huggingface.md). The TUI's model filter (more than 3 characters) is the interactive path. |
+| `los remotes` | The federated los boxes and what the daemon last saw (status, models, free GTT). `los remote list` is the same. See [Remote los](#remote-los-federation). |
+| `los remote add <url> [name]` | Add a federated box to `remotes.json`. The url is `http://` on the LAN; the name defaults to the host. |
+| `los remote remove <name>` | Remove a federated box, and any serve-from pin that named it. |
+| `los remote test <name\|url>` | Poll a box's `/v1/peers` now and report what it serves. |
+| `los serve-from [<model> [<server> \| --clear]]` | Pin a model id to the box that serves it (the collision choice). No args: list the pins. |
 
 Client behavior: every verb asks the daemon first (one process drives the box,
 one load gate). When the daemon is not there, the read-only verbs and
@@ -294,7 +299,9 @@ The snapshot object: `ts`, `router_url`, `router_up`, `models[]` (`id`, `state`,
 `bytes`), `gpu{temp_c,busy_pct,gtt_used,gtt_total}`, `tts`, `free_gtt`,
 `measured{id:bytes}`, `ops[]{model,phase,started}` (loads/unloads/restarts in
 flight, from any client), `tok_s` (generation speed, null without `--metrics`),
-`warnings[]` (see [Warnings](#warnings)).
+`warnings[]` (see [Warnings](#warnings)), `remotes[]` (`name`, `url`,
+`status`, `models[]`, `free_gtt`, `last_poll` -- the federated boxes, see
+[Remote los](#remote-los-federation)).
 
 ## State files
 
@@ -307,6 +314,48 @@ flight, from any client), `tok_s` (generation speed, null without `--metrics`),
 
 All writes are atomic (tmp + rename). The cache path is part of the interface:
 the pi extension reads it for its memory gate.
+
+`remotes.json` (`$XDG_CONFIG_HOME/los/remotes.json`) is config, not state: it
+lists the federated boxes (see [Remote los](#remote-los-federation)). Like the
+overrides file it is written atomically and re-read by the daemon.
+
+## Remote los (federation)
+
+One los box can serve the models of other boxes as its own. A **hub** keeps a
+list of **remotes** (other los boxes on the LAN), polls each one's `GET
+/v1/peers`, and merges their model lists with its own into one pool. A request
+to the hub's `:7080` resolves to a serving box: a local model takes today's
+path, byte for byte; a remote model is forwarded, body unchanged, to that box's
+`:7080` and streamed back. `GET /v1/models` on the hub appends one concrete
+card per pooled model after the alias cards, each carrying a `peer` field (null
+for a local model, the server's name for a remote one), so a harness pointing
+its base URL at the hub sees one list.
+
+- **The remote list.** `$XDG_CONFIG_HOME/los/remotes.json` -- config, not state:
+  `{"remotes": [{"url": "http://host:7080", "name": "strix", "enabled": true}]}`.
+  `url` is required and `http://` only (no TLS on the LAN, by design); `name`
+  defaults to the URL's host; `enabled` defaults to true. `los remote add <url>
+  [name]`, `los remote remove <name>` and `los remote test <name|url>` edit it;
+  `los remotes` lists the boxes and what the daemon last saw. `LOS_REMOTES` (a
+  comma-separated list of URLs) overrides the file -- the quick path for tests
+  and scripts.
+- **Polling.** The daemon polls every remote's `/v1/peers` on each heartbeat. A
+  box that stops answering is marked `down`; one without `/v1/peers` (an older
+  los) is marked `unsupported` and skipped. The hub never fails because one box
+  is old or gone -- its models simply leave the pool.
+- **Collision: serve-from.** When two boxes list the same id, the serve-from pin
+  chooses the server. It lives in the overrides file (`serve_from: { "<id>":
+  "<server>" }`), re-read on every request, no restart. The default is
+  local-wins. `los serve-from <model> <server>` sets it, `los serve-from <model>
+  --clear` removes it, `los serve-from` lists the pins.
+- **Requests.** `auto` and the tiers (`auto-fast`, `auto-smart`, `auto-small`)
+  resolve across the whole pool; a tier member may live on a remote box. Tiers
+  still never load. A concrete remote model that is not loaded is loaded on its
+  box -- the hub forwards `POST /models/load` there and waits -- then served.
+  `los load` / `los unload` of a remote id forward the same way: the serving box
+  decides, the hub never loads for it and holds no files for it.
+- **No TLS, no auth, by design.** The servers are on the local network. Do not
+  expose a remote's `:7080` to the internet.
 
 ## The TUI
 
@@ -525,6 +574,9 @@ router itself is unaffected).
 | `LOS_STATE_FILE` | `~/.local/state/los/resident` | the snapshot |
 | `LOS_CACHE_FILE` | `~/.cache/los/resident.tsv` | the measured footprints |
 | `LOS_ADDON_PREFS` | `~/.local/state/los/addons.json` | the disabled addon names (the ^P popup / `los addon` toggles) |
+| `LOS_REMOTES` | (none) | a comma-separated list of remote los URLs; set, it overrides `remotes.json` (the quick path for tests and scripts) |
+| `LOS_REMOTES_FILE` | `$XDG_CONFIG_HOME/los/remotes.json` | the remote list file |
+| `LOS_LOCAL_NAME` | the hostname | this box's name in the pool; the literal `local` always means this box |
 | `LOS_PORT`, `LOS_THREADS` | `7070`, nproc/2 | `los serve` only |
 | `DOT_DIR` | `~/dotfiles` | where the preset ini and the profile live |
 | `KOKORO_SOCKET` | `$XDG_RUNTIME_DIR/kokoro-tts.sock` | the TTS daemon |

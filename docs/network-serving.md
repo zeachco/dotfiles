@@ -138,6 +138,34 @@ not assume:
 `ping ai.local` proves only ICMP. It does not prove that a TCP port is
 open.
 
+## Federating two boxes
+
+One los box (the hub) can serve the models of another box as its own. The hub
+polls the remote's `:7080` (`GET /v1/peers`) and forwards requests for the
+remote's models there, so the only port the hub needs on the remote is `:7080`.
+The remote's router (`:7070`) stays local to the remote: the remote's own los
+reaches it on loopback.
+
+Do the three settings above for `:7080` on the remote -- bind, firewall, name --
+then point the hub at it:
+
+```sh
+los remote add http://remote.local:7080 <name>
+los remote test <name>
+los remotes
+```
+
+`<name>` is the label the hub gives the box: it appears in the `peer` field of
+`/v1/models` and in the serve-from pin. The remote must run a los new enough to
+serve `/v1/peers`; an older one is marked `unsupported` and skipped, which is
+never fatal. The hub holds no model files for a remote model and downloads
+nothing -- the remote serves what it already has. When both boxes list the same
+id, choose the server with `los serve-from <model> <name>` (the default is
+local-wins).
+
+Federation carries the same caution as the ports above: no authentication and
+no TLS. Keep it to a trusted LAN.
+
 ## Security
 
 The servers have no authentication. Anyone on the same LAN can list the
