@@ -80,6 +80,7 @@ the whole tick is a handful of small requests.
 | `los addons` | The compiled-in addons and their state (on/off). |
 | `los addon <name> on\|off` | Enable or disable one addon (the TUI's ^P command palette opens the same toggles; the state persists across daemon restarts). |
 | `los monitoring [status\|snapshot\|usage]` | Read the monitoring addon's live store over the control socket: capture state + chat count, the chat list, or the usage rows (see [Addons](#addons)). |
+| `los huggingface [search <query>\|details <repo>\|download <repo>\|job\|cancel]` | The huggingface addon's control surface: search HuggingFace for GGUF repos, show the recommended context details, download the picked quant into the router's directory and register it (specs/huggingface.md). The TUI's model filter (more than 3 characters) is the interactive path. |
 
 Client behavior: every verb asks the daemon first (one process drives the box,
 one load gate). When the daemon is not there, the read-only verbs and
@@ -242,6 +243,14 @@ already collected in-process (issue #5, which absorbed the old
   (`.../los/monitoring/usage.tsv`, imported from the old sniff store on first
   run) is the one persisted artifact. Usage counting runs with the daemon,
   whether or not anyone has the view open.
+- **HuggingFace (the GGUF search):** the `huggingface` addon
+  (specs/huggingface.md) searches HuggingFace when the TUI's model-list
+  filter has more than 3 characters, shows the repo's recommended context
+  details (`gguf.context_length`, architecture) and downloads the picked
+  quant with its projector into the router's directory, writing the
+  `[id]` preset section, the `.provenance` rows and the fetch-recipe line.
+  It compiles by default, shells out to `curl` (no TLS client in the crate),
+  and degrades to an error when offline or without `curl`.
 - **Testing without the hardware:** `LOS_RGB_DRY_RUN=1` prints the frames to
   the journal instead of writing them; the `echo` addon (feature `echo`) logs
   one snapshot line per change with no device at all. The pattern logic is

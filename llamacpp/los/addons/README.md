@@ -291,3 +291,31 @@ privileges: `on_tick` formats one line (router up/down, busy/total slots,
 tok/s, CPU, RAM, temp) and logs it when it changes. It proves the pattern
 generalizes — an addon is "read the snapshot, render it" — and doubles as a
 debugging tool for what the daemon sees.
+## huggingface (the GGUF search)
+
+The `huggingface` addon (specs/huggingface.md) turns the TUI's model-list
+filter into a HuggingFace GGUF search. Once the trimmed filter has more than 3
+characters, the TUI calls the daemon's `huggingface` op and appends the hits
+after the local models as `huggingface` rows. Enter on one asks to download it:
+a confirmation popup shows the chosen quant, its files and size, and the
+recommended context details HuggingFace parsed from the GGUF
+(`gguf.context_length` and `gguf.architecture`).
+
+- Feature `huggingface`: no hardware and no new dependencies; it shells out to
+  `curl` like `_fetch-lib.sh` and `proxy.rs`, and returns an error when offline
+  or without `curl`. `build-lib.sh` attempts it on every box.
+- Daemon side (`daemon.rs`): the `{"op":"huggingface",...}` control surface
+  (`search`, `details`, `download`, `job`, `cancel`) and one download job at a
+  time on a thread `stop()` cancels and joins. Files download with
+  `curl -L --fail --retry 10 --retry-all-errors -C -` (resumable, complete
+  files skipped). After landing, the job writes the `.provenance` rows, adds
+  the `[id]` section with `c = <context_length>` when missing, inserts the
+  `fetch` recipe line before `fetch_verify`, and reloads the router.
+- Pure rules (`domain.rs`): quant preference (`UD-Q4_K_M`, `Q4_K_M`, ...),
+  shard and projector selection, the destination id (file stem at top level;
+  `<repo minus -GGUF>-<quant>` in a subdirectory for shards or a projector),
+  provenance upsert, ini section add and recipe insert — all unit-tested.
+- CLI: `los huggingface [search <query>|details <repo>|download <repo>|job|cancel]`.
+  Runtime toggle: the usual `los addon huggingface off/on`.
+- Tests: `cargo test --features huggingface` (parsers, selection, destination,
+  registration texts, the view's formatters, and the TUI's remote rows).

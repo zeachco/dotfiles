@@ -98,6 +98,11 @@ usage: los [command]
   monitoring [status|snapshot|usage]
                    the monitoring addon's captured chats and token usage;
                    the full interactive view is the TUI's ^M
+  huggingface [search <query>|details <repo>|download <repo>|job|cancel]
+                   the huggingface addon: search GGUF repos, show the
+                   recommended context, download the picked quant into the
+                   router's directory (the TUI's model filter is the
+                   interactive path -- type more than 3 characters)
   overlay <event>
                    push an overlay event to the addons -- a temporary
                    animation that overrides the default pattern until it
@@ -126,6 +131,7 @@ fn main() {
         Some("herdr") => cli::herdr_cmd(&args[1..]),
         Some("addons") => cli::addons(&args[1..]),
         Some("monitoring") => cli::monitoring(&args[1..]),
+        Some("huggingface") => cli::huggingface(&args[1..]),
         Some("addon") => cli::addon_cmd(&args[1..]),
         Some("overlay") => cli::overlay(&args[1..]),
         Some("-h") | Some("--help") | Some("help") => {

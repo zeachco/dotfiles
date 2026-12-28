@@ -1203,3 +1203,146 @@ pub fn overlay(args: &[String]) -> i32 {
         }
     }
 }
+
+/// `los huggingface [search <query> | details <repo> | download <repo> |
+/// job | cancel]`: the huggingface addon's control surface
+/// (specs/huggingface.md). The TUI's model filter is the interactive path;
+/// these verbs drive the same API by hand.
+pub fn huggingface(args: &[String]) -> i32 {
+    let what = args.first().map(|s| s.as_str()).unwrap_or("job");
+    let repo_arg = |args: &[String]| -> Result<String, i32> {
+        match args.get(1) {
+            Some(r) if !r.is_empty() => Ok(r.clone()),
+            _ => {
+                eprintln!("usage: los huggingface {what} <owner/name>");
+                Err(2)
+            }
+        }
+    };
+    let req = match what {
+        "search" => {
+            let q = args[1..].join(" ");
+            if q.trim().chars().count() < 4 {
+                eprintln!("los huggingface search needs more than 3 characters");
+                return 2;
+            }
+            json!({"op": "huggingface", "action": "search", "q": q})
+        }
+        "details" => match repo_arg(args) {
+            Ok(repo) => json!({"op": "huggingface", "action": "details", "repo": repo}),
+            Err(c) => return c,
+        },
+        "download" => match repo_arg(args) {
+            Ok(repo) => json!({"op": "huggingface", "action": "download", "repo": repo}),
+            Err(c) => return c,
+        },
+        "cancel" => json!({"op": "huggingface", "action": "cancel"}),
+        "job" => json!({"op": "huggingface", "action": "job"}),
+        other => {
+            eprintln!(
+                "los huggingface: unknown action '{other}' (search|details|download|job|cancel)"
+            );
+            return 2;
+        }
+    };
+    let reply = match call(req, Duration::from_secs(30)) {
+        Ok(v) if api::is_ok(&v) => v,
+        Ok(v) => {
+            eprintln!("huggingface: {}", api::err_of(&v));
+            return 1;
+        }
+        Err(e) => {
+            eprintln!("huggingface: {e}");
+            return 1;
+        }
+    };
+    match what {
+        "search" => {
+            let hits = reply
+                .get("results")
+                .and_then(|r| r.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if hits.is_empty() {
+                println!("no huggingface results");
+            }
+            for h in &hits {
+                let repo = h.get("repo").and_then(|x| x.as_str()).unwrap_or("?");
+                let dl = h.get("downloads").and_then(|x| x.as_u64()).unwrap_or(0);
+                let likes = h.get("likes").and_then(|x| x.as_u64()).unwrap_or(0);
+                println!("{repo}  {dl} downloads  {likes} likes");
+            }
+        }
+        "details" => {
+            let p = reply.get("plan").cloned().unwrap_or(json!({}));
+            let get = |k: &str| p.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+            println!("id: {}", get("id"));
+            println!("repo: {}", get("repo"));
+            let quant = get("quant");
+            println!("quant: {}", if quant.is_empty() { "-" } else { &quant });
+            match p.get("context_length").and_then(|x| x.as_u64()) {
+                Some(c) => println!("recommended context: {c} tokens"),
+                None => println!("recommended context: unknown"),
+            }
+            let arch = get("architecture");
+            if !arch.is_empty() {
+                println!("architecture: {arch}");
+            }
+            println!("dest: {}", get("dest_display"));
+            let total = p.get("total_bytes").and_then(|x| x.as_u64()).unwrap_or(0);
+            let files = p
+                .get("files")
+                .and_then(|x| x.as_array())
+                .cloned()
+                .unwrap_or_default();
+            println!("files ({}):", fmt::gib(total));
+            for f in &files {
+                let path = f.get("path").and_then(|x| x.as_str()).unwrap_or("?");
+                let size = f.get("size").and_then(|x| x.as_u64()).unwrap_or(0);
+                println!("  {path}  {}", fmt::gib(size));
+            }
+            let on_disk = p
+                .get("already_on_disk")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false);
+            if on_disk {
+                println!("already on disk");
+            }
+        }
+        "download" => {
+            if let Some(j) = reply.get("job") {
+                print_hf_job(j);
+            }
+        }
+        "job" => match reply.get("job") {
+            Some(j) if !j.is_null() => print_hf_job(j),
+            _ => println!("no download job"),
+        },
+        "cancel" => println!("cancel requested"),
+        _ => {}
+    }
+    0
+}
+
+/// One download job's progress line, for `los huggingface download|job`.
+fn print_hf_job(j: &Value) {
+    let repo = j.get("repo").and_then(|x| x.as_str()).unwrap_or("?");
+    let id = j.get("id").and_then(|x| x.as_str()).unwrap_or("");
+    let phase = j.get("phase").and_then(|x| x.as_str()).unwrap_or("?");
+    let done = j.get("done_bytes").and_then(|x| x.as_u64()).unwrap_or(0);
+    let total = j.get("total_bytes").and_then(|x| x.as_u64()).unwrap_or(0);
+    let files_done = j.get("files_done").and_then(|x| x.as_u64()).unwrap_or(0);
+    let files_total = j.get("files_total").and_then(|x| x.as_u64()).unwrap_or(0);
+    let label = if id.is_empty() { repo } else { id };
+    let pct = (done.min(total) * 100).checked_div(total).unwrap_or(0);
+    println!(
+        "{label}  {phase}  {} / {}  ({pct}%, {files_done}/{files_total} files)",
+        fmt::gib(done),
+        fmt::gib(total)
+    );
+    if let Some(e) = j.get("error").and_then(|x| x.as_str())
+        && !e.is_empty()
+    {
+        println!("  {e}");
+    }
+}

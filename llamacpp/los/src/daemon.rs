@@ -611,6 +611,7 @@ fn dispatch(d: Arc<Daemon>) -> impl Fn(Value) -> Value + Send + Sync {
             "overlay" => op_overlay(&d, &req),
             "monitoring" => op_monitoring(&d, &req),
             "voice" => op_voice(&d, &req),
+            "huggingface" => op_huggingface(&d, &req),
             _ => api::error_reply(format!("unknown op: {op}")),
         }
     }
@@ -687,6 +688,26 @@ fn op_addon(d: &Daemon, req: &Value) -> Value {
         if enable { "enabled" } else { "disabled" }
     ));
     json!({"ok": true})
+}
+
+/// The huggingface addon's control surface (specs/huggingface.md): search,
+/// details, download, job, cancel. An addon that is off (the plugins popup)
+/// refuses the request; one that is not compiled in says so.
+fn op_huggingface(d: &Daemon, req: &Value) -> Value {
+    for addon in d.addons.iter() {
+        if addon.name() == "huggingface" {
+            if !d.addon_enabled("huggingface") {
+                return api::error_reply(
+                    "the huggingface addon is off -- enable it in the plugins popup (^P)",
+                );
+            }
+            return match addon.api(req) {
+                Some(reply) => reply,
+                None => api::error_reply("the huggingface addon is off"),
+            };
+        }
+    }
+    api::error_reply("the huggingface addon is not compiled into this build")
 }
 
 /// The monitoring addon's control surface (`los monitoring`, and the TUI's

@@ -19,6 +19,11 @@ monitoring = []
 # degrades at runtime (no Kokoro -> system TTS), and build-lib.sh drops it at
 # build time when it does not compile.
 voice = []
+# The huggingface addon (specs/huggingface.md): a GGUF search over the model
+# list's filter, with the picked quant downloaded into the router's directory.
+# No hardware and no new dependencies; it shells out to curl, like the fetch
+# scripts and the proxy. Degrades at runtime when offline or without curl.
+huggingface = []
 # The in-process Kokoro (specs/voice.md): synthesize with any-tts (candle)
 # inside the daemon instead of asking a Kokoro daemon over a socket. No
 # Python, no venv, no per-OS service unit -- the weights are read from disk

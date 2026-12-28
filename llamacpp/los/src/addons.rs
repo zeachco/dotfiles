@@ -97,6 +97,8 @@ pub fn registry() -> Vec<Box<dyn HardwareAddon>> {
     out.push(Box::new(monitoring::daemon::MonitoringAddon::new()));
     #[cfg(feature = "voice")]
     out.push(Box::new(voice::VoiceAddon::new()));
+    #[cfg(feature = "huggingface")]
+    out.push(Box::new(huggingface::daemon::HuggingFaceAddon::new()));
     out
 }
 
@@ -117,3 +119,7 @@ pub mod monitoring;
 #[cfg(feature = "voice")]
 #[path = "../addons/voice/mod.rs"]
 pub mod voice;
+
+#[cfg(feature = "huggingface")]
+#[path = "../addons/huggingface/mod.rs"]
+pub mod huggingface;

@@ -45,9 +45,15 @@ use ratatui::crossterm::execute;
 #[cfg(feature = "monitoring")]
 use std::io::Write;
 
+// The huggingface addon (specs/huggingface.md): the search state, the remote
+// rows in the model list and the download confirmation.
+#[cfg(feature = "huggingface")]
+use crate::addons::huggingface::view as hf;
+
 static GRN: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Green));
 static YEL: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Yellow));
 static RED: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Red));
+static CYA: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Cyan));
 static DIM: LazyLock<Style> = LazyLock::new(|| Style::default().add_modifier(Modifier::DIM));
 static BOLD: LazyLock<Style> = LazyLock::new(|| Style::default().add_modifier(Modifier::BOLD));
 
@@ -83,6 +89,10 @@ struct Row {
     /// loaded | sleeping | unloaded | busy (derived, for display only)
     state: String,
     model: Option<router::Model>,
+    /// A HuggingFace search hit: the row is a remote repo, not a router
+    /// model (specs/huggingface.md). None on every local row.
+    #[cfg(feature = "huggingface")]
+    remote: Option<hf::Hit>,
 }
 
 #[derive(Clone)]
@@ -102,6 +112,26 @@ enum Msg {
     /// The micd state fetched when the palette opened: (recording, muted).
     /// None when micd is not running or did not answer.
     VoiceState(Option<(bool, bool)>),
+    /// The huggingface search reply for one query.
+    #[cfg(feature = "huggingface")]
+    HfSearch {
+        query: String,
+        result: Result<Vec<hf::Hit>, String>,
+    },
+    /// The huggingface repo details (the download plan).
+    #[cfg(feature = "huggingface")]
+    HfDetails {
+        repo: String,
+        result: Result<hf::Selection, String>,
+    },
+    /// The download job start reply.
+    #[cfg(feature = "huggingface")]
+    HfStarted { result: Result<hf::Job, String> },
+    /// One download job poll.
+    #[cfg(feature = "huggingface")]
+    HfJob {
+        result: Result<Option<hf::Job>, String>,
+    },
 }
 
 /// What the enter menu can do to the selected row.
@@ -145,6 +175,10 @@ enum Confirm {
         target: String,
         plan: router::LoadPlan,
     },
+    /// The huggingface download confirmation: the fetched plan (the chosen
+    /// quant, its files, the recommended context, the destination).
+    #[cfg(feature = "huggingface")]
+    HfDownload(Box<hf::Selection>),
 }
 
 /// One entry of the ^P command palette: every command the TUI has, with its
@@ -230,6 +264,11 @@ struct App {
     show_plugins: bool,
     plugins: Vec<(String, bool)>,
     plugin_sel: usize,
+    /// The huggingface search state (specs/huggingface.md): the filter query,
+    /// the remote rows, the details cache and the download job. Exists only
+    /// with the `huggingface` feature.
+    #[cfg(feature = "huggingface")]
+    hf: hf::View,
     status: String,
     busy: Option<String>,
     /// Toggles queued while a batch runs: (model id, is_tts), in the order
@@ -294,6 +333,8 @@ impl App {
             show_plugins: false,
             plugins: Vec::new(),
             plugin_sel: 0,
+            #[cfg(feature = "huggingface")]
+            hf: hf::View::default(),
             status: String::new(),
             busy: None,
             pending: Vec::new(),
@@ -340,6 +381,8 @@ impl App {
                 is_tts: false,
                 state,
                 model: Some(m.clone()),
+                #[cfg(feature = "huggingface")]
+                remote: None,
             });
         }
         if let Some(t) = &snap.tts
@@ -357,6 +400,8 @@ impl App {
                 is_tts: true,
                 state: state.to_string(),
                 model: None,
+                #[cfg(feature = "huggingface")]
+                remote: None,
             });
         }
         let measured = &snap.measured;
@@ -418,7 +463,160 @@ impl App {
             }
         };
         rows.sort_by_key(|r| key(r));
+        // The huggingface hits follow the local models, in the search
+        // endpoint's order (downloads, most first). They exist only while the
+        // filter still matches the query the hits were fetched for.
+        #[cfg(feature = "huggingface")]
+        if self.hf_active() && self.hf.query == self.filter.trim() {
+            for hit in &self.hf.hits {
+                rows.push(Row {
+                    id: hit.repo.clone(),
+                    is_tts: false,
+                    state: "huggingface".into(),
+                    model: None,
+                    remote: Some(hit.clone()),
+                });
+            }
+        }
         rows
+    }
+
+    /// Whether the filter is long enough to search HuggingFace: more than 3
+    /// characters (specs/huggingface.md).
+    #[cfg(feature = "huggingface")]
+    fn hf_active(&self) -> bool {
+        self.filter.trim().chars().count() >= hf::MIN_QUERY_CHARS
+    }
+
+    /// The filter just changed: restart the typing pause that gates a search.
+    #[cfg(feature = "huggingface")]
+    fn hf_typed(&mut self) {
+        self.hf.typed();
+    }
+
+    /// Move the huggingface side forward: search once the filter has rested
+    /// past 3 characters, prefetch the details of the selected remote row,
+    /// and poll the running download job. Called from fetch(), so the 800 ms
+    /// gate already paces it.
+    #[cfg(feature = "huggingface")]
+    fn hf_tick(&mut self) {
+        let q = self.filter.trim().to_string();
+        if q.chars().count() < hf::MIN_QUERY_CHARS {
+            if self.hf.query != q || !self.hf.hits.is_empty() {
+                self.hf.query.clear();
+                self.hf.hits.clear();
+                self.hf.error = None;
+                self.hf.want_confirm = None;
+            }
+            return;
+        }
+        // One search per query, after the typing pause.
+        if self.daemon_up
+            && self.hf.query != q
+            && self.hf.pending.is_none()
+            && self.hf.settled()
+        {
+            self.hf.query = q.clone();
+            self.hf.hits.clear();
+            self.hf.error = None;
+            self.hf.pending = Some(q.clone());
+            let tx = self.tx.clone();
+            std::thread::spawn(move || {
+                let result = hf::search(&q);
+                let _ = tx.send(Msg::HfSearch { query: q, result });
+            });
+        }
+        // Details for the selected remote row: the preview and the download
+        // confirmation both read them.
+        if let Some(repo) = self.hf_selected_repo() {
+            self.ensure_hf_details(&repo);
+        }
+        // Job polling while a download runs.
+        if self.daemon_up && self.hf.job_active() && !self.hf.job_pending {
+            self.hf.job_pending = true;
+            let tx = self.tx.clone();
+            std::thread::spawn(move || {
+                let result = hf::job();
+                let _ = tx.send(Msg::HfJob { result });
+            });
+        }
+    }
+
+    /// The selected row, when it is a HuggingFace row: its repo.
+    #[cfg(feature = "huggingface")]
+    fn hf_selected_repo(&self) -> Option<String> {
+        if !self.hf_active() || self.hf.query != self.filter.trim() {
+            return None;
+        }
+        self.hf
+            .hits
+            .iter()
+            .find(|h| h.repo == self.selected)
+            .map(|h| h.repo.clone())
+    }
+
+    /// Fetch one repo's details, once, on a thread: the reply caches the plan
+    /// and may open the confirmation the user asked for.
+    #[cfg(feature = "huggingface")]
+    fn ensure_hf_details(&mut self, repo: &str) {
+        if !self.daemon_up
+            || self.hf.plans.contains_key(repo)
+            || self.hf.details_pending.contains(repo)
+        {
+            return;
+        }
+        self.hf.details_pending.insert(repo.to_string());
+        let repo = repo.to_string();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = hf::details(&repo);
+            let _ = tx.send(Msg::HfDetails { repo, result });
+        });
+    }
+
+    /// Enter on a HuggingFace row: open the download confirmation with the
+    /// cached plan, or fetch the details first and open it when they land.
+    #[cfg(feature = "huggingface")]
+    fn open_hf_confirm(&mut self, repo: String) {
+        if self.busy.is_some() {
+            self.status = "another operation is in flight -- try again".into();
+            return;
+        }
+        if !self.daemon_up {
+            self.status =
+                "huggingface needs the los daemon: systemctl --user start los.service".into();
+            return;
+        }
+        if let Some(plan) = self.hf.plans.get(&repo).cloned() {
+            self.status.clear();
+            self.confirm = Some(Confirm::HfDownload(Box::new(plan)));
+        } else {
+            self.hf.want_confirm = Some(repo.clone());
+            self.ensure_hf_details(&repo);
+            self.status = format!("fetching huggingface details for {repo}...");
+        }
+    }
+
+    /// Start the download after the confirmation: the daemon runs the job on
+    /// its own thread, the TUI polls the job for progress in the row badge.
+    #[cfg(feature = "huggingface")]
+    fn run_hf_download(&mut self, plan: hf::Selection) {
+        self.status = format!("starting the {} download...", plan.id);
+        let repo = plan.repo.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = hf::download(&repo);
+            let _ = tx.send(Msg::HfStarted { result });
+        });
+    }
+
+    /// The selected row's remote repo, if the selection is a HF hit.
+    #[cfg(feature = "huggingface")]
+    fn selected_remote(&self) -> Option<String> {
+        self.rows()
+            .into_iter()
+            .find(|r| r.id == self.selected)
+            .and_then(|r| r.remote.map(|h| h.repo))
     }
 
     fn visible_index(&self) -> usize {
@@ -477,6 +675,8 @@ impl App {
         if let Some(view) = self.monitoring.as_mut() {
             view.fetch();
         }
+        #[cfg(feature = "huggingface")]
+        self.hf_tick();
     }
 
     /// The addon list for the plugins popup: name + enabled, in the daemon's
@@ -865,6 +1065,70 @@ impl App {
                     }
                 }
                 Msg::VoiceState(state) => self.voice_state = state,
+                #[cfg(feature = "huggingface")]
+                Msg::HfSearch { query, result } => {
+                    if self.hf.pending.as_deref() == Some(query.as_str()) {
+                        self.hf.pending = None;
+                    }
+                    if self.hf.query == query {
+                        match result {
+                            Ok(hits) => {
+                                self.hf.hits = hits;
+                                self.hf.error = None;
+                            }
+                            Err(e) => {
+                                self.hf.hits.clear();
+                                self.hf.error = Some(e);
+                            }
+                        }
+                    }
+                }
+                #[cfg(feature = "huggingface")]
+                Msg::HfDetails { repo, result } => {
+                    self.hf.details_pending.remove(&repo);
+                    match result {
+                        Ok(plan) => {
+                            self.hf.plans.insert(repo.clone(), plan.clone());
+                            if self.hf.want_confirm.as_deref() == Some(repo.as_str())
+                                && self.confirm.is_none()
+                                && self.busy.is_none()
+                            {
+                                self.hf.want_confirm = None;
+                                self.status.clear();
+                                self.confirm = Some(Confirm::HfDownload(Box::new(plan)));
+                            }
+                        }
+                        Err(e) => {
+                            if self.hf.want_confirm.as_deref() == Some(repo.as_str()) {
+                                self.hf.want_confirm = None;
+                                self.status = format!("huggingface details for {repo}: {e}");
+                            }
+                        }
+                    }
+                }
+                #[cfg(feature = "huggingface")]
+                Msg::HfStarted { result } => match result {
+                    Ok(job) => {
+                        self.status = format!("downloading {} from huggingface...", job.repo);
+                        self.hf.job = Some(job);
+                    }
+                    Err(e) => self.status = format!("download: {e}"),
+                },
+                #[cfg(feature = "huggingface")]
+                Msg::HfJob { result } => {
+                    self.hf.job_pending = false;
+                    match result {
+                        Ok(Some(job)) => {
+                            let was_active = self.hf.job_active();
+                            if was_active && !job.active() {
+                                self.status = hf::job_done_line(&job);
+                            }
+                            self.hf.job = Some(job);
+                        }
+                        Ok(None) => self.hf.job = None,
+                        Err(e) => self.status = format!("huggingface job: {e}"),
+                    }
+                }
             }
         }
     }
@@ -1547,7 +1811,11 @@ fn slowest_fastest(sessions: &[daemon::SessionSpeed]) -> Option<((String, f64), 
 /// list), else the steady state. The router's own "loading" state (a load
 /// started outside the control API -- the replay, a manual POST) has no op to
 /// time, so it shows the plain "loading…".
-fn badge_of(r: &Row, ops: &[daemon::OpInfo], now: u64) -> (String, Style) {
+fn badge_of(app: &App, r: &Row, ops: &[daemon::OpInfo], now: u64) -> (String, Style) {
+    #[cfg(feature = "huggingface")]
+    if let Some(hit) = &r.remote {
+        return hf_badge(app, &hit.repo);
+    }
     if let Some(o) = ops.iter().find(|o| o.model == r.id) {
         return match o.phase.as_str() {
             "loading" => (format!("loading {}s", now.saturating_sub(o.started)), *YEL),
@@ -1746,6 +2014,10 @@ fn emoji_of(app: &App, r: &Row) -> Option<&'static str> {
     if r.is_tts {
         return None;
     }
+    #[cfg(feature = "huggingface")]
+    if r.remote.is_some() {
+        return None;
+    }
     if app.overrides.default.as_deref() == Some(r.id.as_str()) {
         return Some("🏠");
     }
@@ -1758,7 +2030,30 @@ fn emoji_of(app: &App, r: &Row) -> Option<&'static str> {
 /// The prefix column: the slot bar plus the busy/total count. Kokoro gets one
 /// of its own ("0/1" -- it has a single slot and no busy telemetry), so every
 /// row reads the same way.
+/// A HuggingFace row's badge: the download job's progress when this repo is
+/// the one being fetched, else the plain "huggingface" marker.
+#[cfg(feature = "huggingface")]
+fn hf_badge(app: &App, repo: &str) -> (String, Style) {
+    if let Some(j) = &app.hf.job
+        && j.repo == repo
+    {
+        return match j.phase.as_str() {
+            "downloading" => (format!("getting {}%", hf::pct(j)), *YEL),
+            "registering" => ("adding…".into(), *YEL),
+            "done" => ("downloaded".into(), *GRN),
+            "failed" => ("failed".into(), *RED),
+            "cancelled" => ("cancelled".into(), *DIM),
+            other => (other.to_string(), *YEL),
+        };
+    }
+    ("huggingface".into(), *CYA)
+}
+
 fn prefix_of(r: &Row) -> (String, Style) {
+    #[cfg(feature = "huggingface")]
+    if r.remote.is_some() {
+        return ("      ".into(), *DIM);
+    }
     match &r.model {
         Some(m) if m.state == "loaded" => match m.slots {
             Some(s) => {
@@ -1792,6 +2087,13 @@ fn prefix_of(r: &Row) -> (String, Style) {
 /// The size string at the end of a row: the GTT pin while loaded, the disk
 /// weight otherwise, Kokoro's system RAM.
 fn size_of(app: &App, r: &Row) -> String {
+    #[cfg(feature = "huggingface")]
+    if let Some(hit) = &r.remote {
+        if let Some(plan) = app.hf.plan(&hit.repo) {
+            return format!("{} on HF", gib(plan.total_bytes));
+        }
+        return format!("{} dl", hf::human_count(hit.downloads));
+    }
     match &r.model {
         Some(m) => {
             if m.state == "loaded" {
@@ -1844,7 +2146,7 @@ fn list_metrics(app: &App) -> ListMetrics {
     let now = unix_secs();
     let bw = rows
         .iter()
-        .map(|r| badge_of(r, &ops, now).0.chars().count())
+        .map(|r| badge_of(app, r, &ops, now).0.chars().count())
         .max()
         .unwrap_or(8);
     let size_max = rows
@@ -1866,7 +2168,7 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
     let m = list_metrics(app);
     let ops = app.snap.as_ref().map(|s| s.ops.clone()).unwrap_or_default();
     let now = unix_secs();
-    let badges: Vec<(String, Style)> = rows.iter().map(|r| badge_of(r, &ops, now)).collect();
+    let badges: Vec<(String, Style)> = rows.iter().map(|r| badge_of(app, r, &ops, now)).collect();
     let sel = app.visible_index();
     let items: Vec<ListItem> = rows
         .iter()
@@ -1929,7 +2231,18 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
     let title = if app.filter.is_empty() {
         " models ".to_string()
     } else {
-        format!(" models  ·  filter: {} ", app.filter)
+        #[cfg(feature = "huggingface")]
+        {
+            format!(
+                " models  ·  filter: {} {} ",
+                app.filter,
+                app.hf.title_chip()
+            )
+        }
+        #[cfg(not(feature = "huggingface"))]
+        {
+            format!(" models  ·  filter: {} ", app.filter)
+        }
     };
     let list = List::new(items)
         .block(Block::default().borders(Borders::ALL).title(title))
@@ -1941,6 +2254,10 @@ fn draw_list(frame: &mut Frame, area: Rect, app: &App) {
 fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
     let rows = app.rows();
     let text = match rows.get(app.visible_index()) {
+        #[cfg(feature = "huggingface")]
+        Some(row) if row.remote.is_some() => {
+            preview_hf(app, row.remote.as_ref().unwrap())
+        }
         Some(row) if row.is_tts => preview_tts(app),
         Some(row) => preview_model(app, row.model.as_ref().unwrap()),
         None => vec![Line::from(Span::styled("nothing to preview", *DIM))],
@@ -2039,6 +2356,53 @@ fn draw_confirm(frame: &mut Frame, area: Rect, app: &App) {
             (
                 " unload and load ".to_string(),
                 " enter run · esc keep ",
+                lines,
+            )
+        }
+        #[cfg(feature = "huggingface")]
+        Confirm::HfDownload(plan) => {
+            let mut lines = vec![
+                format!("Download {} from huggingface?", plan.repo),
+                String::new(),
+                format!(
+                    "quant {}  ·  {}  ·  {}",
+                    if plan.quant.is_empty() {
+                        "-"
+                    } else {
+                        plan.quant.as_str()
+                    },
+                    hf::files_summary(plan),
+                    gib(plan.total_bytes)
+                ),
+            ];
+            for f in plan.files.iter().take(6) {
+                lines.push(format!("  {}  {}", hf::file_name(&f.path), gib(f.size)));
+            }
+            if plan.files.len() > 6 {
+                lines.push(format!("  ... {} more", plan.files.len() - 6));
+            }
+            lines.push(String::new());
+            lines.push(format!("Destination: {}", plan.dest_display));
+            if let Some(c) = plan.context_length {
+                lines.push(format!(
+                    "Recommended context: {}",
+                    hf::ctx_line(c, hf::preset_np())
+                ));
+            }
+            if let Some(a) = &plan.architecture {
+                lines.push(format!("Architecture: {a}"));
+            }
+            if plan.already_on_disk {
+                lines.push("Already on disk: complete files are skipped.".to_string());
+            }
+            lines.push(String::new());
+            lines.push("Writes the [id] section with that context to models.ini,".to_string());
+            lines.push(
+                "records provenance, adds the fetch recipe, and reloads the router.".to_string(),
+            );
+            (
+                format!(" download {} ", plan.id),
+                " enter download · esc keep ",
                 lines,
             )
         }
@@ -2256,6 +2620,75 @@ fn preview_model(app: &App, m: &router::Model) -> Vec<Line<'static>> {
         Span::styled("[enter] ", *BOLD),
         Span::raw("actions for this model (load / unload / auto default / auto-load / auto-lama / delete files)"),
     ]));
+    out
+}
+
+/// A HuggingFace search row's preview: the repo's counters, and once its
+/// details land, the recommended llama.cpp details -- quant, architecture,
+/// context length, files, destination. The download job's progress shows
+/// here too while it runs.
+#[cfg(feature = "huggingface")]
+fn preview_hf(app: &App, hit: &hf::Hit) -> Vec<Line<'static>> {
+    let mut out: Vec<Line<'static>> = Vec::new();
+    out.push(Line::from(Span::styled(hit.repo.clone(), *BOLD)));
+    out.push(Line::from(Span::styled(
+        format!(
+            "huggingface  ·  {} downloads  ·  {} likes",
+            hf::human_count(hit.downloads),
+            hf::human_count(hit.likes)
+        ),
+        *CYA,
+    )));
+    out.push(Line::from(""));
+    match app.hf.plan(&hit.repo) {
+        Some(plan) => {
+            if !plan.quant.is_empty() {
+                kv(&mut out, "quant", plan.quant.clone());
+            }
+            if let Some(a) = &plan.architecture {
+                kv(&mut out, "arch", a.clone());
+            }
+            if let Some(c) = plan.context_length {
+                kv(&mut out, "ctx", hf::ctx_line(c, hf::preset_np()));
+            }
+            kv(
+                &mut out,
+                "files",
+                format!("{} ({})", hf::files_summary(plan), gib(plan.total_bytes)),
+            );
+            kv(&mut out, "id", plan.id.clone());
+            kv(&mut out, "dest", plan.dest_display.clone());
+            if plan.already_on_disk {
+                out.push(Line::from(Span::styled("  already on disk", *YEL)));
+            }
+        }
+        None => out.push(Line::from(Span::styled(
+            "  fetching details from huggingface…",
+            *DIM,
+        ))),
+    }
+    if let Some(j) = &app.hf.job
+        && j.repo == hit.repo
+    {
+        out.push(Line::from(""));
+        out.push(Line::from(Span::styled(
+            format!(
+                "  {} {}%  {} / {}  {}/{} files",
+                j.phase,
+                hf::pct(j),
+                gib(j.done_bytes),
+                gib(j.total_bytes),
+                j.files_done,
+                j.files_total
+            ),
+            *YEL,
+        )));
+        if let Some(e) = &j.error {
+            out.push(Line::from(Span::styled(format!("  {e}"), *DIM)));
+        }
+    }
+    out.push(Line::from(""));
+    out.push(Line::from(Span::styled("enter asks to download it", *DIM)));
     out
 }
 
@@ -2878,6 +3311,8 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                     Some(Confirm::UnloadAndLoad { target, plan }) => {
                         app.run_unload_and_load(target, plan)
                     }
+                    #[cfg(feature = "huggingface")]
+                    Some(Confirm::HfDownload(plan)) => app.run_hf_download(*plan),
                     None => {}
                 },
                 _ => {}
@@ -2982,6 +3417,8 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                 // esc only clears the filter, then the marks, then quits.
                 if !app.filter.is_empty() {
                     app.filter.clear();
+                    #[cfg(feature = "huggingface")]
+                    app.hf_typed();
                 } else if !app.marked.is_empty() {
                     app.marked.clear();
                 } else {
@@ -3028,16 +3465,30 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
             }
             KeyCode::Backspace => {
                 app.filter.pop();
+                #[cfg(feature = "huggingface")]
+                app.hf_typed();
             }
             KeyCode::Tab => {
                 if let Some(r) = rows.get(app.visible_index())
                     && !app.marked.remove(&r.id)
                 {
+                    // A HuggingFace row is not a local model: never marked.
+                    #[cfg(feature = "huggingface")]
+                    if r.remote.is_some() {
+                        continue;
+                    }
                     app.marked.insert(r.id.clone());
                 }
             }
             KeyCode::Enter => {
                 if app.marked.is_empty() {
+                    // A HuggingFace row has no local action menu: enter asks
+                    // to download it (specs/huggingface.md).
+                    #[cfg(feature = "huggingface")]
+                    if let Some(repo) = app.selected_remote() {
+                        app.open_hf_confirm(repo);
+                        continue;
+                    }
                     // No marks: ask what to do with the selected model.
                     app.open_menu();
                 } else {
@@ -3059,6 +3510,8 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
             // q no longer quits (esc and ctrl-c do).
             KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::ALT) => {
                 app.filter.push(c);
+                #[cfg(feature = "huggingface")]
+                app.hf_typed();
             }
             _ => {}
         }
@@ -3083,15 +3536,18 @@ mod tests {
             is_tts: false,
             state: state.into(),
             model: None,
+            #[cfg(feature = "huggingface")]
+            remote: None,
         }
     }
 
     #[test]
     fn badge_is_the_steady_state_without_an_op() {
-        assert_eq!(badge_of(&row("m", "loaded"), &[], 0).0, "loaded");
-        assert_eq!(badge_of(&row("m", "sleeping"), &[], 0).0, "asleep");
-        assert_eq!(badge_of(&row("m", "loading"), &[], 0).0, "loading…");
-        assert_eq!(badge_of(&row("m", "unloaded"), &[], 0).0, "unloaded");
+        let app = App::new();
+        assert_eq!(badge_of(&app, &row("m", "loaded"), &[], 0).0, "loaded");
+        assert_eq!(badge_of(&app, &row("m", "sleeping"), &[], 0).0, "asleep");
+        assert_eq!(badge_of(&app, &row("m", "loading"), &[], 0).0, "loading…");
+        assert_eq!(badge_of(&app, &row("m", "unloaded"), &[], 0).0, "unloaded");
     }
 
     fn loaded_model(id: &str, busy: usize, total: usize) -> router::Model {
@@ -3275,23 +3731,67 @@ mod tests {
         assert!(preview_row > list_bottom);
     }
 
+    #[cfg(feature = "huggingface")]
+    #[test]
+    fn huggingface_hits_join_the_rows_only_while_the_filter_matches() {
+        let mut app = app_with(vec![unloaded_model("qwen4-local")], false);
+        app.filter = "qwen4".into();
+        app.hf.query = "qwen4".into();
+        app.hf.hits = vec![hf::Hit {
+            repo: "ggml-org/Qwen4-35B-A3B-GGUF".into(),
+            downloads: 2_357_848,
+            likes: 184,
+        }];
+        let rows = app.rows();
+        let remote = rows
+            .iter()
+            .find(|r| r.id == "ggml-org/Qwen4-35B-A3B-GGUF")
+            .expect("the HF row is in the list");
+        assert!(remote.remote.is_some());
+        assert_eq!(
+            rows.last().map(|r| r.id.as_str()),
+            Some("ggml-org/Qwen4-35B-A3B-GGUF"),
+            "the HF rows follow the local models"
+        );
+        assert_eq!(
+            hf_badge(&app, "ggml-org/Qwen4-35B-A3B-GGUF").0,
+            "huggingface"
+        );
+        // A filter shorter than 4 chars hides the hits (no search runs there).
+        app.filter = "qwe".into();
+        assert!(app.rows().iter().all(|r| r.remote.is_none()));
+        // A different long filter hides the stale hits too.
+        app.filter = "gemma".into();
+        assert!(app.rows().iter().all(|r| r.remote.is_none()));
+    }
+
     #[test]
     fn badge_is_the_op_phase_with_elapsed_time() {
+        let app = App::new();
         let ops = vec![daemon::OpInfo {
             model: "m".into(),
             phase: "unloading".into(),
             started: 100,
         }];
-        assert_eq!(badge_of(&row("m", "loaded"), &ops, 130).0, "unloading 30s");
+        assert_eq!(
+            badge_of(&app, &row("m", "loaded"), &ops, 130).0,
+            "unloading 30s"
+        );
         // The elapsed time never goes negative, even if the clock is behind.
-        assert_eq!(badge_of(&row("m", "loaded"), &ops, 50).0, "unloading 0s");
+        assert_eq!(
+            badge_of(&app, &row("m", "loaded"), &ops, 50).0,
+            "unloading 0s"
+        );
         // Another model's op does not touch this row.
         let other = vec![daemon::OpInfo {
             model: "x".into(),
             phase: "loading".into(),
             started: 100,
         }];
-        assert_eq!(badge_of(&row("m", "loaded"), &other, 130).0, "loaded");
+        assert_eq!(
+            badge_of(&app, &row("m", "loaded"), &other, 130).0,
+            "loaded"
+        );
     }
 
     #[test]
