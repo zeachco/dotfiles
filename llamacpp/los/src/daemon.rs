@@ -20,9 +20,10 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::util::log;
+use crate::remotes::{Remote, RemotePool, RemoteState};
 use crate::{
-    addons, api, config, fmt, gpu, herdr, hoststats, http, mem, metrics, overrides, proxy, restore,
-    router, state, tts,
+    addons, api, config, fmt, gpu, herdr, hoststats, http, mem, metrics, overrides, proxy, remotes,
+    restore, router, state, tts,
 };
 
 // ---- the snapshot every view renders -----------------------------------------
@@ -74,6 +75,13 @@ pub struct Snapshot {
     /// gather): only the daemon's tick feeds addons, and it always fills this.
     #[serde(default)]
     pub host: hoststats::Host,
+    /// The federated pool (remote-los-federation): one entry per configured
+    /// remote los, as the last poll saw it. Empty when no remotes are
+    /// configured, or on a direct read that skips the poller (the TUI's
+    /// fallback). The daemon fills it every full gather; the request path
+    /// (:7080) reads the same data from the shared pool.
+    #[serde(default)]
+    pub remotes: Vec<RemoteState>,
 }
 
 /// One generating model and its current speed, for the TUI's slowest/fastest
@@ -137,6 +145,7 @@ pub fn gather(url: &str) -> Snapshot {
         sessions: Vec::new(),
         warnings: Vec::new(),
         host: hoststats::Host::default(),
+        remotes: Vec::new(),
     };
     snap.free_gtt = gpu::free_gtt(&snap.gpu);
 
@@ -177,6 +186,60 @@ pub fn gather(url: &str) -> Snapshot {
         snap.models[*i].slots = slots;
     }
     snap
+}
+
+/// Poll every enabled remote's /v1/peers and build the pool state the daemon
+/// stores and the request path reads. Runs on every full gather, in parallel
+/// with the local observation: a slow remote (a 5 s connect timeout) must not
+/// delay the local snapshot. One entry per enabled remote -- up, unsupported
+/// (an old los with no /v1/peers) or down -- so the TUI shows a remote that
+/// stopped answering instead of dropping it silently.
+fn poll_remotes() -> Vec<RemoteState> {
+    let configured = remotes::read();
+    let enabled: Vec<Remote> = configured
+        .remotes
+        .into_iter()
+        .filter(|r| r.enabled)
+        .collect();
+    if enabled.is_empty() {
+        return Vec::new();
+    }
+    let now = unix_now() as u64;
+    std::thread::scope(|s| {
+        let handles: Vec<_> = enabled
+            .into_iter()
+            .map(|r| {
+                let url = r.url.clone();
+                let name = r.name();
+                s.spawn(move || {
+                    let result = remotes::poll(&url, Duration::from_secs(5));
+                    (name, url, result)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .map(|(name, url, result)| {
+                let (status, models, free_gtt) = match result {
+                    remotes::PollResult::Up { models, free_gtt } => ("up".to_string(), models, free_gtt),
+                    remotes::PollResult::Unsupported => ("unsupported".to_string(), Vec::new(), None),
+                    remotes::PollResult::Down(e) => {
+                        log(&format!("remote {name} ({url}): down -- {e}"));
+                        ("down".to_string(), Vec::new(), None)
+                    }
+                };
+                RemoteState {
+                    name,
+                    url,
+                    status,
+                    models,
+                    free_gtt,
+                    last_poll: Some(now),
+                }
+            })
+            .collect()
+    })
 }
 
 // ---- the load gate ------------------------------------------------------------
@@ -255,6 +318,11 @@ pub struct Daemon {
     /// reconnect, because the router may have restarted while the feed was
     /// down). The main loop drains it; a set flag means "gather now".
     pub sse_wake: Arc<AtomicBool>,
+    /// The federated pool (remote-los-federation): the last poll of every
+    /// enabled remote los, refreshed on every full gather. The request path
+    /// (:7080) reads it through a clone of this Arc, so the TUI, /v1/models
+    /// and the forward target never disagree about who serves a model.
+    pub pool: Arc<Mutex<RemotePool>>,
 }
 
 /// The speed sampler's state. One sample per loop iteration: the router's
@@ -319,7 +387,21 @@ fn resident_ids(snap: &Snapshot) -> Vec<String> {
 /// The main loop calls this on an SSE event, a slot flip, or the heartbeat --
 /// not blindly on a timer.
 fn tick(d: &Arc<Daemon>) {
-    let mut snap = gather(&d.url);
+    // The local observation and the remote polls run together: a slow remote
+    // must not delay the local snapshot (remote-los-federation).
+    let url = d.url.clone();
+    let (mut snap, remote_states) = std::thread::scope(|s| {
+        let g = s.spawn(move || gather(&url));
+        let p = s.spawn(poll_remotes);
+        (g.join().expect("gather thread"), p.join().unwrap_or_default())
+    });
+    // The shared pool the request path (:7080) reads: one source of truth for
+    // who serves a model, so the TUI, /v1/models and the forward target agree.
+    {
+        let mut pool = d.pool.lock().unwrap();
+        pool.remotes = remote_states.clone();
+    }
+    snap.remotes = remote_states;
     let resident = resident_ids(&snap);
 
     // Measured footprints: every model seen resident records what it pinned.
@@ -1177,6 +1259,10 @@ pub fn run() -> i32 {
         }
         addons
     };
+    // The federated pool: created here, shared with the request path (:7080)
+    // through a clone, refreshed by the daemon's gather. One source of truth
+    // for who serves a model (remote-los-federation).
+    let pool = Arc::new(Mutex::new(RemotePool::default()));
     let d = Arc::new(Daemon {
         url: url.clone(),
         latest: Mutex::new(None),
@@ -1193,13 +1279,15 @@ pub fn run() -> i32 {
         addons,
         disabled,
         sse_wake: Arc::new(AtomicBool::new(false)),
+        pool: pool.clone(),
     });
 
     // The request path (:7080): the `auto` alias, the tiers, the slot leases
     // and the request log. Its own thread; a port it cannot bind costs the
     // request path only, the daemon keeps watching the router.
     let proxy_url = url.clone();
-    std::thread::spawn(move || proxy::run(&proxy_url));
+    let proxy_pool = pool.clone();
+    std::thread::spawn(move || proxy::run(&proxy_url, proxy_pool));
 
     let handler = Arc::new(dispatch(d.clone()));
     let socket_for_server = socket.clone();

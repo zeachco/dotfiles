@@ -8,6 +8,8 @@
 // the auto default, an auto-load exclusion or a tier member would be loaded
 // back by the replay, from files that no longer exist.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::config;
@@ -29,6 +31,13 @@ pub struct Overrides {
     /// unfavourited and the ⭐ stays meaningful.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub favorites: Vec<String>,
+    /// serve-from pins (remote-los-federation): model id -> server name.
+    /// The TUI's "serve from..." menu and `los serve-from` write it; the
+    /// request path reads it to pick which box serves an id that more than
+    /// one box lists. Absent, or a pin to a server that does not list the
+    /// id: the local box wins (the pre-federation default).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub serve_from: BTreeMap<String, String>,
 }
 
 pub fn read() -> Overrides {
@@ -65,6 +74,9 @@ fn forget_in(id: &str, ov: &mut Overrides) -> bool {
             changed = true;
         }
     }
+    if ov.serve_from.remove(id).is_some() {
+        changed = true;
+    }
     changed
 }
 
@@ -83,17 +95,21 @@ mod tests {
 
     #[test]
     fn forget_drops_the_id_from_every_list_and_leaves_the_rest() {
+        let mut pins = BTreeMap::new();
+        pins.insert("m".to_string(), "smallbox".to_string());
         let mut ov = Overrides {
             default: Some("m".into()),
             excluded: vec!["m".into(), "other".into()],
             unlisted: vec!["m".into()],
             favorites: vec!["m".into(), "star".into()],
+            serve_from: pins,
         };
         assert!(forget_in("m", &mut ov));
         assert_eq!(ov.default, None);
         assert_eq!(ov.excluded, vec!["other"]);
         assert!(ov.unlisted.is_empty());
         assert_eq!(ov.favorites, vec!["star"]);
+        assert!(ov.serve_from.is_empty(), "the pin goes with the model");
         // An id in no list changes nothing.
         assert!(!forget_in("absent", &mut ov));
     }

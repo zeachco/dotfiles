@@ -39,6 +39,7 @@ mod metrics;
 mod model_presets;
 mod overrides;
 mod proxy;
+mod remotes;
 mod restore;
 mod router;
 mod serve;

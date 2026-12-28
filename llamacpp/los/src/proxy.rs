@@ -28,6 +28,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::util::log;
+use crate::remotes::{self, RemotePool};
 use crate::{capture, config, gpu, http, overrides, router, util};
 
 /// How long the router's model list is reused (the node autorouter's
@@ -104,14 +105,20 @@ struct Proxy {
     upstream: String,
     cache: Mutex<(Instant, Vec<router::Model>)>,
     leases: LeaseState,
+    /// The federated pool (remote-los-federation): the daemon's last poll of
+    /// every remote los, read per request to merge the pool and pick a forward
+    /// target. Shared with the daemon through an Arc, so it is always fresh.
+    #[allow(dead_code)]
+    pool: Arc<Mutex<RemotePool>>,
 }
 
 impl Proxy {
-    fn new(upstream: String) -> Proxy {
+    fn new(upstream: String, pool: Arc<Mutex<RemotePool>>) -> Proxy {
         Proxy {
             upstream,
             cache: Mutex::new((Instant::now() - MODELS_CACHE, Vec::new())),
             leases: LeaseState::new(),
+            pool,
         }
     }
 
@@ -128,6 +135,18 @@ impl Proxy {
             *cache = (Instant::now(), models.clone());
         }
         models
+    }
+
+    /// The merged pool (remote-los-federation): every model id any UP server
+    /// lists -- the local router plus every remote that answered -- once each,
+    /// with the box that serves it. The serve-from pins (the overrides file)
+    /// name the box for an id more than one lists; with no pin, or a pin to a
+    /// box that does not list the id, the local box wins.
+    fn merged_pool(&self, models: &[router::Model]) -> Vec<remotes::Serve> {
+        let pool = self.pool.lock().unwrap().clone();
+        let pins: HashMap<String, String> =
+            overrides::read().serve_from.into_iter().collect();
+        remotes::resolve_pool(models, &self.upstream, &config::local_name(), &pool, &pins)
     }
 
     fn decide(&self, models: &[router::Model]) -> Decision {
@@ -494,7 +513,7 @@ fn civil_from_days(z: i64) -> (i64, u64, u64) {
 /// The daemon's request path: bind, then one thread per connection. Returns
 /// only when the port could not be bound (the daemon keeps watching the
 /// router; the request path is off).
-pub fn run(upstream: &str) {
+pub fn run(upstream: &str, pool: Arc<Mutex<RemotePool>>) {
     let host = config::proxy_host();
     let port = config::proxy_port();
     if port == 0 {
@@ -524,7 +543,7 @@ pub fn run(upstream: &str) {
         config::switch_gib(),
         config::autorouter_overrides().display()
     ));
-    let proxy = Arc::new(Proxy::new(upstream.to_string()));
+    let proxy = Arc::new(Proxy::new(upstream.to_string(), pool));
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
@@ -820,6 +839,39 @@ fn dispatch(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<Stri
             .map_err(io_fail)?;
             Ok(what)
         }
+        // The federated-pool endpoint (remote-los-federation): what this box
+        // offers to the other los servers it federates with. The concrete model
+        // list -- the cards the router's :7070 /v1/models serves -- plus this
+        // box's name and free GTT, which is what lets a hub's `auto` make a
+        // memory-aware choice across boxes. /v1/models on :7080 stays the
+        // alias-card shape (llamacpp-sync consumes it); this is the peer one.
+        ("GET", "/v1/peers") | ("GET", "/peers") => {
+            let models = proxy.models(false);
+            let cards: Vec<Value> = models
+                .iter()
+                .map(|m| {
+                    json!({
+                        "id": m.id,
+                        "state": m.state,
+                        "architecture": m.architecture,
+                        "context_length": m.context_length,
+                    })
+                })
+                .collect();
+            let free_gtt = gpu::free_gtt(&gpu::probe());
+            write_json(
+                stream,
+                200,
+                &json!({
+                    "name": config::local_name(),
+                    "up": true,
+                    "models": cards,
+                    "free_gtt": free_gtt,
+                }),
+            )
+            .map_err(io_fail)?;
+            Ok(format!("peers {}", cards.len()))
+        }
         ("GET", "/health") => {
             let up = http::request(
                 "GET",
@@ -977,11 +1029,12 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
     // Resolve the alias: the body to forward, the model field to write back
     // into the response (None = concrete pass-through), the log label, and the
     // target for the x-autorouter-target header.
-    let (forward_body, rewrite, label, header_target): (
+    let (forward_body, rewrite, label, header_target, forward_base): (
         Vec<u8>,
         Option<String>,
         String,
         Option<String>,
+        String,
     ) = match alias.as_deref() {
         None => {
             // No model field: the node autorouter 404s it as an unknown model.
@@ -1002,6 +1055,7 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
                     Some("auto".to_string()),
                     format!("auto->{target}"),
                     Some(target),
+                    proxy.upstream.clone(),
                 )
             }
             Err(msg) => {
@@ -1033,25 +1087,39 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
                         Some(a.to_string()),
                         format!("{a}->{target}"),
                         Some(target),
+                        proxy.upstream.clone(),
                     )
                 }
             }
         }
         Some(a) => {
-            if models.iter().any(|m| m.id == a) {
-                (req.body.clone(), None, a.to_string(), Some(a.to_string()))
-            } else {
-                let msg = format!(
-                    "unknown model '{a}'; the auto router serves 'auto' plus every model of {}",
-                    proxy.upstream
-                );
-                write_json(
-                    stream,
-                    404,
-                    &json!({"error": {"message": msg, "type": "invalid_request_error"}}),
-                )
-                .map_err(io_fail)?;
-                return Ok(format!("404 unknown {a}"));
+            // The merged pool: the local router plus every up remote, each id
+            // once, served by the box the serve-from pin (or the local-wins
+            // default) names. A remote id forwards to that box; an id no box
+            // lists is the 404 below.
+            let pool = proxy.merged_pool(&models);
+            match pool.iter().find(|serve| serve.id == *a) {
+                Some(serve) => {
+                    let base = if serve.peer.is_none() {
+                        proxy.upstream.clone()
+                    } else {
+                        serve.url.clone()
+                    };
+                    (req.body.clone(), None, serve.label(), Some(a.to_string()), base)
+                }
+                None => {
+                    let msg = format!(
+                        "unknown model '{a}'; the auto router serves 'auto' plus every model of {}",
+                        proxy.upstream
+                    );
+                    write_json(
+                        stream,
+                        404,
+                        &json!({"error": {"message": msg, "type": "invalid_request_error"}}),
+                    )
+                    .map_err(io_fail)?;
+                    return Ok(format!("404 unknown {a}"));
+                }
             }
         }
     };
@@ -1061,7 +1129,13 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
     // instead. Inert without a key (see config::overflow_*): the local path
     // below then answers exactly as before.
     let overflowed: Option<Overflowed> = match header_target.as_deref() {
-        Some(target) if overflow_wanted(proxy, &models, target) => {
+        // Overflow is the LOCAL box's cloud fallback: a request a remote box
+        // serves never overflows here -- its slots are not this box's, and an
+        // id pinned to a remote that also exists locally must not probe the
+        // local slots.
+        Some(target)
+            if forward_base == proxy.upstream && overflow_wanted(proxy, &models, target) =>
+        {
             overflow_chat(stream, &parsed, target, rewrite.as_deref(), tee.as_mut())?
         }
         _ => None,
@@ -1073,7 +1147,7 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
     let (status, usage, outcome) = match overflowed {
         Some(v) => v,
         None => {
-            let mut up = forward(proxy, req, &req.target, &forward_body)?;
+            let mut up = forward_to(&forward_base, req, &req.target, &forward_body)?;
             let status = up.status;
             let mut usage = None;
             let outcome = match &rewrite {
@@ -1976,7 +2050,19 @@ impl Upstream {
 /// sides: one request, one response, one connection -- loopback, and a
 /// generation streams for as long as it streams.
 fn forward(proxy: &Proxy, req: &Request, target: &str, body: &[u8]) -> Result<Upstream, Failed> {
-    let upstream = proxy.upstream.trim_end_matches('/').to_string();
+    forward_to(&proxy.upstream, req, target, body)
+}
+
+/// The same hop to an explicit base URL: the local router for today's path, or
+/// a remote los for a federated model (remote-los-federation). One thread, one
+/// connection, Connection: close -- the shape forward() always had.
+fn forward_to(
+    base_url: &str,
+    req: &Request,
+    target: &str,
+    body: &[u8],
+) -> Result<Upstream, Failed> {
+    let upstream = base_url.trim_end_matches('/').to_string();
     let rest = upstream.strip_prefix("http://").unwrap_or(&upstream);
     let (host, port) = match rest.split_once(':') {
         Some((h, p)) => (h.to_string(), p.parse::<u16>().unwrap_or(80)),

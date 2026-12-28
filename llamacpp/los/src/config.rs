@@ -276,6 +276,53 @@ pub fn autorouter_overrides() -> PathBuf {
     base.join("autorouter").join("overrides.json")
 }
 
+/// The remote-los list: the other los servers this box federates with
+/// (specs/todo remote-los-federation). $XDG_CONFIG_HOME/los/remotes.json;
+/// LOS_REMOTES_FILE wins for tests. See remotes.rs.
+pub fn remotes_file() -> PathBuf {
+    if let Ok(p) = std::env::var("LOS_REMOTES_FILE") {
+        return PathBuf::from(p);
+    }
+    let base = std::env::var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home().join(".config"));
+    base.join("los").join("remotes.json")
+}
+
+/// The local box's name in the federated pool: the label a serve-from pin and
+/// the TUI use for THIS box, and what a remote's /v1/peers `name` is compared
+/// against. LOS_LOCAL_NAME wins; else the hostname; else "local". The literal
+/// "local" is always accepted as a pin for the local box whatever this is.
+pub fn local_name() -> String {
+    if let Ok(n) = std::env::var("LOS_LOCAL_NAME") {
+        let n = n.trim().to_string();
+        if !n.is_empty() {
+            return n;
+        }
+    }
+    hostname().unwrap_or_else(|| "local".into())
+}
+
+/// The machine's hostname (uname), for local_name and the TUI. None when the
+/// platform refuses to say.
+fn hostname() -> Option<String> {
+    #[cfg(unix)]
+    {
+        let mut buf = [0 as libc::c_char; 256];
+        let res = unsafe { libc::gethostname(buf.as_mut_ptr(), buf.len() as libc::size_t) };
+        if res == 0 {
+            let bytes: Vec<u8> = buf.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
+            let s = String::from_utf8_lossy(&bytes).trim().to_string();
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+    }
+    std::env::var("HOSTNAME")
+        .ok()
+        .filter(|h| !h.trim().is_empty())
+}
+
 /// LOS_RESTORE=0 opts out of the replay entirely (the snapshot still records).
 pub fn restore_enabled() -> bool {
     std::env::var("LOS_RESTORE")
