@@ -147,8 +147,8 @@ defaults write com.apple.dock expose-animation-duration -float 0.1
 # Allows grab windows with Ctrl+CMD
 defaults write -g NSWindowShouldDragOnGesture -bool true
 
-# All llama.cpp setup (brew install, router install, optional model fetch via
-# LOS_FETCH_MODELS=1) lives in llamacpp/.
+# All llama.cpp setup (brew install, router install; models are downloaded on
+# demand by los's huggingface addon) lives in llamacpp/.
 # Skipped when the `llamacpp` job runs it in a parallel Herdr workspace (bin/dotfiles-job),
 # and when the profile.toml stack says this box does not want it (bin/dotfiles-stack).
 if [[ -z "${DOTFILES_SKIP_LLAMACPP:-}" ]] && stack_enabled llamacpp; then

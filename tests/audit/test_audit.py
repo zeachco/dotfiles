@@ -382,9 +382,6 @@ class TestCheckPresets(AuditTest):
         super().setUp()
         self.touch("llama/present/main.gguf")
         self.audit.SERVED = os.path.join(self.root, "llama")
-        self.audit.FETCH_SCRIPTS = [self.write("fetch.sh",
-                                               "fetch some/repo declared-model.gguf "
-                                               '"$HOME/models/llama"\n')]
 
     def test_missing_explicit_model_path(self):
         self.audit.INI = self.write("models.ini",
@@ -393,17 +390,13 @@ class TestCheckPresets(AuditTest):
         self.assertEqual(len(self.audit.findings), 1)
         self.assertIn("does not exist", self.audit.findings[0])
 
-    def test_declared_but_absent_with_recipe_is_a_note(self):
+    def test_declared_but_absent_is_a_finding(self):
+        # No fetch recipes any more: a section without its file is a dead
+        # section (los check fails on it too).
         self.audit.INI = self.write("models.ini", "[declared-model]\nctx-size = 1\n")
         self.audit.check_presets()
-        self.assertEqual(self.audit.findings, [])
-        self.assertTrue(any("declared-model" in n for n in self.audit.notes))
-
-    def test_absent_without_recipe_is_a_finding(self):
-        self.audit.INI = self.write("models.ini", "[orphan]\nctx-size = 1\n")
-        self.audit.check_presets()
         self.assertEqual(len(self.audit.findings), 1)
-        self.assertIn("orphan", self.audit.findings[0])
+        self.assertIn("declared-model", self.audit.findings[0])
 
     def test_present_sectionless_model_is_clean(self):
         self.audit.INI = self.write("models.ini", "[*]\nctx-size = 1\n")
@@ -411,72 +404,49 @@ class TestCheckPresets(AuditTest):
         self.assertEqual(self.audit.findings, [])
 
 
-class TestCheckRecipes(AuditTest):
+class TestCheckProvenance(AuditTest):
     def setUp(self):
         super().setUp()
         self.audit.MODELS = os.path.join(self.root, "models")
 
-    def test_gguf_without_recipe_is_a_finding(self):
-        self.touch("models/uncovered.gguf")
-        self.audit.FETCH_SCRIPTS = [self.write("fetch.sh", "fetch r other.gguf d\n")]
-        self.audit.check_recipes()
+    def test_gguf_without_provenance_is_a_finding(self):
+        self.touch("models/llama/uncovered.gguf")
+        self.audit.check_provenance()
         self.assertEqual(len(self.audit.findings), 1)
         self.assertIn("uncovered.gguf", self.audit.findings[0])
 
-    def test_directory_covered_by_a_dir_recipe_is_a_note(self):
-        self.touch("models/dirmod/y-quant.gguf")
-        self.audit.FETCH_SCRIPTS = [self.write("fetch.sh",
-                                               'fetch_dir_model r "$HOME/models/llama/dirmod" \\\n'
-                                               "  y-other.gguf\n")]
-        self.audit.check_recipes()
+    def test_a_provenance_row_covers_the_file(self):
+        self.touch("models/llama/covered.gguf")
+        self.write("models/llama/.provenance",
+                   "covered.gguf\trepo/x\tcovered.gguf\tdeadbeef\t10\n")
+        self.audit.check_provenance()
         self.assertEqual(self.audit.findings, [])
-        self.assertTrue(any("dirmod" in n and "directory" in n for n in self.audit.notes))
 
     def test_symlink_is_a_note_not_a_finding(self):
         target = self.touch("models/real.gguf")
-        self.audit.FETCH_SCRIPTS = [self.write("fetch.sh", "fetch r real.gguf d\n")]
         os.symlink(target, os.path.join(self.root, "models", "link.gguf"))
-        self.audit.check_recipes()
+        self.audit.check_provenance()
         self.assertTrue(any("symlink" in n for n in self.audit.notes))
         self.assertFalse(any("link.gguf" in f for f in self.audit.findings))
 
 
-class TestRecipeMap(AuditTest):
-    SCRIPT = """\
-# fetch commented/repo ignored.gguf "$HOME/models/llama"
-fetch unsloth/GLM-4.7-Flash-GGUF GLM-4.7-Flash-UD-Q4_K_XL.gguf "$HOME/models/llama"
-fetch_dir_model unsloth/Qwen3.8-27B-GGUF "$HOME/models/llama/qwen3.8" \\
-  Qwen3.8-27B-UD-Q4_K_M.gguf \\
-  mmproj-F16.gguf
-"""
-
-    def test_both_forms_keyed_by_directory_and_basename(self):
-        fake_home = os.path.join(self.root, "home")
-        old = os.environ.get("HOME")
-        os.environ["HOME"] = fake_home
-
-        def restore_home():
-            if old is None:
-                os.environ.pop("HOME", None)
-            else:
-                os.environ["HOME"] = old
-
-        self.addCleanup(restore_home)
-        self.audit.FETCH_SCRIPTS = [self.write("fetch.sh", self.SCRIPT)]
-        m = self.audit.recipe_map()
-        # Commented lines are skipped.
-        self.assertFalse(any(b == "ignored.gguf" for (_d, b) in m))
-        # Single-file form: (dest dir, basename) -> (repo, remote path).
-        self.assertEqual(m[(os.path.join(fake_home, "models/llama"),
-                            "GLM-4.7-Flash-UD-Q4_K_XL.gguf")],
-                         ("unsloth/GLM-4.7-Flash-GGUF", "GLM-4.7-Flash-UD-Q4_K_XL.gguf"))
-        # Dir form: continuations joined, every file keyed under the dest dir.
-        d = os.path.join(fake_home, "models/llama/qwen3.8")
-        self.assertEqual(m[(d, "Qwen3.8-27B-UD-Q4_K_M.gguf")],
-                         ("unsloth/Qwen3.8-27B-GGUF", "Qwen3.8-27B-UD-Q4_K_M.gguf"))
+class TestProvenanceMap(AuditTest):
+    def test_keyed_by_directory_and_basename(self):
+        self.audit.MODELS = os.path.join(self.root, "models")
+        self.write("models/llama/.provenance",
+                   "GLM-4.7-Flash-UD-Q4_K_XL.gguf\tunsloth/GLM-4.7-Flash-GGUF\tGLM-4.7-Flash-UD-Q4_K_XL.gguf\taa\t10\n")
+        self.write("models/llama/qwen3.8/.provenance",
+                   "Qwen3.8-27B-UD-Q4_K_M.gguf\tunsloth/Qwen3.8-27B-GGUF\tQwen3.8-27B-UD-Q4_K_M.gguf\tbb\t20\n"
+                   "mmproj-F16.gguf\tunsloth/Qwen3.8-27B-GGUF\tmmproj-F16.gguf\tcc\t30\n")
+        m = self.audit.provenance_map()
+        self.assertEqual(
+            m[(os.path.join(self.root, "models/llama"), "GLM-4.7-Flash-UD-Q4_K_XL.gguf")],
+            ("unsloth/GLM-4.7-Flash-GGUF", "GLM-4.7-Flash-UD-Q4_K_XL.gguf"))
+        d = os.path.join(self.root, "models/llama/qwen3.8")
         self.assertEqual(m[(d, "mmproj-F16.gguf")],
                          ("unsloth/Qwen3.8-27B-GGUF", "mmproj-F16.gguf"))
 
 
+
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    unittest.main()

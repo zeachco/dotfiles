@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Integrity verification for downloaded GGUF models. SOURCE OF TRUTH is HuggingFace's
-# per-object SHA-256, recorded at fetch time by _fetch-lib.sh into a .provenance sidecar.
+# per-object SHA-256, recorded at download time by los's huggingface addon into a
+# .provenance sidecar.
 #
-# PORTABILITY: same bash 3.2 / BSD userland constraints as _fetch-lib.sh -- no
-# associative arrays, no mapfile, no ${var,,}, no globstar, no `sed -i` without an arg.
+# PORTABILITY: bash 3.2 / BSD userland (macOS): no associative arrays, no mapfile,
+# no ${var,,}, no globstar, no `sed -i` without an arg.
 #
 # WHY NOT THE OBVIOUS TOOLS (all four verified empirically 2026-09-14, see notes):
 #
@@ -26,7 +27,7 @@
 #
 #  4. The `etag` on the final CDN 200 is the XET hash, not SHA-256 -- a decoy that
 #     looks exactly like the real thing. Only `x-linked-etag`, returned on the
-#     huggingface.co 302, is the SHA-256. _fetch-lib.sh reads the right one.
+#     huggingface.co 302, is the SHA-256. The huggingface addon records the right one.
 
 set -uo pipefail
 
@@ -123,7 +124,7 @@ gguf_header() {
   # 2026-10-17 and fetch_verify then told the operator to delete and re-download it --
   # forever. Truncation is still caught by the size check in verify_file, so a 0-tensor
   # shard loses nothing by passing here. Same `*-of-*` shard test as load_test below and
-  # fetch_dir_model in _fetch-lib.sh.
+  # the huggingface addon's destination id rule (model_presets/domain).
   if [ "$n_tensors" -eq 0 ]; then
     case "${f##*/}" in
       *-of-*) ;;
@@ -136,7 +137,7 @@ gguf_header() {
 
 # Look up a recorded fetch. Sidecar is TSV: file<TAB>repo<TAB>remote_path<TAB>sha256<TAB>size
 # Keyed on (directory, filename) because a basename alone is AMBIGUOUS: mmproj-F16.gguf
-# ships from three different repos in fetch-models.sh, and mmproj-BF16.gguf from three
+# ships from three different repos, and mmproj-BF16.gguf from three
 # more on the Mac. Resolving by basename would compare a gemma projector against qwen's.
 provenance_line() {
   local dir="$1" base="$2" sidecar="$1/.provenance"
@@ -315,8 +316,8 @@ echo "---"
 echo "checked $CHECKED, failed $FAILED, skipped $SKIPPED"
 if [ "$FAILED" -gt 0 ]; then
   echo
-  echo "Re-fetch a corrupt model by deleting it and re-running the fetch script:" >&2
-  echo "  rm <file> && bash $SCRIPT_DIR/../archlinux/fetch-models.sh" >&2
+  echo "Re-download a corrupt model: delete it in los (enter menu, delete files) and" >&2
+  echo "download it again from the model filter's HuggingFace search." >&2
   exit 1
 fi
 exit 0

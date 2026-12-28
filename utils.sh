@@ -679,17 +679,6 @@ function herdr_fan_out_available {
   herdr status server &>/dev/null
 }
 
-# A box where local models run at all: the _hw-gate.sh hardware (Apple Silicon or
-# Ryzen AI MAX) and not NixOS (no llama.cpp utilities there). Sourced in a subshell
-# so the gate's helpers do not leak into the profile.
-function models_box {
-  is_nixos && return 1
-  (
-    . "$DOT_DIR/llamacpp/shared/_hw-gate.sh"
-    is_ryzen_ai_max || is_apple_silicon
-  )
-}
-
 # Print the recorded workspace id (kind=ws) or pane id (kind=pane) of a job.
 function herdr_job_id {
   cat "$1/$2.$3"
@@ -717,12 +706,8 @@ function herdr_start_job {
 }
 
 function herdr_fan_out {
-  local variant jobs=() job rc_dir ask_rc env_prefix models_ask=0
+  local variant jobs=() job rc_dir
   variant="$(dotfiles_variant)"
-  # Model-offer gate, captured before the stacks wizard below writes profile.toml:
-  # ask only in setup mode (DOTFILES_SETUP=1, set by dotfiles_update --setup)
-  # or on the first run, when profile.toml is missing.
-  [[ -n "${DOTFILES_SETUP:-}" || ! -f "$PROFILE_TOML" ]] && models_ask=1
   # The stack question, before any job is built: the llamacpp and profile jobs read
   # profile.toml, and the profile job (which re-runs setup.sh
   # with the skips) must not re-ask it in its own workspace.
@@ -741,28 +726,6 @@ function herdr_fan_out {
     herdr_start_job "$job" "$rc_dir" || return 1
   done
 
-  # Offer all missing recipe models after the other jobs start, so the picker never
-  # delays them. The model choice is made per-run and is not stored in profile.toml;
-  # the model workspace fetches exactly the rows selected in the main pane.
-  # Exit codes: 0 selected (or nothing missing), 10 declined or
-  # unanswered, anything else = the plan pass failed (see the script's header).
-  if [[ "$models_ask" == 1 ]] && [[ "${DOTFILES_SKIP_MODELS:-}" != 1 ]] && models_box; then
-    echo -e "${INFO}models ${NORM}checking ~/models..."
-    bash "$DOT_DIR/bin/llamacpp-fetch-missing" --ask --select-out "$rc_dir/models.select"
-    ask_rc=$?
-    case "$ask_rc" in
-      0) jobs+=(models) ;;
-      10) echo -e "  ${WARN}models${NORM} not downloading (no models selected); retry with: bash $DOT_DIR/bin/llamacpp-fetch-missing" ;;
-      *) echo -e "  ${WARN}models${NORM} could not check ~/models (rc $ask_rc); not downloading" ;;
-    esac
-  fi
-  if [[ " ${jobs[*]} " == *" models "* ]]; then
-    env_prefix="LOS_FETCH_YES=1 "
-    # The picker writes exact recipe rows; the workspace must not repeat the choice.
-    [[ -s "$rc_dir/models.select" ]] && env_prefix="${env_prefix}LOS_FETCH_SELECT='$rc_dir/models.select' "
-    herdr_start_job models "$rc_dir" "$env_prefix" || return 1
-  fi
-
   local pending=("${jobs[@]}") still=() failed=()
   while ((${#pending[@]})); do
     still=()
@@ -771,10 +734,6 @@ function herdr_fan_out {
         rc=$(<"$rc_dir/$job.rc")
         if [[ "$rc" == 0 ]]; then
           echo -e "${PASS}done ${NORM}$job"
-          # A successful models job closes right away, and it is the one job whose output
-          # says what actually landed -- print the tail before the pane goes.
-          [[ "$job" == models ]] &&
-            herdr pane read "$(herdr_job_id "$rc_dir" "$job" pane)" --source recent-unwrapped --lines 6 2>/dev/null | sed 's/^/    /'
           herdr workspace close "$(herdr_job_id "$rc_dir" "$job" ws)" >/dev/null
         else
           echo -e "${FAIL}failed ${NORM}$job (rc $rc), workspace $(herdr_job_id "$rc_dir" "$job" ws) left open:"

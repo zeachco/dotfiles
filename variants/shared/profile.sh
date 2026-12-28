@@ -40,7 +40,7 @@ DOT_DIR="$HOME/dotfiles"
 [ -f "$DOT_DIR/variants/shared/_git_aliases.sh" ] && . "$DOT_DIR/variants/shared/_git_aliases.sh"
 
 # dotfiles_update: git pull + full setup. The sync and the setup-mode half
-# (stacks wizard + DOTFILES_SETUP) live in variants/shared/_update_sync.sh,
+# (stacks wizard + setup mode) live in variants/shared/_update_sync.sh,
 # the one copy shared with termux; this profile adds its own tail below.
 # ./setup.sh --setup does the same as dotfiles_update --setup.
 dotfiles_update() {

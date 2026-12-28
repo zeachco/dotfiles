@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Clone and start initial model downloads; platform setup handles builds/services.
+# Clone llama.cpp; platform setup handles builds/services. Models come from los.
 # Run with bash explicitly, including when the user's login shell is zsh.
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -47,51 +47,10 @@ clone_llama_cpp() {
     git clone https://github.com/ggml-org/llama.cpp.git "$target" || return 1
   fi
 
-  # Linux: no unattended download. A box with no models yet gets the fzf picker at
-  # the END of setup (bin/llamacpp-fetch-missing, the `models` job), once the router
-  # is installed, so the choice of what to pull -- the daily set alone, or a 90 GiB
-  # model too -- is made by the person at the keyboard, not by this script.
-  if [[ "$(uname -s)" != Darwin ]]; then
-    echo "llama.cpp: model downloads are chosen at the end of setup (bin/llamacpp-fetch-missing)"
-    return 0
-  fi
-
-  # Gate on CONTENT, not on the directory existing: on any box where setup has run
-  # once an existence test is always true and the download never starts -- which is
-  # exactly what happened on the 2026-09-14 reinstall: empty model dirs, the router
-  # advertising preset names with no --model, every load spinning forever.
-  # Same directory logic as fetch-initial-models.sh, which is what gets launched.
-  local models="${LOS_MODELS_DIR:-$HOME/models}"
-  if [[ -n "$(find "$models" -name '*.gguf' -print -quit 2>/dev/null)" ]]; then
-    echo "llama.cpp: found models under $models; skipping model downloads"
-    return 0
-  fi
-
-  local log_dir="${XDG_CACHE_HOME:-$HOME/.cache}"
-  mkdir -p "$log_dir" "$HOME/models" || return 1
-
-  # mkdir ~/models used to be the lock; it cannot be once the dir may pre-exist. A pid
-  # file under ~/models, created with noclobber so two concurrent setups cannot both win,
-  # and checked for liveness so a crashed job does not block the next run forever.
-  local lock="$HOME/models/.initial-downloads.pid" pid
-  if pid="$(cat "$lock" 2>/dev/null)" && [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-    echo "llama.cpp: model download already running (PID $pid); skipping"
-    echo "llama.cpp: download log: $log_dir/llamacpp-model-download.log"
-    return 0
-  fi
-  rm -f "$lock"
-  if ! ( set -C; echo $$ >"$lock" ) 2>/dev/null; then
-    echo "llama.cpp: another setup is starting the model download; skipping"
-    return 0
-  fi
-
-  # The wrapper owns the lock: it is removed when fetch-initial-models.sh exits, however
-  # it exits, so a finished or failed job never reads as "already running".
-  nohup bash -c 'trap "rm -f \"$1\"" EXIT; bash "$2"' _ "$lock" "$SCRIPT_DIR/fetch-initial-models.sh" \
-    >"$log_dir/llamacpp-model-download.log" 2>&1 </dev/null &
-  echo $! >"$lock"
-  echo "llama.cpp: model downloads started (PID $!)"
-  echo "llama.cpp: download log: $log_dir/llamacpp-model-download.log"
+  # No unattended downloads: models are fetched from los's huggingface addon
+  # (type a few characters in the TUI's model filter to search HuggingFace and
+  # pick a model; the download writes its preset section and reloads the router).
+  echo "llama.cpp: download models from los (the TUI model filter searches HuggingFace)"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

@@ -199,6 +199,6 @@ echo "llama router: logs at ~/Library/Logs/llama-router/router.log -- launchd do
 echo "              rotate these; add /etc/newsyslog.d/llama-router.conf if it grows"
 
 if [[ -z "$(ls -A "$HOME/models" 2>/dev/null || true)" ]]; then
-  echo "llama router: ~/models is empty. Fetch the model set (~29 GB, not automatic):"
-  echo "              bash $DOT_DIR/llamacpp/osx/fetch-models-osx.sh"
+  echo "llama router: ~/models is empty. Download models from los: open the TUI and"
+  echo "              type a few characters in the model filter to search HuggingFace."
 fi

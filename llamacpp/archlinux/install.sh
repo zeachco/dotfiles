@@ -220,8 +220,8 @@ fi
 echo "llama router: logs with: journalctl --user -u $UNIT -f"
 
 if [[ -z "$(ls -A "$MODELS_DIR" 2>/dev/null || true)" ]]; then
-  echo "llama router: ~/models/llama is empty. Fetch the model set with:"
-  echo "              bash ${DOT_DIR:-$HOME/dotfiles}/llamacpp/archlinux/fetch-models.sh"
+  echo "llama router: ~/models/llama is empty. Download models from los: open the TUI"
+  echo "              and type a few characters in the model filter to search HuggingFace."
 fi
 
 # Cheap integrity pass on every setup run: header + size of each GGUF against the

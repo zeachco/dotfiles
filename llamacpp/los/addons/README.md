@@ -297,25 +297,26 @@ The `huggingface` addon (specs/huggingface.md) turns the TUI's model-list
 filter into a HuggingFace GGUF search. Once the trimmed filter has more than 3
 characters, the TUI calls the daemon's `huggingface` op and appends the hits
 after the local models as `huggingface` rows. Enter on one asks to download it:
-a confirmation popup shows the chosen quant, its files and size, and the
-recommended context details HuggingFace parsed from the GGUF
-(`gguf.context_length` and `gguf.architecture`).
+the daemon reads the model's GGUF header (a 256 KiB byte-range fetch), the
+resources-aware advisor (src/model_presets, specs/model-presets.md) proposes
+the preset options that fit this box, and the popup becomes the preset picker.
 
 - Feature `huggingface`: no hardware and no new dependencies; it shells out to
-  `curl` like `_fetch-lib.sh` and `proxy.rs`, and returns an error when offline
-  or without `curl`. `build-lib.sh` attempts it on every box.
+  `curl` like `proxy.rs`, and returns an error when offline or without `curl`.
+  `build-lib.sh` attempts it on every box.
 - Daemon side (`daemon.rs`): the `{"op":"huggingface",...}` control surface
   (`search`, `details`, `download`, `job`, `cancel`) and one download job at a
   time on a thread `stop()` cancels and joins. Files download with
   `curl -L --fail --retry 10 --retry-all-errors -C -` (resumable, complete
-  files skipped). After landing, the job writes the `.provenance` rows, adds
-  the `[id]` section with `c = <context_length>` when missing, inserts the
-  `fetch` recipe line before `fetch_verify`, and reloads the router.
+  files skipped). After landing, the job writes the `.provenance` rows, writes
+  the chosen preset as the model's `[id]` section in models.ini, and reloads
+  the router.
 - Pure rules (`domain.rs`): quant preference (`UD-Q4_K_M`, `Q4_K_M`, ...),
   shard and projector selection, the destination id (file stem at top level;
   `<repo minus -GGUF>-<quant>` in a subdirectory for shards or a projector),
-  provenance upsert, ini section add and recipe insert — all unit-tested.
-- CLI: `los huggingface [search <query>|details <repo>|download <repo>|job|cancel]`.
+  provenance upsert and the ini section fallback — all unit-tested.
+- CLI: `los huggingface [search <query>|details <repo>|download <repo> [single|parallel|share]|job|cancel]`.
   Runtime toggle: the usual `los addon huggingface off/on`.
 - Tests: `cargo test --features huggingface` (parsers, selection, destination,
-  registration texts, the view's formatters, and the TUI's remote rows).
+  registration texts, the view's formatters, the TUI's remote rows and the
+  preset picker popup).

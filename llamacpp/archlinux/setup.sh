@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # All llama.cpp setup for Arch: install the router as a systemd --user service
-# (WantedBy=default.target, so it comes back on every login) and point at the
-# model fetch script if ~/models/llama is empty.
+# (WantedBy=default.target, so it comes back on every login). Models are
+# downloaded from los's huggingface addon, not from a setup script.
 #
 # Skips itself when ~/dev/llama.cpp/build/bin/llama-server has not been built yet
 # (see docs/ryzen-llm-setup.md), so this is harmless on an Arch box without that setup.

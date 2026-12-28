@@ -90,9 +90,11 @@ file or key means legacy behaviour: install what the box supports.** Only an exp
   and `hue` in the omarchy overlay, and the kokoro/listen runtimes in the shared profile.
   `hue` installs the openhue CLI binary and offers the bridge pairing; its bar widget
   (plugins/olivier.hue) shows as soon as openhue is installed (paired or not) and its
-  card says how to pair when no bridge key exists yet. On local-LLM
-  hardware, every model fetch run offers an fzf picker with all missing recipe models,
-  including heavy models. Choices are per-run and are not saved. `listen` is
+  card says how to pair when no bridge key exists yet. On local-LLM hardware, models are
+  downloaded from los: type a few characters in the TUI's model filter to search
+  HuggingFace, pick a preset the resources-aware advisor computed for this box, and the
+  download writes it as the model's section in models.ini (specs/model-presets.md).
+  `listen` is
   explicit-only: nothing installed it before the wizard, so only a written
   `listen = true` creates the venv.
 - **The llama.cpp resource cap**: when `llamacpp` is selected, the wizard then asks for
@@ -105,8 +107,8 @@ file or key means legacy behaviour: install what the box supports.** Only an exp
   threads). `dotfiles-stack cap [percent]` shows or sets it. `LOS_CAP`,
   `LOS_MEMORY_MARGIN` and `LOS_THREADS` override it for one install run.
 - **Re-asking**: `dotfiles_update --setup` (also implied when `profile.toml` is missing).
-  Surgical CLI edits: `dotfiles-stack enable|disable <id>`, `dotfiles-stack models` to
-  open the per-run model download picker, `dotfiles-stack status` to read the file back. fzf cannot
+  Surgical CLI edits: `dotfiles-stack enable|disable <id>`, `dotfiles-stack cap`, and
+  `dotfiles-stack status` to read the file back. fzf cannot
   pre-select existing picks (no such feature), so the re-pick header prints what is on
   and `enable/disable` exists for one-flag changes.
 
@@ -262,15 +264,15 @@ no-op there (`is_nixos`).
   `$XDG_RUNTIME_DIR/los.sock`; `los` is the TUI; `los load/unload/drain/check/restart/tts/models/
   status` replace the old los-* shell verbs. Built by `llamacpp/los/setup.sh` on every
   `dotfiles_update` (incremental) on the two local-model boxes only.
-- **`shared/`** — cross-OS: the HuggingFace fetch library + GGUF integrity verification;
-  `clone.sh` (clones `~/dev/llama.cpp` and starts initial downloads); `_hw-gate.sh`; `_cap.sh`.
+- **`shared/`** — cross-OS: GGUF integrity verification (`verify-models.sh`),
+  `clone.sh` (clones `~/dev/llama.cpp`), `_hw-gate.sh`, `_cap.sh`.
 - **`osx/`** — brew install, the router and the auto router (`auto` alias, `:7080`) as launchd
   *user agents*, the root LaunchDaemon that
-  raises Metal's wired-memory cap, `osx.ini` presets, `fetch-models-osx.sh` (opt-in).
+  raises Metal's wired-memory cap, `osx.ini` presets.
 - **`archlinux/`** — the router as one systemd *user* unit on `:7070` (`--no-models-autoload`:
-  every load is a `los` action; one `models.ini`, one `~/models/llama`), `fetch-models.sh`, and
+  every load is a `los` action; one `models.ini`, one `~/models/llama`), and
   `update.sh` (keeps the checkout + Vulkan build current on `dotfiles_update`, gated to the
-  Strix Halo box). The three-tier layout (light/cheap/heavy) was retired 2026-11-06; the
+  Strix Halo box). Models are downloaded from los's huggingface addon. The three-tier layout (light/cheap/heavy) was retired 2026-11-06; the
   los-snapshot timer + llama-router-restore unit retired 2026-12-17 (the los daemon does both).
 
 The router, model lifecycle, and client integration: [`llamacpp/README.md`](../llamacpp/README.md).

@@ -13,7 +13,7 @@ DOT_DIR="$HOME/dotfiles"
 [ -f "$DOT_DIR/variants/shared/_git_aliases.sh" ] && . "$DOT_DIR/variants/shared/_git_aliases.sh"
 
 # dotfiles_update: git pull + full setup. The sync and the setup-mode half
-# (stacks wizard + DOTFILES_SETUP) come from variants/shared/_update_sync.sh,
+# (stacks wizard + setup mode) come from variants/shared/_update_sync.sh,
 # the one copy shared with the workstation profile.
 dotfiles_update() {
     dotfiles_update_setup "$@" || return 1

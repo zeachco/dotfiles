@@ -10,7 +10,7 @@ Termux phone (CPU, small models only) — and
 
 | Path              | What it is                                                                                                                                                                      |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `shared/`         | Cross-OS helpers: `_fetch-lib.sh` (HuggingFace download helper), `verify-models.sh` (GGUF integrity vs HF SHA-256 sidecar), `clone.sh` (clones `~/dev/llama.cpp`, starts initial downloads), `_hw-gate.sh`, `_cap.sh` (the resource cap) |
+| `shared/`         | Cross-OS helpers: `verify-models.sh` (GGUF integrity vs the `.provenance` sidecar), `clone.sh` (clones `~/dev/llama.cpp`), `_hw-gate.sh`, `_cap.sh` (the resource cap) |
 | `los/`            | The los daemon + TUI in Rust (the `los` binary): watches the router, keeps the resident snapshot + measured footprints, replays them when the router comes up empty, feeds herdr, serves the control API and the request path on :7080 (the `auto` alias, the slot leases, the request log — see [The request path](#the-request-path-7080)), and is the whole control surface (`los`, `los load`, `los drain`, …). Its `addons/` folder carries the hardware-feedback addons (the Framework keyboard-LED ring, issue #5). Spec: [specs/los.md](../specs/los.md), addons: `los/addons/README.md` |
 | `osx/`            | `setup.sh` (brew install + launchd user agent + wired-memory cap daemon), `osx.ini` presets, `install*.sh` + plist templates, `fetch-models-osx.sh` (opt-in via `LOS_FETCH_MODELS=1`), `update.sh` (build sync) |
 | `archlinux/`      | `setup.sh` (installs the router unit), `llama-router.service` template, `models.ini` presets, `startup-profile.ini` (the thinking / classifier / summary baseline loaded on every router start), `fetch-models.sh`, `install.sh` (also retires the pre-2026-11-06 tier units and migrates `~/models/{light,heavy,cheap}` into `~/models/llama`), `update.sh` (checkout + Vulkan build sync, gated to the Strix Halo box) |
@@ -181,11 +181,11 @@ and fail mid-conversation. `bin/llamacpp-audit` enforces this invariant.
 ## Model lifecycle
 
 ```
-fetch          llamacpp/<os>/fetch-models*.sh        resumable HF downloads into ~/models/llama (plus non-router models such as `~/models/laya`)
-fetch missing  bin/llamacpp-fetch-missing            plans the full recipe, including heavy models, then offers all missing models in fzf. Only selected models are fetched, and choices are per-run. In Herdr, `--ask --select-out` runs the picker in the visible pane and passes the selected recipe rows to the download workspace.
-verify         llamacpp/shared/verify-models.sh      SHA-256 vs the HF sidecar recorded at fetch
+download       los TUI model filter (>3 chars)       searches HuggingFace (the `huggingface` addon): the advisor proposes presets that fit the box, the chosen one is written as the model's section in models.ini, the `.provenance` rows are recorded, and the router reloads. Also `los huggingface search|details|download|job|cancel`.
+preset         the TUI's enter menu, "configure preset"   the resources-aware wizard (src/model_presets, specs/model-presets.md) suggests single-slot, parallel-slots and share-the-box configurations from the box's live memory and the GGUF header, then writes the chosen section to models.ini.
+verify         llamacpp/shared/verify-models.sh      SHA-256 vs the `.provenance` sidecar recorded at download
 check          los check                             the preset ini's sections vs the router's live ids: a dead section (ini declares a model the router does not serve) fails, a served model with no section is informational
-delete         los delete <model> / the TUI's enter menu   frees a model's disk space: unload first when resident, delete the files the card's --model names, remove the model's preset ini section (the router serves every section even with no file), rescan the list. The fetch script's line stays: a re-run of the fetch brings the model back.
+delete         los delete <model> / the TUI's enter menu   frees a model's disk space: unload first when resident, delete the files the card's --model names, remove the model's preset ini section (the router serves every section even with no file), rescan the list. A model downloaded again from the HuggingFace search gets its preset section back.
 serve          router serves --models-dir            loads on request only (Arch); LLAMA_CACHE pinned so the cache cannot add models. (`los serve` runs it in the foreground for dev.)
 sync clients   bin/llamacpp-sync  rebuilds pi/opencode model defs from /v1/models (incl. the `auto` alias from :7080)
 alias          los daemon (:7080)                resolves `auto` per request to a resident model ([The request path](#the-request-path-7080))
@@ -203,8 +203,8 @@ memory is freed first). What is not metered: up to 4 loads allocate at once, so 
 fits / does-NOT-fit line is the only brake before you mark a batch.
 
 Laya is kept outside the llama.cpp router tiers because it is a ggmlc decision/encoder model,
-not a text-generation model. On Arch, `fetch-models.sh` downloads and verifies the English Q8
-checkpoint to `~/models/laya`; run it with `bash ~/dotfiles/llamacpp/archlinux/fetch-models.sh`.
+not a text-generation model. The English Q8 checkpoint lives at `~/models/laya`
+(`mys/laya-GGUF` `laya_english_q8_0.gguf`; download it with `los`'s HuggingFace search).
 Install the matching runner from the ggmlc release with the Linux Vulkan artifact. Use
 `/usr/bin/install`, not bare `install`: the dotfiles define `install()` as a package helper.
 
@@ -219,13 +219,12 @@ classifier concept). To use a local classifier in pi you must be logged into the
 custom `llamacpp` provider in `models.json` only serves chat. A classify call does not load
 it (no autoload): load it beside `qwen3.8` with `los` when a session wants it.
 
-The Mac has the same file since 2026-11-17 (`fetch-models-osx.sh`, section
-`[Bespoke-Nimble-9B-v3-Q4_K_M]` in `osx.ini`). The Mac router autoloads, so there the first
-classify call loads it.
+The Mac has the same file since 2026-11-17 (section `[Bespoke-Nimble-9B-v3-Q4_K_M]` in
+`osx.ini`). The Mac router autoloads, so there the first classify call loads it.
 
-**Every GGUF under `~/models` must have a line in the fetch script** — the audit exists because
+**Every GGUF under `~/models` must have a `.provenance` record** — the audit exists because
 that invariant was broken silently before (the default model was a hardlink out of a retired
-daemon's blob store).
+daemon's blob store). The huggingface addon writes the sidecar on every download.
 
 ## Keeping the build current
 

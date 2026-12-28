@@ -893,55 +893,27 @@ cmake --build ~/dev/llama.cpp/build-hip -j
 
 ## Phase 5 — Model set
 
-Download the router models into the tier directories under `~/models/` with
-`llamacpp/archlinux/fetch-models.sh`. The same recipe also keeps the non-router Laya
-encoder model at `~/models/laya`, and the `Bespoke-Nimble-9B-v3` decision model in the
-light tier.
+Download models from `los`: open the TUI and type a few characters in the model
+filter to search HuggingFace (the `huggingface` addon). The popup offers the
+presets the resources-aware advisor computed for this box (specs/model-presets.md),
+writes the chosen one as the model's `[id]` section in models.ini, records the
+`.provenance` rows and reloads the router. The non-router Laya encoder model
+lives at `~/models/laya` (`mys/laya-GGUF` `laya_english_q8_0.gguf`); the
+`Bespoke-Nimble-9B-v3` decision model sits at the top level of `~/models/llama`.
+
+The old per-OS bash fetch recipes (`fetch-models*.sh`) and the fzf fetch picker
+(`bin/llamacpp-fetch-missing`) were retired once los could search and download
+GGUF repos itself. `bin/llamacpp-audit` now checks every GGUF has a
+`.provenance` record (its download source and digest) instead of a recipe line.
 
 **`Bespoke-Nimble-9B-v3` is a classifier, not a chat model.** It is a llama.cpp decision
 model (`ggml-org/Bespoke-Nimble-9B-v3-GGUF`, Q4_K_M, 6.32 GiB) whose GGUF carries
-`<arch>.decision.type = nimble`. The light router reports it in `/v1/models` with
+`<arch>.decision.type = nimble`. The router reports it in `/v1/models` with
 `architecture.output_modalities = ["decisions"]` straight from the GGUF metadata, and pi's
 built-in `llama.cpp` provider lists it **only** as a classifier — it answers through
 llama.cpp's `/v1/systemone` endpoint (the `typesafe-system-one` API) and never appears in
 `/model`. `bin/llamacpp-sync` therefore keeps decision models out of the chat defs it writes
 to `models.json` and `opencode.json`; pi discovers them from the router itself.
-
-Two consequences worth knowing. First, pi only sees local classifiers while it is logged
-into the built-in `llama.cpp` provider (`/login llama.cpp` pointed at `http://127.0.0.1:7070`,
-or `LLAMA_BASE_URL` in the environment) — the `llamacpp` provider in `models.json` is chat
-only. Second, because it shares the light router's `--models-max 5` and pure-LRU eviction, a
-classify call that has to load it can evict `qwen3.8` and cost a multi-minute reload of the
-default model. If that becomes a problem, the answer is a dedicated classifier router using
-the cheap tier's isolation pattern, not raising `--models-max`.
-
-**Every GGUF under `~/models` must have a line in that script.** This includes Laya, even
-though it is not loaded by llama.cpp. It did not used to, and the
-gap was invisible: `qwen3.8` — the default model for `opencode`'s `model`/`small_model`, four of
-its agents, and pi's `defaultModel` — existed only as a **hardlink out of the old daemon's blob
-store** (`find -links +1` shows the two shared inodes). Retiring that daemon would have left no
-recipe for the
-most important model on the box. `bin/llamacpp-audit` now enforces the invariant.
-
-Two standing exceptions:
-
-- **`qwen3.8` is fetched with `fetch_dir_model`, not `fetch`.** The pair on this box is a
-  legacy quant (plain `Q4_K_M` named `qwen3.8-Q4_K_M.gguf`, 16810714464 bytes, projector
-  931146016) where the recipe yields unsloth's `UD-Q4_K_M` and a 927607488-byte projector. Plain
-  `fetch` would see both size mismatches and replace a working, self-consistent pair — and a
-  second model GGUF in that directory would make the id resolve nondeterministically, since
-  `scan_subdir()` takes whichever non-`mmproj` GGUF it iterates last. The guard skips the whole
-  directory when it already holds a model. A fresh machine gets the unsloth pair; the id is
-  `qwen3.8` either way, because it is the directory name.
-- **DeepSeek V4 Flash is in the heavy fetch recipe.** Its chat-v2 mixed quant is published in
-  `antirez/deepseek-v4-gguf`; every fetch picker includes it. Selecting it starts a 90.9 GiB
-  download.
-
-The **heavy tier appears in the fzf choice**, because its frontier model files are not
-necessarily on disk and downloading the full set would add roughly 250 GB. The fetch script
-itself keeps the tier behind `LOS_FETCH_HEAVY=1` so direct recipe runs cannot start it by
-accident.
-
 
 | Tier            | Model                                     | Quant                   | Size     | Expected                       | Role                                                                                                                                   |
 | --------------- | ----------------------------------------- | ----------------------- | -------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |

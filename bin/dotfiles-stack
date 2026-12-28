@@ -26,13 +26,12 @@
 #   dotfiles-stack cap [percent]  show or set the llama.cpp resource cap
 #                                 (10-100, default 90; the wizard asks for it
 #                                 when llamacpp is selected)
-#   dotfiles-stack models         offer the model picker now
 #   dotfiles-stack preview <id>   the fzf preview text (used by the wizard)
 #
 # The file format is a restricted TOML subset that bash 3.2 can grep (see
 # stack_enabled in utils.sh): `id = true|false` per line, plus one number,
-# `llamacpp_cap = N` (llamacpp/shared/_cap.sh). Model choices are made at
-# download time and are not saved.
+# `llamacpp_cap = N` (llamacpp/shared/_cap.sh). Models are downloaded from
+# los's huggingface addon, not from this wizard.
 set -uo pipefail
 
 DOT_DIR="${DOT_DIR:-$HOME/dotfiles}"
@@ -360,21 +359,15 @@ set_stack() {
   write_profile "$cur_on$on"
 }
 
-fetch_models() {
-  models_box || { echo "not a local-LLM box"; return 1; }
-  bash "$DOT_DIR/bin/llamacpp-fetch-missing"
-}
-
 usage() {
   cat <<'EOF'
-usage: dotfiles-stack [setup|status|list|enable <id>...|disable <id>...|cap [percent]|models|preview <id>]
+usage: dotfiles-stack [setup|status|list|enable <id>...|disable <id>...|cap [percent]|preview <id>]
   setup    the fzf wizard (writes profile.toml)
   status   what profile.toml says on this box
   list     the stacks this box can have
   enable   turn stacks on (keeps the other values)
   disable  turn stacks off (keeps the other values)
   cap      show or set the llama.cpp resource cap in percent (10-100)
-  models   offer the model picker and fetch this run's selection
   preview  the fzf preview text for one stack
 EOF
 }
@@ -387,7 +380,6 @@ case "$cmd" in
   enable) shift; set_stack on "$@" ;;
   disable) shift; set_stack off "$@" ;;
   cap) shift; set_cap "$@" ;;
-  models) fetch_models ;;
   preview) stack_preview "${2:-}" ;;
   help | -h | --help) usage ;;
   *) echo "unknown command: $cmd"; echo; usage; exit 2 ;;

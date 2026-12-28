@@ -22,10 +22,9 @@ esac
 variant="$(dotfiles_variant)"
 
 # --setup: same as `dotfiles_update --setup` without the git reset. Re-run the stacks
-# wizard (it rewrites profile.toml) and switch on setup mode, so the missing-model
-# offer happens. A missing profile.toml gets the same treatment further down.
-# The rpi3 minimal variant has no stacks to pick, so it only switches setup mode on
-# (bin/pi-llm-source re-asks which box the board uses).
+# wizard (it rewrites profile.toml) and switch on setup mode, so the setup-mode
+# questions are asked again (bin/pi-llm-source re-asks which box serves the models).
+# The rpi3 minimal variant has no stacks to pick, so it only switches setup mode on.
 case " $* " in
 *" --setup "*)
   if [[ "$variant" != rpi3 ]]; then
@@ -42,14 +41,6 @@ if herdr_fan_out_available; then
   herdr_fan_out
   exit $?
 fi
-
-# Model-offer gate: ask about missing GGUF models only in setup mode —
-# explicit `dotfiles_update --setup` (DOTFILES_SETUP=1),
-# or the first run, when profile.toml does not exist yet. Captured here on
-# purpose: the stacks wizard below writes profile.toml, and a box that
-# already answered must not be asked again on an ordinary ./setup.sh.
-models_ask=0
-[[ -n "${DOTFILES_SETUP:-}" || ! -f "$DOT_DIR/profile.toml" ]] && models_ask=1
 
 # rpi3 is the deliberate minimum for the 1 GB board: its variant carries the git
 # config, the pi config and its own shell profile, so the shared stack is skipped
@@ -104,12 +95,6 @@ fi
 # opencode's provider URLs and model lists after every stow and every variant default,
 # so the answer wins. A box with no answer keeps its legacy per-variant config.
 bash "$DOT_DIR/bin/pi-llm-source" apply
-
-# Offer missing GGUF models on a local-LLM box, but only in setup mode (see
-# models_ask above). Inside Herdr, the main pane makes the choice instead.
-if [[ "$models_ask" == 1 ]] && [[ -z "${DOTFILES_JOB:-}" ]] && [[ -z "${DOTFILES_SKIP_MODELS:-}" ]] && models_box; then
-  bash "$DOT_DIR/bin/llamacpp-fetch-missing"
-fi
 
 # Prune stale profiles/hooks only now, so aliases stay available during the update.
 clean_imports

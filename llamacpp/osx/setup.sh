@@ -80,12 +80,5 @@ bash "$SCRIPT_DIR/install.sh" ||
 bash "$SCRIPT_DIR/../los/setup.sh" ||
   echo -e "${FAIL}los daemon install failed${NORM}"
 
-# The model set (~43 GB) is NOT fetched here by default. install_profile runs this
-# file on every `dotfiles_update`, there is no consent step anywhere in the setup
-# flow, and the router does not need models to start -- verifying it boots and
-# answers /health with an empty ~/models is a better first milestone than a 43 GB
-# download.
-if [[ "${LOS_FETCH_MODELS:-}" == "1" ]]; then
-  bash "$SCRIPT_DIR/fetch-models-osx.sh" ||
-    echo -e "${FAIL}llama model fetch failed${NORM}"
-fi
+# Models are not fetched here: the router does not need any to start, and los's
+# huggingface addon downloads them on demand (TUI model filter -> HuggingFace).

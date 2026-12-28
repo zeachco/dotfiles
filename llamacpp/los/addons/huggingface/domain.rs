@@ -1,8 +1,8 @@
 // The pure logic of the huggingface addon: the HuggingFace API JSON parsing,
 // the quant + shard + projector selection, the destination id, the provenance
-// row, the models.ini section and the fetch-recipe line. No threads, no
-// sockets, no process spawn, no filesystem: daemon.rs does all the I/O, so
-// every rule here is unit-tested directly (specs/huggingface.md).
+// row and the models.ini section fallback. No threads, no sockets, no process
+// spawn, no filesystem: daemon.rs does all the I/O, so every rule here is
+// unit-tested directly (specs/huggingface.md).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -12,8 +12,7 @@ use serde_json::Value;
 
 use crate::router::urlencode;
 
-/// The default HuggingFace endpoint; `$HF` overrides it, the same knob
-/// `llamacpp/shared/_fetch-lib.sh` reads.
+/// The default HuggingFace endpoint; `$HF` overrides it.
 pub const HF_ENDPOINT: &str = "https://huggingface.co";
 
 /// The shortest query the TUI searches with: more than 3 characters.
@@ -554,8 +553,8 @@ pub fn select(details: &Details, models_dir: &Path, home: &Path) -> Result<Selec
 
 // ---- registration texts ----------------------------------------------------
 
-/// One `.provenance` TSV row, the format `_fetch-lib.sh` writes and
-/// `verify-models.sh` checks: basename, repo, remote path, sha256, size.
+/// One `.provenance` TSV row, the format `verify-models.sh` checks and
+/// `llamacpp-audit` reads: basename, repo, remote path, sha256, size.
 pub fn prov_row(base: &str, repo: &str, remote: &str, sha256: &str, size: u64) -> String {
     format!("{base}\t{repo}\t{remote}\t{sha256}\t{size}")
 }
@@ -606,51 +605,6 @@ pub fn ini_add_section(content: &str, id: &str, section: &str) -> Option<String>
     out.push_str(section);
     if !out.ends_with('\n') {
         out.push('\n');
-    }
-    Some(out)
-}
-
-/// A `fetch <repo> <file> <dest>` line for the box's fetch script.
-pub fn fetch_line(repo: &str, remote_path: &str, dest_expr: &str) -> String {
-    format!("fetch {repo} {remote_path} \"{dest_expr}\"")
-}
-
-/// Insert the fetch lines a download needs into the fetch script's text,
-/// before its final `fetch_verify` call, so a re-run of the fetch reproduces
-/// the model and `llamacpp-audit` sees the recipe. Returns None when every
-/// line is already there.
-pub fn fetch_recipe_add(content: &str, repo: &str, lines: &[String]) -> Option<String> {
-    let missing: Vec<&String> = lines
-        .iter()
-        .filter(|l| !content.lines().any(|c| c.trim() == l.trim()))
-        .collect();
-    if missing.is_empty() {
-        return None;
-    }
-    let block = |out: &mut String| {
-        out.push_str(&format!("# --- los huggingface: {repo}\n"));
-        for l in &missing {
-            out.push_str(l);
-            out.push('\n');
-        }
-    };
-    let mut out = String::new();
-    let mut inserted = false;
-    for line in content.lines() {
-        if !inserted && line.trim_start().starts_with("fetch_verify") {
-            out.push('\n');
-            block(&mut out);
-            out.push('\n');
-            inserted = true;
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    if !inserted {
-        if !out.is_empty() && !out.ends_with("\n\n") {
-            out.push('\n');
-        }
-        block(&mut out);
     }
     Some(out)
 }
@@ -837,18 +791,6 @@ mod tests {
         assert!(out.ends_with("\n\n[new-id]\nc = 1048576\n"), "{out:?}");
         assert!(ini_add_section(&out, "new-id", section).is_none());
         assert!(ini_add_section(ini, "x", "").is_none());
-    }
-
-    #[test]
-    fn the_fetch_recipe_lines_go_before_fetch_verify_and_do_not_repeat() {
-        let script = "#!/usr/bin/env bash\nfetch a/b c.gguf \"$HOME/models/llama\"\n\nfetch_verify \"$HOME/models/llama\"\necho done\n";
-        let line = fetch_line("ggml-org/Qwen4-35B-A3B-GGUF", "Q4/x.gguf", "$HOME/models/llama/Qwen4");
-        let out = fetch_recipe_add(script, "ggml-org/Qwen4-35B-A3B-GGUF", &[line.clone()]).unwrap();
-        let idx_fetch = out.find(&line).unwrap();
-        let idx_verify = out.find("fetch_verify").unwrap();
-        assert!(idx_fetch < idx_verify, "{out}");
-        assert!(out.contains("# --- los huggingface: ggml-org/Qwen4-35B-A3B-GGUF"));
-        assert!(fetch_recipe_add(&out, "ggml-org/Qwen4-35B-A3B-GGUF", &[line]).is_none());
     }
 
     #[test]

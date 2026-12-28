@@ -275,34 +275,6 @@ fn models_dir() -> PathBuf {
     }
 }
 
-/// The same directory as a shell expression for the fetch-recipe line.
-fn models_dir_expr() -> String {
-    if let Ok(d) = std::env::var("LOS_MODELS_DIR")
-        && !d.trim().is_empty()
-    {
-        return d;
-    }
-    if config::is_mac() {
-        "$HOME/models".into()
-    } else {
-        "$HOME/models/llama".into()
-    }
-}
-
-/// The box's fetch script: the recipe line goes here so `llamacpp-audit` keeps
-/// reporting clean and a re-run of the fetch reproduces the model.
-fn fetch_recipe_path() -> PathBuf {
-    let (dir, name) = if config::is_mac() {
-        ("osx", "fetch-models-osx.sh")
-    } else {
-        ("archlinux", "fetch-models.sh")
-    };
-    config::dot_dir()
-        .join("llamacpp")
-        .join(dir)
-        .join(name)
-}
-
 /// A prepared download: the plan (with its preset options) and the models.ini
 /// section the chosen preset resolves to. `replace` says whether the writer
 /// replaces an existing section (a chosen preset does) or keeps it (the bare
@@ -581,9 +553,9 @@ fn download_one(
 
 // ---- registration ----------------------------------------------------------
 
-/// After the files land: provenance rows, the preset ini section, the fetch
-/// recipe line, then a router reload. Every step is best effort; a failure
-/// comes back as a warning on the done job, never as a failed download.
+/// After the files land: provenance rows, the preset ini section, then a
+/// router reload. Every step is best effort; a failure comes back as a
+/// warning on the done job, never as a failed download.
 fn register(plan: &Selection, section: &str, replace: bool) -> Vec<String> {
     let mut warnings: Vec<String> = Vec::new();
     let dest = PathBuf::from(&plan.dest);
@@ -632,32 +604,7 @@ fn register(plan: &Selection, section: &str, replace: bool) -> Vec<String> {
         }
     }
 
-    // 3. the fetch recipe lines, so the model stays reproducible and the
-    // audit keeps reporting clean.
-    let subdir = plan.files.len() > 1;
-    let dest_expr = if subdir {
-        format!("{}/{}", models_dir_expr(), plan.id)
-    } else {
-        models_dir_expr()
-    };
-    let lines: Vec<String> = plan
-        .files
-        .iter()
-        .map(|f| domain::fetch_line(&plan.repo, &f.path, &dest_expr))
-        .collect();
-    let recipe = fetch_recipe_path();
-    match std::fs::read_to_string(&recipe) {
-        Ok(old) => {
-            if let Some(new) = domain::fetch_recipe_add(&old, &plan.repo, &lines)
-                && let Err(e) = write_atomic(&recipe, &new)
-            {
-                warnings.push(format!("fetch recipe: {e}"));
-            }
-        }
-        Err(e) => warnings.push(format!("fetch recipe: {e}")),
-    }
-
-    // 4. the router reload: best effort. A router that is down picks the
+    // 3. the router reload: best effort. A router that is down picks the
     // model up when it starts, so a refusal is not a download failure.
     let _ = router::reload(&config::router_url(), Duration::from_secs(15));
     warnings

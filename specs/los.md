@@ -67,7 +67,7 @@ the whole tick is a handful of small requests.
 | `los models` | Model ids, one per line. `--resident` (loaded/loading/sleeping), `--loaded` (safe to probe /slots with), `--status` (`id<TAB>state`). The replacement for `_los_model_ids`. |
 | `los load <model>` | Load and wait until the model reports loaded. When the load does not fit in the free GTT, propose unloading the loaded models that would free the room (idle first, biggest pin first; a generating model joins only when the idle ones do not cover the shortfall, flagged), then unload and retry. `--yes` skips the prompt (scripts); a non-terminal without it refuses instead of unloading silently. The local router only — an override names a remote one whose GTT this box cannot read. No args: list what the router has. |
 | `los unload <model>` | Unload one model, keeping the router up. |
-| `los delete <model>` | Delete a model's files from disk (frees space): unload first when resident, delete the files the card's `--model` names (whole model directory, shard siblings, or the single file), remove the model's section from the preset ini (the router serves every section even without a file), then rescan the router's list. The fetch script's line stays: a re-run of the fetch brings the model back. The TUI's enter menu offers the same behind a confirmation. |
+| `los delete <model>` | Delete a model's files from disk (frees space): unload first when resident, delete the files the card's `--model` names (whole model directory, shard siblings, or the single file), remove the model's section from the preset ini (the router serves every section even without a file), then rescan the router's list. The TUI's enter menu offers the same behind a confirmation. |
 | `los drain [--idle]` | Unload everything resident / everything not generating (+ Kokoro when idle). |
 | `los check` | The preset ini's sections vs the router's live ids. Dead section: fails. Sectionless model: informational. |
 | `los stop` | Stop the router unit. The los daemon keeps running by design: it records the intent and replays the resident set when the router comes back. |
@@ -250,7 +250,10 @@ already collected in-process (issue #5, which absorbed the old
   quant with its projector into the router's directory, writing the
   `[id]` preset section, the `.provenance` rows and the fetch-recipe line.
   It compiles by default, shells out to `curl` (no TLS client in the crate),
-  and degrades to an error when offline or without `curl`.
+  and degrades to an error when offline or without `curl`. The per-model
+  configuration is a preset chosen from a resources-aware advisor
+  (`src/model_presets/`, specs/model-presets.md): the download popup and the
+  enter menu's "configure preset" offer the configurations that fit the box.
 - **Testing without the hardware:** `LOS_RGB_DRY_RUN=1` prints the frames to
   the journal instead of writing them; the `echo` addon (feature `echo`) logs
   one snapshot line per change with no device at all. The pattern logic is
@@ -375,8 +378,8 @@ model loaded or unloaded, shows up within a second without the TUI asking.
   removes the model's section from the preset ini (the router lists every
   section even without a file, so the section must go or the id stays served),
   drops the id from the resident snapshot, the measured cache and the
-  autorouter overrides, and rescans the router's list. The fetch script's line
-  stays: a re-run of the fetch brings the model back.
+  autorouter overrides, and rescans the router's list. A model downloaded
+  again from the HuggingFace search gets its preset section back.
 - **Batch semantics:** unloads run BEFORE loads, always — marking "unload GLM"
   and "load qwen3.8" together is a swap, and it only fits if the memory is
   freed before the load is attempted (the OOM of 2026-09-09). Loads go in
