@@ -36,7 +36,6 @@
     "openrouter/*"
   ],
   "packages": [
-    "npm:@openlines/openpi-memory",
     "npm:pi-subagents",
     "npm:@juicesharp/rpiv-todo",
     "npm:@mjasnikovs/pi-task",
@@ -55,8 +54,7 @@
   "treeFilterMode": "default",
   "tuiMode": "fullscreen",
   "extensionChangelogVersions": {
-    "{\"source\":\"npm:pi-subagents\",\"scope\":\"user\"}": "0.91.0",
-    "{\"source\":\"npm:@openlines/openpi-memory\",\"scope\":\"user\"}": "0.3.14"
+    "{\"source\":\"npm:pi-subagents\",\"scope\":\"user\"}": "0.91.0"
   },
   "followUpMode": "all",
   "httpIdleTimeoutMs": 300000,
