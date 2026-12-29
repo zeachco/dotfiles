@@ -354,6 +354,16 @@ its base URL at the hub sees one list.
   box -- the hub forwards `POST /models/load` there and waits -- then served.
   `los load` / `los unload` of a remote id forward the same way: the serving box
   decides, the hub never loads for it and holds no files for it.
+- **Session affinity.** A tier request that carries a session header
+  (`x-session-affinity`, which pi sends, else `x-session-id`) stays on the box
+  its turns first landed on, while that box still serves a resident member. This
+  keeps a conversation's KV cache warm on one machine instead of bouncing between
+  boxes. The hub keeps an in-memory session-to-box map (an LRU, capped); it is a
+  warm-cache preference, not a promise -- when the mapped box is down or no
+  longer serves the target, the request re-routes as usual. A request with no
+  session header has no affinity and behaves exactly as before, and affinity never
+  overrides a serve-from pin. The session headers ride to the serving box, so its
+  own router can do local slot affinity for the session too.
 - **No TLS, no auth, by design.** The servers are on the local network. Do not
   expose a remote's `:7080` to the internet.
 

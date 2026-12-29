@@ -62,6 +62,10 @@ pub struct FakeState {
     pub loads: Vec<Value>,
     pub sse: bool,
     pub last_chat: Option<Value>,
+    /// The request headers of the last chat (as received, names as sent), and
+    /// how many chats arrived in total -- the session-affinity tests read both.
+    pub last_chat_headers: Option<Vec<(String, String)>>,
+    pub chat_count: usize,
     pub bad: Option<String>,
     /// When set, a /models/load makes the named model resident (the way a real
     /// box would), so a hub's load-and-retry sees the new state on its next
@@ -145,6 +149,7 @@ fn handle_conn(sock: &mut TcpStream, state: &Arc<Mutex<FakeState>>) {
         .unwrap_or("/")
         .to_string();
     let mut content_length = 0usize;
+    let mut headers: Vec<(String, String)> = Vec::new();
     loop {
         line.clear();
         if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -154,10 +159,12 @@ fn handle_conn(sock: &mut TcpStream, state: &Arc<Mutex<FakeState>>) {
         if trimmed.is_empty() {
             break;
         }
-        if let Some((k, v)) = trimmed.split_once(':')
-            && k.trim().eq_ignore_ascii_case("content-length")
-        {
-            content_length = v.trim().parse().unwrap_or(0);
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let (k, v) = (k.trim().to_string(), v.trim().to_string());
+            if k.eq_ignore_ascii_case("content-length") {
+                content_length = v.parse().unwrap_or(0);
+            }
+            headers.push((k, v));
         }
     }
     let mut body = vec![0u8; content_length];
@@ -222,6 +229,8 @@ fn handle_conn(sock: &mut TcpStream, state: &Arc<Mutex<FakeState>>) {
             }
             ("POST", "/v1/chat/completions") | ("POST", "/v1/completions") => {
                 st.last_chat = Some(parsed.clone());
+                st.last_chat_headers = Some(headers.clone());
+                st.chat_count += 1;
                 if let Some(mode) = st.bad.clone() {
                     return bad_answer(sock, &mode);
                 }
@@ -650,25 +659,45 @@ impl Resp {
 }
 
 pub fn http_get(port: u16, path: &str) -> std::io::Result<Resp> {
-    request(port, "GET", path, None)
+    request(port, "GET", path, None, &[])
 }
 
 pub fn http_post(port: u16, path: &str, body: &str) -> std::io::Result<Resp> {
-    request(port, "POST", path, Some(body))
+    request(port, "POST", path, Some(body), &[])
+}
+
+/// The same POST with extra request headers (the session-affinity tests send
+/// the session headers the pi provider sends).
+pub fn http_post_headers(
+    port: u16,
+    path: &str,
+    body: &str,
+    headers: &[(&str, &str)],
+) -> std::io::Result<Resp> {
+    request(port, "POST", path, Some(body), headers)
 }
 
 /// One request, one connection, read to the end: the request path forces
 /// Connection: close on every answer, so the whole response arrives at once.
-fn request(port: u16, method: &str, path: &str, body: Option<&str>) -> std::io::Result<Resp> {
+fn request(
+    port: u16,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    extra: &[(&str, &str)],
+) -> std::io::Result<Resp> {
     let mut stream = TcpStream::connect(("127.0.0.1", port))?;
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
     let body = body.unwrap_or("");
-    let req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
+    let mut head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\n"
     );
-    stream.write_all(req.as_bytes())?;
+    for (k, v) in extra {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str(&format!("Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()));
+    stream.write_all(head.as_bytes())?;
     stream.flush()?;
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw)?;

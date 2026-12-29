@@ -17,7 +17,7 @@
 // list (serde + serde_json + ratatui + libc). Responses stream: a generation
 // is copied chunk by chunk, never buffered whole.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::process::{Child, Command, Stdio};
@@ -59,6 +59,9 @@ const WAIT_MIN_MS: u64 = 1_000;
 const WAIT_MAX_MS: u64 = 15 * 60_000;
 /// The upstream request ceiling: the router's own -to is 3600 s.
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(35 * 60);
+/// The session affinity map's entry ceiling (session-affinity): past it the
+/// least-recently-used session forgets its box.
+const AFFINITY_CAP: usize = 1024;
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -106,6 +109,53 @@ struct TierDecision {
     reason: String,
 }
 
+/// The session affinity map (session-affinity): session key -> the base URL
+/// of the box that session last landed on, so its next turn asks for that box
+/// first and the KV cache stays warm on one machine. A VecDeque LRU: get()
+/// moves an entry to the back (most recently used); put() appends and evicts
+/// from the front past the cap. In-memory only -- losing entries costs one
+/// recompute, nothing more.
+struct AffinityMap {
+    cap: usize,
+    entries: VecDeque<(String, String)>,
+}
+
+impl AffinityMap {
+    fn new(cap: usize) -> AffinityMap {
+        AffinityMap {
+            cap,
+            entries: VecDeque::new(),
+        }
+    }
+
+    /// The box a session last landed on. A hit moves the entry to the back.
+    fn get(&mut self, key: &str) -> Option<&str> {
+        let pos = self.entries.iter().position(|(k, _)| k == key)?;
+        let entry = self.entries.remove(pos)?;
+        self.entries.push_back(entry);
+        let (_, url) = self.entries.back()?;
+        Some(url.as_str())
+    }
+
+    /// Record where a session landed; past the cap the oldest entry goes.
+    fn put(&mut self, key: &str, url: &str) {
+        self.entries.retain(|(k, _)| k != key);
+        self.entries.push_back((key.to_string(), url.to_string()));
+        while self.entries.len() > self.cap {
+            self.entries.pop_front();
+        }
+    }
+}
+
+/// The session key for affinity: `x-session-affinity` first (pi's provider
+/// sends a hash of the system prompt there), else `x-session-id`. None = no
+/// affinity -- the request routes exactly as it does without the map.
+fn session_key(req: &Request) -> Option<String> {
+    req.header("x-session-affinity")
+        .or_else(|| req.header("x-session-id"))
+        .map(str::to_string)
+}
+
 struct Proxy {
     upstream: String,
     cache: Mutex<(Instant, Vec<router::Model>)>,
@@ -115,6 +165,9 @@ struct Proxy {
     /// target. Shared with the daemon through an Arc, so it is always fresh.
     #[allow(dead_code)]
     pool: Arc<Mutex<RemotePool>>,
+    /// Session affinity (session-affinity): which box each session last
+    /// landed on. One thread per connection, so a plain lock is enough.
+    affinity: Mutex<AffinityMap>,
 }
 
 impl Proxy {
@@ -124,6 +177,7 @@ impl Proxy {
             cache: Mutex::new((Instant::now() - MODELS_CACHE, Vec::new())),
             leases: LeaseState::new(),
             pool,
+            affinity: Mutex::new(AffinityMap::new(AFFINITY_CAP)),
         }
     }
 
@@ -291,7 +345,20 @@ impl Proxy {
     /// pool, so a member may live on a remote box and the tier spans the whole
     /// pool (remote-los-federation). Tiers never load: a member that is not
     /// loaded on its box is `missing`, the user loads it (or names another).
-    fn decide_tier(&self, alias: &str, models: &[router::Model]) -> TierDecision {
+    ///
+    /// `session_box` is the box the session affinity map last routed the
+    /// session to (chat's tier branch only; display-only callers pass None):
+    /// when it still serves a resident member, that member wins instead of
+    /// preference order. Affinity never overrides a serve-from pin -- the
+    /// resident list comes from the merged pool, which already resolved the
+    /// pins -- and a mapped box that no longer serves a resident member falls
+    /// through to today's pick.
+    fn decide_tier(
+        &self,
+        alias: &str,
+        models: &[router::Model],
+        session_box: Option<&str>,
+    ) -> TierDecision {
         let ov = overrides::read();
         let members: Vec<String> = config::tiers()
             .into_iter()
@@ -311,7 +378,22 @@ impl Proxy {
             .filter(|id| serve_of(id).is_some_and(|s| router::is_routable(&s.state)))
             .cloned()
             .collect();
-        let target = resident.first().cloned();
+        // Preference order picks the first resident member; session affinity
+        // picks the resident member the mapped box serves instead, when it
+        // serves one.
+        let preferred = resident.first().cloned();
+        let target = session_box
+            .and_then(|url| {
+                resident
+                    .iter()
+                    .find(|id| serve_of(id).is_some_and(|s| s.url == url))
+                    .cloned()
+            })
+            .or(preferred);
+        // The reason names the affinity pick, so the log and /v1/routing show
+        // why the tier left preference order.
+        let deviated = target.as_deref() != resident.first().map(String::as_str);
+        let via_affinity = session_box.is_some() && deviated;
         let target_serve = target.as_ref().and_then(|id| serve_of(id).cloned());
         // The card: the real local card when the target is local (it carries
         // the argv and slots); a Serve-built card for a remote target.
@@ -344,6 +426,7 @@ impl Proxy {
                 .collect(),
             resident,
             reason: match &target {
+                Some(t) if via_affinity => format!("{alias}: {t} resident (session affinity)"),
                 Some(t) => format!("{alias}: {t} resident"),
                 None => format!("{alias}: no member resident"),
             },
@@ -898,7 +981,7 @@ fn dispatch(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<Stri
                 &config_value,
             )];
             for (alias, _) in config::tiers() {
-                let t = proxy.decide_tier(&alias, &models);
+                let t = proxy.decide_tier(&alias, &models, None);
                 let mut card = alias_card(
                     &Decision {
                         target: t.target.clone(),
@@ -936,7 +1019,7 @@ fn dispatch(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<Stri
             let ov = overrides::read();
             let mut tiers = serde_json::Map::new();
             for (alias, _) in config::tiers() {
-                let t = proxy.decide_tier(&alias, &models);
+                let t = proxy.decide_tier(&alias, &models, None);
                 tiers.insert(
                     alias.clone(),
                     json!({"target": t.target, "reason": t.reason, "resident": t.resident, "missing": t.missing, "unknown": t.unknown}),
@@ -1202,7 +1285,14 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
             }
         },
         Some(a) if config::tiers().iter().any(|(alias, _)| alias == a) => {
-            let t = proxy.decide_tier(a, &models);
+            // Session affinity (session-affinity): the session's last box,
+            // looked up before the decision. decide_tier prefers a resident
+            // member that box serves; the pick is recorded below.
+            let skey = session_key(req);
+            let session_box = skey
+                .as_deref()
+                .and_then(|k| proxy.affinity.lock().unwrap().get(k).map(str::to_string));
+            let t = proxy.decide_tier(a, &models, session_box.as_deref());
             match t.target.clone() {
                 None => {
                     let f = tier_empty_error(&t);
@@ -1222,6 +1312,12 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
                         Some(s) if s.peer.is_some() => s.url.clone(),
                         _ => proxy.upstream.clone(),
                     };
+                    // Record where the session landed, so its next turn asks
+                    // for this box first. A request without a session key
+                    // records nothing and routes as before.
+                    if let Some(k) = skey.as_deref() {
+                        proxy.affinity.lock().unwrap().put(k, &base);
+                    }
                     let header = serve
                         .as_ref()
                         .map(|s| s.label())
@@ -1682,7 +1778,7 @@ fn model_load(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<St
         return Ok(format!("model={id} {status}"));
     }
     if config::tiers().iter().any(|(a, _)| *a == id) {
-        let t = proxy.decide_tier(&id, &proxy.models(false));
+        let t = proxy.decide_tier(&id, &proxy.models(false), None);
         match t.target {
             None => {
                 let f = tier_empty_error(&t);
@@ -2218,7 +2314,8 @@ impl Upstream {
 
 /// Send the request to the router and read the response head. The client's
 /// content-type / accept / authorization ride along (the node forward() did
-/// the same); everything else is the proxy's own. Connection: close on both
+/// the same), plus the session headers forward_to() passes through; everything
+/// else is the proxy's own. Connection: close on both
 /// sides: one request, one response, one connection -- loopback, and a
 /// generation streams for as long as it streams.
 fn forward(proxy: &Proxy, req: &Request, target: &str, body: &[u8]) -> Result<Upstream, Failed> {
@@ -2227,7 +2324,9 @@ fn forward(proxy: &Proxy, req: &Request, target: &str, body: &[u8]) -> Result<Up
 
 /// The same hop to an explicit base URL: the local router for today's path, or
 /// a remote los for a federated model (remote-los-federation). One thread, one
-/// connection, Connection: close -- the shape forward() always had.
+/// connection, Connection: close -- the shape forward() always had. The
+/// session headers ride along (session-affinity), so the serving box's own
+/// router can keep the session on its slots too.
 fn forward_to(
     base_url: &str,
     req: &Request,
@@ -2263,7 +2362,13 @@ fn forward_to(
         "{} {target} HTTP/1.1\r\nHost: {host}:{port}\r\n",
         req.method
     );
-    for name in ["content-type", "accept", "authorization"] {
+    for name in [
+        "content-type",
+        "accept",
+        "authorization",
+        "x-session-affinity",
+        "x-session-id",
+    ] {
         if let Some(v) = req.header(name) {
             head.push_str(&format!("{name}: {v}\r\n"));
         }
@@ -2598,4 +2703,77 @@ fn rewrite_sse_line(line: &str, alias: &str, usage: &mut Option<Usage>) -> Strin
         "data: {}\n",
         serde_json::to_string(&obj).unwrap_or_else(|_| payload.to_string())
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req_with(headers: &[(&str, &str)]) -> Request {
+        Request {
+            method: "POST".into(),
+            path: "/v1/chat/completions".into(),
+            target: "/v1/chat/completions".into(),
+            headers: headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            client_ip: String::new(),
+            body: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn session_key_prefers_affinity_header() {
+        let r = req_with(&[("x-session-id", "sid"), ("x-session-affinity", "hash")]);
+        assert_eq!(session_key(&r).as_deref(), Some("hash"));
+    }
+
+    #[test]
+    fn session_key_falls_back_to_session_id() {
+        let r = req_with(&[("x-session-id", "sid")]);
+        assert_eq!(session_key(&r).as_deref(), Some("sid"));
+    }
+
+    #[test]
+    fn session_key_absent_without_session_headers() {
+        let r = req_with(&[("content-type", "application/json")]);
+        assert_eq!(session_key(&r), None);
+    }
+
+    #[test]
+    fn affinity_map_get_put() {
+        let mut m = AffinityMap::new(4);
+        assert_eq!(m.get("s1"), None);
+        m.put("s1", "http://a:7080");
+        assert_eq!(m.get("s1"), Some("http://a:7080"));
+        // A put replaces the box a session moved to.
+        m.put("s1", "http://b:7080");
+        assert_eq!(m.get("s1"), Some("http://b:7080"));
+        assert_eq!(m.entries.len(), 1);
+    }
+
+    #[test]
+    fn affinity_map_evicts_least_recently_used() {
+        let mut m = AffinityMap::new(2);
+        m.put("s1", "http://a:7080");
+        m.put("s2", "http://b:7080");
+        // Touching s1 makes s2 the oldest.
+        assert_eq!(m.get("s1"), Some("http://a:7080"));
+        m.put("s3", "http://c:7080");
+        assert_eq!(m.get("s2"), None);
+        assert_eq!(m.get("s1"), Some("http://a:7080"));
+        assert_eq!(m.get("s3"), Some("http://c:7080"));
+    }
+
+    #[test]
+    fn affinity_map_stays_within_cap() {
+        let mut m = AffinityMap::new(3);
+        for i in 0..10 {
+            m.put(&format!("s{i}"), "http://a:7080");
+        }
+        assert_eq!(m.entries.len(), 3);
+        assert!(m.get("s9").is_some());
+        assert_eq!(m.get("s0"), None);
+    }
 }

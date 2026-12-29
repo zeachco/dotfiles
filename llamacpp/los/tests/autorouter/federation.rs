@@ -1,4 +1,7 @@
-// Remote-los-federation contract tests (specs/todo/20261227-212830-01).
+// Remote-los-federation contract tests (specs/todo/20261227-212830-01),
+// plus the session-affinity contract (specs/todo/20261228-234420-01): the
+// session headers ride to the serving box, and a session stays on the box
+// its turns keep landing on while that box still serves the tier.
 //
 // One hub federating with one fake remote: the merged pool, the `peer` field
 // on /v1/models, and the forwarding of concrete and tier requests to the box
@@ -174,4 +177,143 @@ fn a_chat_for_an_unloaded_remote_model_loads_it_then_forwards() {
         .expect("chat forwarded");
     assert_eq!(last["model"], json!(REMOTE_MODEL));
     assert_eq!(resp.json()["model"], json!(REMOTE_MODEL));
+}
+
+// ---- session affinity (specs/todo/20261228-234420-01) --------------------------------
+
+const LOCAL_MODEL: &str = "TestLocal-3B";
+/// The session headers pi's provider sends, forwarded to the serving box.
+const SESSION: &[(&str, &str)] = &[("x-session-affinity", "sess-abc"), ("x-session-id", "sid-1")];
+
+fn chat_body(model: &str) -> String {
+    json!({ "model": model, "messages": [{ "role": "user", "content": "hi" }] }).to_string()
+}
+
+/// One header of a recorded request, matched case-insensitively.
+fn header_of(headers: &[(String, String)], name: &str) -> Option<String> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.clone())
+}
+
+/// Wait until the hub's routing view lists `id` as a resident member of the
+/// `alias` tier -- the local model list is cached ~3 s, so a state change
+/// surfaces only after the cache expires.
+fn wait_for_tier_resident(port: u16, alias: &str, id: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let view = http_get(port, "/v1/routing").expect("routing view").json();
+        let resident = view["tiers"][alias]["resident"]
+            .as_array()
+            .map(|a| a.iter().any(|m| *m == json!(id)))
+            .unwrap_or(false);
+        if resident {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{id} never became resident of {alias}: {view}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn session_headers_ride_to_the_serving_box() {
+    let local = Fake::start();
+    local.set_models(vec![card(MAIN, "loaded")]);
+    let remote = Fake::start();
+    remote.set_models(vec![card(REMOTE_MODEL, "loaded")]);
+    let router = hub_with_remote(&local, &remote, Some(("AUTOROUTER_TIER_FAST", REMOTE_MODEL)));
+    wait_for_model(router.port, REMOTE_MODEL);
+
+    let resp = http_post_headers(
+        router.port,
+        "/v1/chat/completions",
+        &chat_body("auto-fast"),
+        SESSION,
+    )
+    .expect("chat");
+    assert_eq!(resp.status, 200);
+    // The serving box received the session headers, so its own router can do
+    // local slot affinity for the session.
+    let headers = remote
+        .state
+        .lock()
+        .unwrap()
+        .last_chat_headers
+        .clone()
+        .expect("remote got the chat");
+    assert_eq!(
+        header_of(&headers, "x-session-affinity").as_deref(),
+        Some("sess-abc")
+    );
+    assert_eq!(header_of(&headers, "x-session-id").as_deref(), Some("sid-1"));
+    // The local box was not involved.
+    assert!(local.state.lock().unwrap().last_chat.is_none());
+}
+
+#[test]
+fn a_session_stays_on_the_box_it_first_landed_on() {
+    let local = Fake::start();
+    // The tier spans the pool, local member first in preference order. The
+    // local member starts unloaded, so the session's first turn lands on the
+    // remote box -- the only resident member.
+    local.set_models(vec![card(LOCAL_MODEL, "unloaded")]);
+    let remote = Fake::start();
+    remote.set_models(vec![card(REMOTE_MODEL, "loaded")]);
+    let router = hub_with_remote(
+        &local,
+        &remote,
+        Some((
+            "AUTOROUTER_TIER_FAST",
+            &format!("{LOCAL_MODEL},{REMOTE_MODEL}"),
+        )),
+    );
+    wait_for_model(router.port, REMOTE_MODEL);
+
+    // Turn 1: only the remote member is resident; the session maps to it.
+    let resp = http_post_headers(
+        router.port,
+        "/v1/chat/completions",
+        &chat_body("auto-fast"),
+        SESSION,
+    )
+    .expect("chat");
+    assert_eq!(resp.status, 200);
+    assert_eq!(remote.state.lock().unwrap().chat_count, 1);
+    assert_eq!(local.state.lock().unwrap().chat_count, 0);
+
+    // The local member becomes resident: preference order would now pick it.
+    local.set_models(vec![card(LOCAL_MODEL, "loaded")]);
+    wait_for_tier_resident(router.port, "auto-fast", LOCAL_MODEL);
+
+    // Turn 2: affinity keeps the session on the remote box, even though the
+    // local member is now the preferred one. The local box is never asked.
+    let resp = http_post_headers(
+        router.port,
+        "/v1/chat/completions",
+        &chat_body("auto-fast"),
+        SESSION,
+    )
+    .expect("chat");
+    assert_eq!(resp.status, 200);
+    let st = remote.state.lock().unwrap();
+    assert_eq!(st.chat_count, 2);
+    assert_eq!(st.last_chat.clone().expect("chat")["model"], json!(REMOTE_MODEL));
+    assert_eq!(local.state.lock().unwrap().chat_count, 0);
+
+    // A request without a session key has no affinity: preference order picks
+    // the local member, and the local box serves it.
+    let resp = http_post(
+        router.port,
+        "/v1/chat/completions",
+        &chat_body("auto-fast"),
+    )
+    .expect("chat");
+    assert_eq!(resp.status, 200);
+    let st = local.state.lock().unwrap();
+    assert_eq!(st.chat_count, 1);
+    assert_eq!(st.last_chat.clone().expect("chat")["model"], json!(LOCAL_MODEL));
 }
