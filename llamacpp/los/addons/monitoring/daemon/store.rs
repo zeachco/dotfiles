@@ -33,6 +33,11 @@ const MAX_CHAT_TURNS: usize = 200;
 /// A parent that has been silent this long is no longer waiting on a subagent.
 const SUBAGENT_WINDOW: Duration = Duration::from_secs(300);
 
+/// How long a finished chat sits idle before auto-clean removes it (the view's
+/// `c` toggle). A full minute, longer than the live-grace window that gates
+/// the manual `X`: a chat that is merely between turns survives the sweep.
+const AUTO_CLEAN_IDLE: Duration = Duration::from_secs(60);
+
 /// Weight of a brief echo in the subagent-parent score: any brief match
 /// outranks any combination without one.
 const BRIEF_MATCH_WEIGHT: usize = 10;
@@ -108,9 +113,6 @@ impl Store {
         for chunk in &chunks {
             let turn = chat.turns.last_mut().expect("a chat has a turn");
             turn.apply_chunk(chunk);
-        }
-        if self.auto_clean {
-            self.clean_finished();
         }
         self.enforce_caps();
     }
@@ -464,13 +466,43 @@ impl Store {
         }
     }
 
-    /// Remove every finished chat (the `X` key / auto-clean).
+    /// Remove every finished chat (the `X` key).
     pub(crate) fn clean_finished(&mut self) {
         let before = self.chats.len();
         self.chats.retain(|c| !c.is_cleanable());
         let removed = before - self.chats.len();
         if removed > 0 {
             self.status = format!("cleaned {removed} finished");
+        }
+    }
+
+    /// The `c`-toggled auto-clean, on a timer (the daemon's cleaner thread):
+    /// remove every chat that finished and has been idle for AUTO_CLEAN_IDLE.
+    /// Traffic no longer matters — a finished chat goes a minute after its
+    /// last chunk even when nothing else arrives. The manual `X` keeps the
+    /// shorter live-grace window.
+    pub(crate) fn auto_clean_sweep(&mut self) {
+        if !self.auto_clean {
+            return;
+        }
+        let done: Vec<usize> = (0..self.chats.len())
+            .rev()
+            .filter(|&index| {
+                let chat = &self.chats[index];
+                chat.finish().is_some() && chat.last_activity.elapsed() >= AUTO_CLEAN_IDLE
+            })
+            .collect();
+        if done.is_empty() {
+            return;
+        }
+        self.status = if done.len() == 1 {
+            let chat = &self.chats[done[0]];
+            format!("auto-cleaned {} ({})", chat.id(), chat.finish().unwrap_or_default())
+        } else {
+            format!("auto-cleaned {} finished chats", done.len())
+        };
+        for index in done {
+            self.chats.remove(index);
         }
     }
 
@@ -820,7 +852,6 @@ mod tests {
     #[test]
     fn clean_finished_removes_done_chats() {
         let mut store = Store::new();
-        store.auto_clean = false;
         store.ingest(rec(
             "Qwen3",
             user_req("hi"),
@@ -834,6 +865,49 @@ mod tests {
         // The chat finished long ago in wall-clock terms is not instant; here we
         // only assert the operation runs and does not panic on a finished chat.
         assert!(store.len() <= 1);
+    }
+
+    #[test]
+    fn auto_clean_sweep_waits_a_full_minute() {
+        let mut store = Store::new();
+        store.ingest(rec(
+            "Qwen3",
+            user_req("hi"),
+            answer_resp("resp_1", "hello"),
+            vec![],
+        ));
+        store.ingest(rec(
+            "Qwen3",
+            user_req("hi"),
+            answer_resp("resp_2", "hello"),
+            vec![],
+        ));
+        // Both finished a moment ago: too fresh for the one-minute sweep.
+        store.auto_clean_sweep();
+        assert_eq!(store.len(), 2);
+        // Past the minute: the sweep takes both and says so.
+        let old = Instant::now() - Duration::from_secs(61);
+        for chat in &mut store.chats {
+            chat.last_activity = old;
+        }
+        store.auto_clean_sweep();
+        assert_eq!(store.len(), 0);
+        assert!(store.status().contains("auto-cleaned 2"));
+    }
+
+    #[test]
+    fn auto_clean_sweep_respects_the_toggle() {
+        let mut store = Store::new();
+        store.auto_clean = false;
+        store.ingest(rec(
+            "Qwen3",
+            user_req("hi"),
+            answer_resp("resp_1", "hello"),
+            vec![],
+        ));
+        store.chats[0].last_activity = Instant::now() - Duration::from_secs(61);
+        store.auto_clean_sweep();
+        assert_eq!(store.len(), 1);
     }
 
     #[test]

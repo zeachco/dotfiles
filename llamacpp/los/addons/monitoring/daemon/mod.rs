@@ -3,12 +3,13 @@
 // addon struct itself (start/stop, the consumer thread) live here.
 //
 // The addon is the glue between the capture queue (src/capture.rs) and the two
-// stores. `start` subscribes the queue and spawns two threads: a consumer that
-// drains records into the store and the usage accumulator, and a persister that
-// writes the usage TSV every 30 s. `stop` unsubscribes (which wakes the
+// stores. `start` subscribes the queue and spawns four threads: a consumer that
+// drains records into the store and the usage accumulator, a persister that
+// writes the usage TSV every 30 s, an agent scanner, and a cleaner that sweeps
+// finished chats on a timer. `stop` unsubscribes (which wakes the
 // consumer, whose `next` then returns None), sets the running flag false (which
-// ends the persister within a second), joins both, and saves one last time.
-// Both threads are bounded by design, so `stop` never hangs the daemon — the
+// ends the persister within a second), joins them, and saves one last time.
+// All threads are bounded by design, so `stop` never hangs the daemon — the
 // addon rule.
 
 use std::collections::BTreeSet;
@@ -41,6 +42,11 @@ const PERSIST_SECS: u64 = 30;
 /// transcripts. Both write every few seconds while an agent works, so a sweep
 /// a second keeps the chats fresh without costing anything when idle.
 const AGENT_SCAN_SECS: u64 = 1;
+
+/// How often the cleaner thread sweeps finished chats for auto-clean. The
+/// sweep is a timestamp check per chat, and a second keeps the one-minute
+/// auto-clean precise without costing anything.
+const CLEAN_SWEEP_SECS: u64 = 1;
 
 /// The monitoring addon: owns the chat store and the usage accumulator, and
 /// feeds them from the capture queue.
@@ -396,10 +402,32 @@ impl HardwareAddon for MonitoringAddon {
             }
         });
 
+        // The cleaner: sweeps finished chats for the auto-clean toggle (the
+        // view's `c` key) on a timer, so a finished chat goes a minute after
+        // its last chunk even when no new traffic arrives. Bounded by the
+        // running flag, so `stop` ends it within a second.
+        let cleaner_store = self.store.clone();
+        let cleaner_running = self.running.clone();
+        let cleaner = std::thread::spawn(move || {
+            while cleaner_running.load(Ordering::Relaxed) {
+                for _ in 0..CLEAN_SWEEP_SECS {
+                    if !cleaner_running.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                if !cleaner_running.load(Ordering::Relaxed) {
+                    break;
+                }
+                let mut store = cleaner_store.lock().unwrap_or_else(|e| e.into_inner());
+                store.auto_clean_sweep();
+            }
+        });
+
         self.threads
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .extend([consumer, persister, agents]);
+            .extend([consumer, persister, agents, cleaner]);
         Ok(())
     }
 
@@ -411,8 +439,8 @@ impl HardwareAddon for MonitoringAddon {
         // Unsubscribe wakes the consumer (its next `next` returns None) and
         // stops the proxy building tees.
         capture::unsubscribe();
-        // Both threads are bounded: the consumer ends on the None, the
-        // persister within a second. Join them; a panicked thread is ignored
+        // All threads are bounded: the consumer ends on the None, the
+        // timed threads within a second. Join them; a panicked thread is ignored
         // (the addon rule: a failure here never takes the daemon down).
         let mut threads = self.threads.lock().unwrap_or_else(|e| e.into_inner());
         for thread in threads.drain(..) {

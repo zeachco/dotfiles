@@ -159,10 +159,10 @@ fn draw_chats(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
             Span::styled("▏", ACCENT),
         ])
     } else {
-        // Kept short enough to survive a 140-column pane unclipped: the ?
-        // panel lists every binding, this line only the everyday ones.
+        // The everyday bindings; the ? panel lists every one. It runs a few
+        // columns long in narrow panes, which ratatui clips cleanly.
         Line::from(vec![Span::styled(
-            " <-/> chat · ^v scroll · / find · n busy · x X close/clean · \
+            " <-/> chat · ^v scroll · / find · n busy · x X clean · c auto · \
                m merge · g u group · t req · d o save/open · r R name · \
                S stats · ? keys · q back ",
             DIM,
@@ -753,7 +753,7 @@ fn draw_help(frame: &mut Frame, area: Rect, _view: &mut MonitoringView) {
         ("g / u", "group under a marked parent / ungroup"),
         ("d", "dump the chat to ~/chat-id-<id>.log"),
         ("o", "open the transcript file in an editor"),
-        ("c", "toggle auto-clean of finished chats"),
+        ("c", "toggle auto-clean: finished chats go one minute after their last chunk"),
         ("r", "rename by hand"),
         ("R", "ask a local model for a name"),
         ("S", "the usage dashboard"),
