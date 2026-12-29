@@ -1,46 +1,53 @@
 ---
 name: vision-relay
 description: >
-  Relayed image reading for non-vision models. Use when the active model
-  cannot see images (check $PI_MODEL against the input capabilities in
-  ~/.pi/agent/models.json; the current default model may be text-only) and
-  the user pasted an image, attached one, or asks about a screenshot/image
-  the model cannot view. Spawns the planner subagent (`openrouter/auto`,
-  vision-capable) that reads the image and returns a
-  structured description. If the cloud relay is unavailable (out of tokens or
-  credits), fall back to a loaded local vision model (gemma-4 or qwen4) by
-  calling the router directly. Do NOT use when $PI_MODEL is a vision-capable
-  model (any model with "image" in its input list in ~/.pi/agent/models.json)
-  — just use the read tool directly then.
+  Relays image reading to local vision models with isolated no-thinking requests.
+  Use when the user pastes or attaches many images, or one large-resolution image,
+  or asks about an image the active model cannot see. A single small image on a
+  vision-capable model is cheap in tokens: use the read tool directly and skip this
+  skill. Check the router first (GET http://127.0.0.1:7080/v1/models, the routing
+  target of auto): if that target has "image" in input_modalities and there is only
+  one small image, stop. Otherwise read with a loaded local vision model (Qwen4 or
+  gemma-4), one no-thinking request per image, in parallel. Cloud readers are
+  opt-in only.
 ---
 
 # Vision relay
 
-The active model here may be text-only (check $PI_MODEL against the input
-capabilities in `~/.pi/agent/models.json`). When text-only, it receives
-pasted images as a placeholder (typically "Read image file [image/png]")
-with **no file path and no pixels**. This skill gets the image to a vision
-model (the `planner` subagent, `openrouter/auto`) and brings the
-description back.
+Local models carry vision now. `Qwen4-35B-A3B` and `gemma-4-E2B` run with an mmproj
+sidecar, and the router attaches it automatically (see the vision note at the bottom
+of `llamacpp/archlinux/models.ini`). No pi config change is needed.
 
-## When to use
+The `auto` alias resolves per request, so "can the session model see images" depends
+on what the router resolved to at that moment. Do not trust the static catalog alone.
+This skill reads images through isolated no-thinking requests and brings the text
+reading back, so the session context stays small.
 
-1. Check `$PI_MODEL`.
-   - Vision-capable (any model with `"image"` in `input` in
-     `~/.pi/agent/models.json`) → **stop, don't use this skill**; use the
-     `read` tool on the image file directly.
-   - Text-only (no `"image"` in `input` in `~/.pi/agent/models.json`) and the
-     user pasted/attached an image or asks about one → continue.
-2. The primary reader is the cloud `planner` subagent (step 2):
-   `openrouter/auto`, which routes to a vision-capable OpenRouter model and
-   reads images natively. The `planner` agent itself runs on the local `auto`
-   router, which is text-only, so the model MUST be passed explicitly. This
-   is the one deliberate cloud exception; the user may revoke it at any time.
-3. If the cloud reader is unavailable — credits exhausted, usage limit, 429,
-   auth failure — fall back to a local vision model (step 2b): gemma-4 or
-   qwen4, whichever is loaded. They are kept out of pi's catalog
-   (`llamacpp-sync`, `PI_HIDDEN`), so the fallback calls the router over HTTP
-   directly, never through a subagent.
+## Cost rule
+
+- One small image and a vision-capable target: use the `read` tool on the file
+  directly. Do not use this skill. A small image costs a few dozen tokens, once.
+- Many images, one large image, or a text-only target: use this skill. Isolated
+  requests pay tokens once and never stay in the session context.
+
+## Step 0 — check the router
+
+```bash
+python3 - <<'EOF'
+import json, urllib.request
+data = json.load(urllib.request.urlopen("http://127.0.0.1:7080/v1/models", timeout=5))["data"]
+auto = next((m for m in data if m["id"] == "auto"), None)
+target = (auto or {}).get("routing", {}).get("target")
+entry = next((m for m in data if m["id"] == target), None)
+mods = (entry or {}).get("architecture", {}).get("input_modalities", [])
+print("target:", target, "| modalities:", mods)
+print("vision-capable" if "image" in mods else "text-only")
+EOF
+```
+
+- vision-capable and one small image → stop, use the `read` tool.
+- vision-capable but many or large images → continue to step 1, then step 2.
+- text-only → continue, whatever the image size.
 
 ## Step 1 — locate the image bytes
 
@@ -104,58 +111,23 @@ user's most recent paste (or a `read` tool result of a path the user gave).
 - **No image found and no path** → ask the user to save the image to a file
   and share the path. Don't guess.
 
-## Step 2 — spawn the planner subagent
+## Step 2 — read with a local vision model (parallel, no thinking)
 
-The subagent is a fresh process that has NOT seen this conversation. Its
-task must be self-contained: exact absolute path, the user's intent
-verbatim, and the output contract. Use the `planner` agent with the model
-pinned explicitly (the planner profile alone is text-only):
-
-```
-agent: planner
-model: openrouter/auto
-task:
-  You are describing an image for another model that cannot see.
-  1. Use the read tool on: <ABSOLUTE_TEMP_PATH>
-     (it is an image file; it will be attached to your context).
-  2. What the user is looking for: "<their question or intent, verbatim>"
-
-  Return ONLY a description, in this structure:
-  - Overview: what the image shows (1–3 sentences)
-  - Visible text: ALL text in the image, transcribed verbatim, in order
-    (UI labels, code, error messages, filenames, numbers)
-  - Relevant details: the specifics that answer the question above
-    (values, states, positions, what changed, what is highlighted)
-  - Uncertainties: anything blurry, cut off, or ambiguous
-
-  Use the read tool only; do no other work.
-```
-
-For multiple images, pass all paths in step 1 and describe each.
-
-If the call fails on credits, a usage limit, a 429 or auth — or the user says
-the cloud model is out of tokens — do NOT retry it. Go to step 2b.
-
-## Step 2b — local vision fallback (cloud unavailable)
-
-Local vision models exist on the router and read images correctly. Verified
-2026-12-14 with a test image: `gemma-4-E2B` and `Qwen4-35B-A3B` both answered
-image questions through the router. The router attaches each model dir's
-mmproj sidecar to the child automatically (see the vision note at the bottom
-of `llamacpp/archlinux/models.ini`); no pi config change is needed.
-
-Pick the first LOADED vision model, gemma first (small, dedicated vision
-path): `gemma-4-E2B-it-GGUF`, then `Qwen4-35B-A3B-Q8_0`, then
-`Qwen4-35B-A3B-Q4_K_M`. Both are thinking models, so the answer lands in
-`content` after a reasoning block; the snippet below prints only `content`.
+One request per image, run in parallel, thinking off. Thinking models spend
+completion tokens on a reasoning block and can return an empty `content` when
+`max_tokens` is small. With thinking off the answer lands in `content` directly.
+Measured on 2026-12-29: a 236x57 image cost 51 prompt + 8 completion tokens this way.
 
 ```bash
-python3 - "<ABSOLUTE_TEMP_PATH>" "<the user's question, verbatim>" <<'EOF'
+python3 - "<the user's question, verbatim>" <ABSOLUTE_PATH_1> [<ABSOLUTE_PATH_2> ...] <<'EOF'
 import base64, json, os, sys, urllib.request
-path, question = sys.argv[1], sys.argv[2]
-PRIORITY = ["gemma-4-E2B-it-GGUF", "Qwen4-35B-A3B-Q8_0", "Qwen4-35B-A3B-Q4_K_M"]
+from concurrent.futures import ThreadPoolExecutor
+
+question = sys.argv[1]
+paths = sys.argv[2:]
+PRIORITY = ["Qwen4-35B-A3B-Q4_K_M", "Qwen4-35B-A3B-Q8_0", "gemma-4-E2B-it-GGUF"]
 loaded = {m["id"] for m in json.load(
-    urllib.request.urlopen("http://127.0.0.1:7070/v1/models", timeout=5))["data"]
+    urllib.request.urlopen("http://127.0.0.1:7080/v1/models", timeout=5))["data"]
     if ((m.get("status") or {}).get("value")) == "loaded"}
 pick = next((m for m in PRIORITY if m in loaded), None)
 if pick is None:
@@ -163,37 +135,54 @@ if pick is None:
           file=sys.stderr)
     sys.exit(3)
 mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-        ".webp": "image/webp", ".gif": "image/gif",
-        ".bmp": "image/bmp"}.get(os.path.splitext(path)[1].lower(), "image/png")
-b64 = base64.b64encode(open(path, "rb").read()).decode()
-body = {"model": pick, "max_tokens": 4096, "messages": [{"role": "user", "content": [
-    {"type": "text", "text": question},
-    {"type": "image_url", "image_url": {"url": "data:%s;base64,%s" % (mime, b64)}}]}]}
-req = urllib.request.Request("http://127.0.0.1:7070/v1/chat/completions",
-    data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
-d = json.load(urllib.request.urlopen(req, timeout=300))
+        ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp"}
+
+def read(path):
+    ext = os.path.splitext(path)[1].lower()
+    b64 = base64.b64encode(open(path, "rb").read()).decode()
+    body = {"model": pick, "max_tokens": 1024,
+            "chat_template_kwargs": {"enable_thinking": False},
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": question},
+                {"type": "image_url",
+                 "image_url": {"url": "data:%s;base64,%s"
+                               % (mime.get(ext, "image/png"), b64)}}]}]}
+    req = urllib.request.Request("http://127.0.0.1:7080/v1/chat/completions",
+        data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    d = json.load(urllib.request.urlopen(req, timeout=300))
+    return d["choices"][0]["message"]["content"]
+
 print("MODEL: %s" % pick)
-print(d["choices"][0]["message"]["content"])
+with ThreadPoolExecutor(max_workers=min(4, len(paths))) as ex:
+    for path, content in zip(paths, ex.map(read, paths)):
+        print("=== %s ===" % path)
+        print(content)
 EOF
 ```
 
-- Exit 3 means nothing in the list is loaded. Do NOT cold-load one on your
-  own: tell the user which models carry vision and give the command
-  (`los load gemma-4-E2B-it-GGUF` — ~6 GiB, sleeps again after 10 min idle),
-  and offer to run the relay again once it is loaded, or to load it yourself
-  only if the user agrees.
-- A non-zero exit with any other message means the request failed: report the
-  error to the user, do not loop.
-- For multiple images, run the snippet once per path.
+- The pool is capped at 4 workers: llama.cpp queues requests past its slots, and
+  more parallelism only adds latency.
+- Exit 3 means nothing in the list is loaded. Do NOT cold-load one on your own:
+  tell the user which models carry vision and give the command
+  (`los load Qwen4-35B-A3B-Q4_K_M`), and offer to run the relay again once it is
+  loaded, or to load it yourself only if the user agrees.
+- A non-zero exit with any other message means the request failed: report the error
+  to the user, do not loop.
+
+## Cloud reader (opt-in only)
+
+Never use cloud by default. Only when the user explicitly asks for a cloud reading,
+spawn the `planner` subagent with `model: openrouter/auto` pinned explicitly, and give
+it the same contract: the absolute temp path, the user's intent verbatim, and a
+description with Overview / Visible text / Relevant details / Uncertainties. If the
+cloud call fails on credits, a usage limit, a 429 or auth, do not retry it; go to
+step 2 instead.
 
 ## Step 3 — verify and relay
 
-- The subagent's reply must be a real description (concrete content
-  matching the image kind). If it reports an error or returns nothing
-  usable: `ls -la` + `file <path>` the temp file, re-send once, then tell
-  the user the relay failed. Trust the output, not the report.
-- Relay the description to the user, noting it is a relayed reading (the
-  model cannot see the image itself) and, for the step 2b fallback, which
-  local model read it (the `MODEL:` line), then continue the original task
-  using it.
+- The reply must be a real reading (concrete content matching the image kind). If it
+  reports an error or returns nothing usable: `ls -la` + `file <path>` the temp file,
+  re-send once, then tell the user the relay failed. Trust the output, not the report.
+- Relay the reading to the user, noting which model read it (the `MODEL:` line), then
+  continue the original task using it.
 - Clean up: `rm /tmp/vision-relay-*.{png,jpg,webp,gif,bmp}` when done.
