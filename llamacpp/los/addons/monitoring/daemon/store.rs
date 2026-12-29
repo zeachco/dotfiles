@@ -103,6 +103,14 @@ impl Store {
         };
         let chat = &mut self.chats[index];
         chat.last_activity = Instant::now();
+        // Where the request came from and where it went: the latest record
+        // wins, so a chat that moved to another backend shows the current one.
+        if !rec.client_ip.is_empty() {
+            chat.client_ip = Some(rec.client_ip.clone());
+        }
+        if !rec.redirect.is_empty() {
+            chat.redirect = Some(rec.redirect.clone());
+        }
         if let Some(model) = json::str_field(first, "model") {
             chat.model = model.to_string();
         }
@@ -456,6 +464,8 @@ impl Store {
                 turns: c.turns.len(),
                 running: c.is_running(),
                 cleanable: c.is_cleanable(),
+                client_ip: c.client_ip.clone(),
+                redirect: c.redirect.clone(),
                 source: c.source.clone(),
             })
             .collect()
@@ -603,6 +613,11 @@ pub(crate) struct ChatMeta {
     pub(crate) turns: usize,
     pub(crate) running: bool,
     pub(crate) cleanable: bool,
+    /// The client IP that sent the requests, when captured (the view's
+    /// local/remote icon reads it).
+    pub(crate) client_ip: Option<String>,
+    /// The backend the requests were forwarded to, when captured.
+    pub(crate) redirect: Option<String>,
     /// The transcript file on disk, when the chat came from an agent tailer.
     #[allow(dead_code)] // staged: the o key wires it (parity pass)
     pub(crate) source: Option<std::path::PathBuf>,
@@ -624,6 +639,8 @@ mod tests {
                 .into_iter()
                 .map(|(n, v)| (n.into(), v.into()))
                 .collect(),
+            client_ip: String::new(),
+            redirect: String::new(),
             status: 200,
             secs: 1.0,
             usage: Some((10, 20)),
@@ -750,6 +767,42 @@ mod tests {
         assert_eq!(chat.model, "Qwen3");
         assert_eq!(chat.last().answer, "hello");
         assert_eq!(chat.turns.len(), 1);
+    }
+
+    #[test]
+    fn the_client_ip_and_redirect_land_on_the_chat_and_meta() {
+        let mut store = Store::new();
+        let h = vec![("x-session-id", "session-abc-123")];
+        let mut r = rec(
+            "Qwen3",
+            user_req("hi"),
+            answer_resp("resp_1", "hello"),
+            h.clone(),
+        );
+        r.client_ip = "192.168.1.20".into();
+        r.redirect = "http://127.0.0.1:8080".into();
+        store.ingest(r);
+        let chat = store.chat("resp_1").expect("the chat");
+        assert_eq!(chat.client_ip.as_deref(), Some("192.168.1.20"));
+        assert_eq!(chat.redirect.as_deref(), Some("http://127.0.0.1:8080"));
+        let meta = &store.metas()[0];
+        assert_eq!(meta.client_ip.as_deref(), Some("192.168.1.20"));
+        assert_eq!(meta.redirect.as_deref(), Some("http://127.0.0.1:8080"));
+        // A later record from another client, on the same declared thread,
+        // moves the chat's origin.
+        let mut r2 = rec(
+            "Qwen3",
+            user_req("again"),
+            answer_resp("resp_2", "hello again"),
+            h,
+        );
+        r2.client_ip = "203.0.113.9".into();
+        r2.redirect = "http://10.0.0.2:8080".into();
+        store.ingest(r2);
+        let chat = store.chat("resp_1").expect("the chat");
+        assert_eq!(chat.turns.len(), 2);
+        assert_eq!(chat.client_ip.as_deref(), Some("203.0.113.9"));
+        assert_eq!(chat.redirect.as_deref(), Some("http://10.0.0.2:8080"));
     }
 
     #[test]

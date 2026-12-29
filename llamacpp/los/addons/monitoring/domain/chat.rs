@@ -31,6 +31,12 @@ pub(crate) struct Chat {
     /// agent tailer (claude-code / codex). The view's `o` key opens it.
     #[allow(dead_code)] // staged: the o key wires it (parity pass)
     pub(crate) source: Option<std::path::PathBuf>,
+    /// The client IP that sent the requests (the proxy's peer address), when
+    /// captured. The view prefixes the chat name with a local/remote icon.
+    pub(crate) client_ip: Option<String>,
+    /// The backend the requests were forwarded to (upstream, remote peer, or
+    /// cloud overflow base), when captured. The detail card shows it.
+    pub(crate) redirect: Option<String>,
     /// Last time a chunk arrived, used to bound subagent auto-grouping.
     pub(crate) last_activity: Instant,
     pub(crate) turns: Vec<Turn>,
@@ -54,6 +60,8 @@ impl Chat {
             client,
             parent: None,
             source: None,
+            client_ip: None,
+            redirect: None,
             last_activity: Instant::now(),
             turns: vec![Turn::new(id, request)],
         }

@@ -360,6 +360,7 @@ impl MonitoringAddon {
                 json!({"id": m.id, "name": m.name, "model": m.model, "backend": m.backend,
                        "parent": m.parent, "turns": m.turns, "running": m.running,
                        "cleanable": m.cleanable,
+                       "client_ip": m.client_ip, "redirect": m.redirect,
                        "source": m.source.as_deref().map(|p| p.display().to_string())})
             })
             .collect()
@@ -411,6 +412,7 @@ impl MonitoringAddon {
         json!({"id": c.id(), "name": c.name, "model": c.model, "backend": c.backend,
                "parent": c.parent, "turns": turns,
                "chunks": c.chunks(), "finish": c.finish(),
+               "client_ip": c.client_ip, "redirect": c.redirect,
                "transcript": transcript::render_chat(c),
                "source": c.source.as_deref().map(|p| p.display().to_string())})
     }

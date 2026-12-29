@@ -129,6 +129,9 @@ pub struct CaptureRecord {
     pub path: String,            // /v1/chat/completions
     pub model: String,           // the RESOLVED model (after auto rewrite)
     pub alias: Option<String>,   // what the client asked for (auto/tier/id)
+    pub client_ip: String,       // the connection's peer IP (empty = unknown)
+    pub redirect: String,        // the backend it was forwarded to (upstream,
+                                 // remote peer, or cloud overflow base)
     pub status: u16,
     pub secs: f64,
     pub usage: Option<(u64, u64)>, // (completion, prompt) tokens
@@ -270,6 +273,10 @@ monitoring view is open; nothing else changes.
     sniff's stats view unchanged. `^S` works from the monitoring view and
     from the los root (it opens the dashboard there)
   - mouse: click tab / timeline row / header, wheel scrolls — as sniff
+- Origin icons: each tab prefixes its chat name with `⌂` when the client IP
+  is local (loopback or a private network) and `◦` when it is remote; no icon
+  when no IP was captured (agent transcripts). The detail card shows the
+  client IP and the backend the request was redirected to, under Backend.
 - The view is ONE module mounted by `src/tui.rs` behind the feature; the los
   main view's keys must not regress (see "Ctrl-M vs Enter" above for the
   encoding check).

@@ -203,6 +203,11 @@ too). Design record: `specs/monitoring.md`.
 - The daemon keeps chats in memory only; the usage TSV
   (`~/.local/state/los/monitoring/usage.tsv`, imported from the old sniff store
   on first run) is the one persisted artifact, plus explicit `d` dumps.
+- Each chat carries where it came from and where it went: the tab strip
+  prefixes the chat name with a local (`⌂`, loopback or private network) or
+  remote (`◦`, public address) icon from the client IP, and the detail card
+  shows the client IP and the backend the request was redirected to under
+  Backend.
 - CLI: `los monitoring [status|snapshot|usage]` reads the live store over the
   control socket. Runtime toggle: the usual `los addon monitoring off/on`.
 - Tests: `cargo test --features monitoring` (domain parsing, the store, the

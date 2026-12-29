@@ -582,6 +582,8 @@ mod tests {
             model: model.into(),
             alias: None,
             headers: vec![],
+            client_ip: String::new(),
+            redirect: String::new(),
             status: 200,
             secs: 1.0,
             usage,

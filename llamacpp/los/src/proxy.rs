@@ -685,6 +685,9 @@ struct Request {
     /// The full target (path + query), what the upstream gets on pass-through.
     target: String,
     headers: Vec<(String, String)>,
+    /// The client's IP (the connection's peer address), empty when unknown.
+    /// Rides into the capture record for the monitoring view's origin icon.
+    client_ip: String,
     body: Vec<u8>,
 }
 
@@ -763,6 +766,11 @@ fn handle_conn(stream: TcpStream, proxy: &Proxy) -> io::Result<()> {
         path,
         target,
         headers,
+        client_ip: reader
+            .get_ref()
+            .peer_addr()
+            .map(|a| a.ip().to_string())
+            .unwrap_or_default(),
         body,
     };
 
@@ -1296,6 +1304,9 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
     // Forward, then answer: aliased responses get the model field rewritten
     // back to the alias (SSE line by line, JSON whole); concrete ones pass
     // through raw. Both carry x-autorouter-target.
+    // Did the request go to the cloud? The capture record names that base as
+    // its redirect (the match below moves `overflowed`, so read it first).
+    let did_overflow = overflowed.is_some();
     let (status, usage, outcome) = match overflowed {
         Some(v) => v,
         None => {
@@ -1354,6 +1365,13 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
     // client never got an answer to; they are not captured.
     if let Some(mut t) = tee.take() {
         let model = header_target.clone().unwrap_or_else(|| label.clone());
+        // Where the request actually went: the cloud base when it overflowed,
+        // else the forwarding base (the local upstream or a remote peer's URL).
+        let redirect = if did_overflow {
+            config::overflow_base().trim_end_matches('/').to_string()
+        } else {
+            forward_base.clone()
+        };
         capture::publish(capture::CaptureRecord {
             ts: capture::now_secs(),
             method: req.method.clone(),
@@ -1361,6 +1379,8 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
             model,
             alias: Some(label.clone()),
             headers: req.headers.clone(),
+            client_ip: req.client_ip.clone(),
+            redirect,
             status,
             secs: started.elapsed().as_secs_f64(),
             usage: usage.map(|u| (u.completion, u.prompt)),

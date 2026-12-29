@@ -50,6 +50,13 @@ pub struct ViewMeta {
     pub backend: Option<String>,
     #[serde(default)]
     pub running: bool,
+    /// The client IP that sent the requests (the proxy's peer address), when
+    /// captured: the tab strip prefixes the chat name with a local/remote icon.
+    #[serde(default)]
+    pub client_ip: Option<String>,
+    /// The backend the requests were forwarded to, when captured.
+    #[serde(default)]
+    pub redirect: Option<String>,
     /// The transcript file on disk, when the chat came from an agent tailer
     /// (claude-code / codex); the `o` key opens it.
     #[serde(default)]
@@ -115,6 +122,13 @@ pub struct ViewChat {
     pub model: String,
     #[serde(default)]
     pub backend: Option<String>,
+    /// The client IP that sent the requests, when captured; the detail card
+    /// shows it under Backend, with the backend it was redirected to.
+    #[serde(default)]
+    pub client_ip: Option<String>,
+    /// The backend the requests were forwarded to, when captured.
+    #[serde(default)]
+    pub redirect: Option<String>,
     #[serde(default)]
     pub turns: Vec<ViewTurn>,
     /// Total streamed chunks across the turns; the stats card shows it.

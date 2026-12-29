@@ -55,6 +55,12 @@ pub struct CaptureRecord {
     /// headers, user agent). Bounded upstream: the proxy refuses a head over
     /// its own cap, so this list is small.
     pub headers: Vec<(String, String)>,
+    /// The client's IP as the connection's peer address, empty when unknown.
+    /// The monitoring view prefixes chat names with it (local vs remote).
+    pub client_ip: String,
+    /// The backend the request was forwarded to: the upstream base URL, a
+    /// remote peer's URL, or the cloud overflow base. Empty when not captured.
+    pub redirect: String,
     pub status: u16,
     pub secs: f64,
     pub usage: Option<(u64, u64)>,
@@ -263,6 +269,8 @@ mod tests {
             model: model.into(),
             alias: Some("auto".into()),
             headers: vec![("user-agent".into(), "test".into())],
+            client_ip: String::new(),
+            redirect: String::new(),
             status: 200,
             secs: 1.0,
             usage: Some((10, 20)),

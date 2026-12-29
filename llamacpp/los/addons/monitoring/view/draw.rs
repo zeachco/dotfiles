@@ -244,7 +244,9 @@ fn draw_model_rows(frame: &mut Frame, area: Rect, band: &Band) {
 }
 
 /// The tab strip: every visible chat as one truncated tab (`id… ●` when it is
-/// still generating), the selection highlighted yellow like sniff's. Tabs that
+/// still generating), the selection highlighted yellow like sniff's. A chat
+/// whose client IP is known gets an origin icon in front of its name: a house
+/// for local (loopback or a private network), a dot for remote. Tabs that
 /// do not fit are counted into a `+N` overflow chip at the right edge. The
 /// drawn column spans land in `tab_hits` for mouse click hit-testing.
 fn draw_tabs(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
@@ -270,8 +272,9 @@ fn draw_tabs(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
         }
         let m = &view.metas[i];
         let label = m.name.as_deref().unwrap_or(&m.id);
+        let icon = origin_icon(m.client_ip.as_deref());
         let dot = if m.running { "●" } else { " " };
-        let cell = format!(" {}{} {}", trunc(label, TAB_W as usize - 4), dot, " ");
+        let cell = format!(" {} {} {} {}", icon, trunc(label, TAB_W as usize - 6), dot, " ");
         let style = if pos == view.selected {
             SEL
         } else {
@@ -287,6 +290,37 @@ fn draw_tabs(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
         spans.push(Span::styled(format!(" +{rest}"), DIM));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// The origin icon of a chat's client IP: `⌂` when the address is local
+/// (loopback or a private network — the same network as los), `◦` when it is
+/// a remote public address, and a space when no IP was captured (agent
+/// transcripts, or a record from before this field existed).
+fn origin_icon(client_ip: Option<&str>) -> &'static str {
+    let Some(ip) = client_ip.and_then(|s| s.parse::<std::net::IpAddr>().ok()) else {
+        return " ";
+    };
+    if is_local_addr(ip) {
+        "⌂"
+    } else {
+        "◦"
+    }
+}
+
+/// Whether an address belongs to the local network: loopback (v4 or v6), an
+/// RFC1918 v4 block, or a v6 unique-local address (fc00::/7). `IpAddr` has no
+/// `is_private`, so the ranges are spelled out here.
+fn is_local_addr(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.octets()[0] == 100 // CGNAT 100.64/10, the Tailscale range
+        }
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unicast_link_local() || v6.is_unique_local(),
+    }
 }
 
 /// The timeline pane: the selected chat's output runs as sniff's aggregate
@@ -368,6 +402,17 @@ fn draw_stats(frame: &mut Frame, area: Rect, view: &MonitoringView) {
                 Span::styled(chat.model.clone(), Style::default()),
                 Span::styled(
                     format!("  Backend: {}", chat.backend.as_deref().unwrap_or("?")),
+                    DIM,
+                ),
+            ]),
+            Line::from(vec![
+                Span::styled("Client: ", DIM),
+                Span::styled(
+                    chat.client_ip.clone().unwrap_or_else(|| "?".into()),
+                    Style::default(),
+                ),
+                Span::styled(
+                    format!("  Forward: {}", chat.redirect.as_deref().unwrap_or("?")),
                     DIM,
                 ),
             ]),
@@ -801,6 +846,8 @@ mod tests {
                 model: "Qwen3".into(),
                 backend: None,
                 running: false,
+                client_ip: Some("192.168.1.20".into()),
+                redirect: Some("http://127.0.0.1:8080".into()),
                 source: None,
             },
             ViewMeta {
@@ -809,6 +856,8 @@ mod tests {
                 model: "Gemma4".into(),
                 backend: None,
                 running: true,
+                client_ip: None,
+                redirect: None,
                 source: None,
             },
         ];
@@ -817,6 +866,8 @@ mod tests {
             name: Some("first chat".into()),
             model: "Qwen3".into(),
             backend: Some("llama.cpp".into()),
+            client_ip: Some("192.168.1.20".into()),
+            redirect: Some("http://127.0.0.1:8080".into()),
             chunks: 2611,
             finish: Some("stop".into()),
             transcript: None,
@@ -889,6 +940,45 @@ mod tests {
         assert!(s.contains("Qwen3"), "the model: {s}");
         assert!(s.contains("Chunks: 2611"), "the chunk count: {s}");
         assert!(s.contains("stop"), "the finish state: {s}");
+    }
+
+    #[test]
+    fn the_stats_card_shows_the_client_and_its_redirect() {
+        let mut v = fixture();
+        let s = screen(&mut v, 160, 30);
+        assert!(
+            s.contains("Client: 192.168.1.20"),
+            "the client IP under Backend: {s}"
+        );
+        assert!(
+            s.contains("Forward: http://127.0.0.1:8080"),
+            "the redirected backend: {s}"
+        );
+        // Without a captured IP or redirect the card shows placeholders.
+        let mut v = fixture();
+        let chat = v.detail.as_mut().unwrap();
+        chat.client_ip = None;
+        chat.redirect = None;
+        let s = screen(&mut v, 160, 30);
+        assert!(s.contains("Client: ?"), "the placeholder: {s}");
+        assert!(s.contains("Forward: ?"), "the placeholder: {s}");
+    }
+
+    #[test]
+    fn the_tab_prefixes_the_origin_icon() {
+        let mut v = fixture();
+        // A private-network client is local, a public one is remote.
+        v.metas[0].client_ip = Some("10.0.0.5".into());
+        v.metas[1].client_ip = Some("8.8.8.8".into());
+        let s = screen(&mut v, 160, 30);
+        assert!(s.contains("⌂ first chat"), "the local icon: {s}");
+        assert!(s.contains("◦ chat_2"), "the remote icon: {s}");
+        // No captured IP: the icon is a space, the tab still renders.
+        let mut v = fixture();
+        v.metas[0].client_ip = None;
+        let s = screen(&mut v, 160, 30);
+        assert!(s.contains("first chat"), "the tab without an icon: {s}");
+        assert!(!s.contains("⌂"), "no icon without an IP: {s}");
     }
 
     #[test]
