@@ -265,8 +265,10 @@ monitoring view is open; nothing else changes.
   - search: `/` opens the filter prompt; case-insensitive, multi-word AND,
     `!word` excludes (sniff's rules unchanged); navigation works on the
     visible chats only while filtered
-  - usage dashboard: `S` toggles it (`Esc` back to the chat view); period
-    tabs, model column, per-period bars — sniff's stats view unchanged
+  - usage dashboard: `^S` toggles it (the old Shift+S is gone; `Esc`/`q`
+    back to the chat view); period tabs, model column, per-period bars —
+    sniff's stats view unchanged. `^S` works from the monitoring view and
+    from the los root (it opens the dashboard there)
   - mouse: click tab / timeline row / header, wheel scrolls — as sniff
 - The view is ONE module mounted by `src/tui.rs` behind the feature; the los
   main view's keys must not regress (see "Ctrl-M vs Enter" above for the

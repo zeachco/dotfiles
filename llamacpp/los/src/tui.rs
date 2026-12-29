@@ -900,6 +900,18 @@ impl App {
         });
     }
 
+    /// Toggle the command palette with ^P: the user's rule is that ^P is
+    /// global and always on top, so the event loop calls this before every
+    /// modal branch -- it opens from any view and closes when already open.
+    fn toggle_palette(&mut self) {
+        if self.show_palette {
+            self.show_palette = false;
+            self.palette_filter.clear();
+        } else {
+            self.open_palette();
+        }
+    }
+
     /// Open the command palette: the filter starts empty, the cursor on the
     /// first entry. Also fetch the micd state so the voice entries show the
     /// toggle they would perform ("disable listening" vs "enable listening"),
@@ -1997,16 +2009,19 @@ fn draw(frame: &mut Frame, app: &mut App) {
     if app.confirm.is_some() {
         draw_confirm(frame, area, app);
     }
-    if app.show_palette {
-        draw_palette(frame, area, app);
-    }
     if app.show_plugins {
         draw_plugins(frame, area, app);
     }
-    // The monitoring view is fullscreen: drawn last, over everything.
+    // The monitoring view is fullscreen: drawn over the main view and the
+    // popups.
     #[cfg(feature = "monitoring")]
     if let Some(view) = app.monitoring.as_mut() {
         draw_monitoring(frame, area, view);
+    }
+    // The palette is drawn last: ^P is global, so it shows on top of every
+    // view, the fullscreen monitoring view included.
+    if app.show_palette {
+        draw_palette(frame, area, app);
     }
 }
 
@@ -3824,7 +3839,10 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
             // a mouse event, so no return path here.
             #[cfg(feature = "monitoring")]
             Event::Mouse(mouse) => {
-                if let Some(view) = app.monitoring.as_mut() {
+                // The palette is drawn on top of everything: while it is
+                // open it owns the mouse too (the palette itself is
+                // key-driven, so the events just drop).
+                if !app.show_palette && let Some(view) = app.monitoring.as_mut() {
                     mouse_monitoring(view, mouse);
                 }
                 continue;
@@ -3838,6 +3856,57 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('q')) {
             return 0;
+        }
+
+        // ^P is global and always on top (the user's rule): it opens the
+        // palette from any view -- the root list, the action menu, a
+        // confirmation, the plugins popup, the fullscreen monitoring view --
+        // and closes it when it is already open. It runs before every modal
+        // branch so no view can swallow it.
+        if ctrl && key.code == KeyCode::Char('p') {
+            app.toggle_palette();
+            continue;
+        }
+
+        // The command palette is modal: up/down move, enter runs, esc closes,
+        // and every printable character narrows the filter -- the vscode
+        // command-palette shape. The palette lists every command with its key
+        // shorthand, so it doubles as the help. It is checked before the menu
+        // and the confirmation so it keeps the keys while it is on top of
+        // them.
+        if app.show_palette {
+            match key.code {
+                KeyCode::Esc => {
+                    app.show_palette = false;
+                    app.palette_filter.clear();
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    app.palette_sel = app.palette_sel.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if app.palette_sel + 1 < app.palette_matches().len() {
+                        app.palette_sel += 1;
+                    }
+                }
+                KeyCode::Enter => {
+                    let matches = app.palette_matches();
+                    if let Some((cmd, _, _)) = matches.get(app.palette_sel)
+                        && !app.run_palette_cmd(*cmd)
+                    {
+                        return 0;
+                    }
+                }
+                KeyCode::Backspace => {
+                    app.palette_filter.pop();
+                    app.palette_sel = 0;
+                }
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::ALT) => {
+                    app.palette_filter.push(c);
+                    app.palette_sel = 0;
+                }
+                _ => {}
+            }
+            continue;
         }
 
         // The action menu is modal: it takes every key until Esc closes it.
@@ -3897,49 +3966,6 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
             continue;
         }
 
-        // The command palette (^P) is modal too: up/down move, enter runs,
-        // esc closes, and every printable character narrows the filter -- the
-        // vscode command-palette shape. The palette lists every command with
-        // its key shorthand, so it doubles as the help.
-        if app.show_palette {
-            match key.code {
-                KeyCode::Esc => {
-                    app.show_palette = false;
-                    app.palette_filter.clear();
-                }
-                KeyCode::Char('p') if ctrl => {
-                    app.show_palette = false;
-                    app.palette_filter.clear();
-                }
-                KeyCode::Up | KeyCode::Char('k') => {
-                    app.palette_sel = app.palette_sel.saturating_sub(1);
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    if app.palette_sel + 1 < app.palette_matches().len() {
-                        app.palette_sel += 1;
-                    }
-                }
-                KeyCode::Enter => {
-                    let matches = app.palette_matches();
-                    if let Some((cmd, _, _)) = matches.get(app.palette_sel)
-                        && !app.run_palette_cmd(*cmd)
-                    {
-                        return 0;
-                    }
-                }
-                KeyCode::Backspace => {
-                    app.palette_filter.pop();
-                    app.palette_sel = 0;
-                }
-                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::ALT) => {
-                    app.palette_filter.push(c);
-                    app.palette_sel = 0;
-                }
-                _ => {}
-            }
-            continue;
-        }
-
         // The plugins popup is modal too: up/down move, enter toggles, esc
         // closes. The list itself is live (fetch() refreshes it while
         // the popup is open), so a toggle from the CLI shows here as well.
@@ -3961,8 +3987,9 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
         }
 
         // The monitoring view (^S/^M) is modal: while it is open it owns every
-        // key (its own map), and Esc at its root closes it back to the los main
-        // view -- it never quits los. Its data is refreshed in fetch().
+        // key except the global ^P (its own map), and Esc at its root closes it
+        // back to the los main view -- it never quits los. Its data is
+        // refreshed in fetch().
         #[cfg(feature = "monitoring")]
         if let Some(view) = app.monitoring.as_mut() {
             if key_monitoring(view, key) {
@@ -3979,7 +4006,6 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                 KeyCode::Char('d') => app.cmd_drain(),
                 KeyCode::Char('r') => app.cmd_restart_router(),
                 KeyCode::Char('u') => app.cmd_restart_los(),
-                KeyCode::Char('p') => app.open_palette(),
                 #[cfg(feature = "monitoring")]
                 KeyCode::Char('m') => app.open_monitoring(),
                 #[cfg(feature = "monitoring")]
@@ -4845,6 +4871,30 @@ mod tests {
             .unwrap();
         assert_eq!(key, "", "no key is promised when Ctrl-M is Enter");
         assert!(label.starts_with('\u{1f9ea}'), "{label}");
+    }
+
+    #[test]
+    fn ctrl_p_toggles_the_palette_from_any_view() {
+        // ^P is global and always on top (the user's rule): it opens the
+        // palette even over a fullscreen view, and the second press closes
+        // it and clears the filter.
+        let mut app = App::new();
+        app.toggle_palette();
+        assert!(app.show_palette, "the first ^P opens the palette");
+        #[cfg(feature = "monitoring")]
+        {
+            app.show_palette = false;
+            app.open_monitoring();
+            app.toggle_palette();
+            assert!(
+                app.show_palette,
+                "^P opens the palette over the fullscreen monitoring view"
+            );
+        }
+        app.palette_filter.push('x');
+        app.toggle_palette();
+        assert!(!app.show_palette, "the second ^P closes it");
+        assert!(app.palette_filter.is_empty(), "closing clears the filter");
     }
 
     #[cfg(feature = "monitoring")]

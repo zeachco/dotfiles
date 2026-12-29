@@ -4,14 +4,14 @@
 // los (specs/monitoring.md).
 //
 // The key map follows sniff_llms: <-/> select a chat, ^/v scroll its content,
-// pages and Home/End, `/` search, `S` usage, `?` help, and the chat commands
+// pages and Home/End, `/` search, ^S usage, `?` help, and the chat commands
 // x X m g u t d o c r R. While the search or the rename prompt is open, every
 // key goes to that prompt instead.
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::json;
 
 use crate::addons::monitoring::view::Mode;
@@ -23,11 +23,30 @@ use super::MonitoringView;
 const BOTTOM: u16 = u16::MAX / 2;
 
 pub fn handle_key(view: &mut MonitoringView, key: KeyEvent) -> bool {
+    // A prompt owns every key while it is open: ^S included.
     if view.filter_edit {
         return filter_key(view, key);
     }
     if view.renaming.is_some() {
         return rename_key(view, key);
+    }
+    // ^S is global inside the view (the user's rule: it works from the
+    // monitoring view and the los root, replacing the old Shift+S): it opens
+    // the usage dashboard from the chat list or the help panel, and closes it
+    // back from the dashboard.
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('s') {
+        match view.mode {
+            Mode::Usage => {
+                view.mode = Mode::Chats;
+                view.scroll = 0;
+            }
+            _ => {
+                view.mode = Mode::Usage;
+                view.scroll = 0;
+                view.usage_stale = true;
+            }
+        }
+        return false;
     }
     match view.mode {
         // Any key leaves help.
@@ -166,12 +185,6 @@ fn chats_key(view: &mut MonitoringView, key: KeyEvent) -> bool {
             view.filter_edit = true;
             false
         }
-        KeyCode::Char('S') => {
-            view.mode = Mode::Usage;
-            view.scroll = 0;
-            view.usage_stale = true;
-            false
-        }
         KeyCode::Char('?') => {
             view.mode = Mode::Help;
             false
@@ -194,7 +207,7 @@ fn usage_key(view: &mut MonitoringView, key: KeyEvent) -> bool {
         0
     };
     match key.code {
-        KeyCode::Esc | KeyCode::Char('S') | KeyCode::Char('q') => {
+        KeyCode::Esc | KeyCode::Char('q') => {
             view.mode = Mode::Chats;
             view.scroll = 0;
             false
@@ -701,6 +714,54 @@ mod tests {
         handle_key(&mut v, key(KeyCode::Char('g')));
         assert!(!v.usage_by_model);
         assert!(v.usage_focus_period);
+    }
+
+    #[test]
+    fn ctrl_s_toggles_the_dashboard_and_shift_s_is_gone() {
+        use crate::addons::monitoring::view::Mode;
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState};
+        let mut v = view_with_two();
+        let ctrl_s = KeyEvent {
+            code: KeyCode::Char('s'),
+            modifiers: KeyModifiers::CONTROL,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        };
+        // ^S opens the dashboard from the chat list, rows flagged stale.
+        assert!(!handle_key(&mut v, ctrl_s));
+        assert_eq!(v.mode, Mode::Usage, "^S opened the dashboard");
+        assert!(v.usage_stale, "the rows fetch on the next loop");
+        // ^S closes it back to the chat list.
+        assert!(!handle_key(&mut v, ctrl_s));
+        assert_eq!(v.mode, Mode::Chats, "^S closed the dashboard");
+        // The old Shift+S binding is gone: a plain 'S' does nothing now.
+        let shift_s = KeyEvent {
+            code: KeyCode::Char('S'),
+            modifiers: KeyModifiers::SHIFT,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        };
+        assert!(!handle_key(&mut v, shift_s));
+        assert_eq!(v.mode, Mode::Chats, "Shift+S no longer opens anything");
+    }
+
+    #[test]
+    fn ctrl_s_does_not_fire_while_a_prompt_is_open() {
+        use crate::addons::monitoring::view::Mode;
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState};
+        let mut v = view_with_two();
+        let ctrl_s = KeyEvent {
+            code: KeyCode::Char('s'),
+            modifiers: KeyModifiers::CONTROL,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        };
+        // The search prompt owns every key: ^S is typed as text, not a mode
+        // switch.
+        v.filter_edit = true;
+        assert!(!handle_key(&mut v, ctrl_s));
+        assert_eq!(v.mode, Mode::Chats, "the prompt keeps ^S as text");
+        assert_eq!(v.filter, "s", "the character landed in the filter");
     }
 
     #[test]

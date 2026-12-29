@@ -164,7 +164,7 @@ fn draw_chats(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
         Line::from(vec![Span::styled(
             " <-/> chat · ^v scroll · / find · n busy · x X clean · c auto · \
                m merge · g u group · t req · d o save/open · r R name · \
-               S stats · ? keys · q back ",
+               ^S stats · ? keys · q back ",
             DIM,
         )])
     };
@@ -566,7 +566,7 @@ fn draw_usage(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
 
     // The right pane: the summary stays put; only the table scrolls.
     let block = panel(format!(
-        " usage · {} · {} · {} rows · g models · S back ",
+        " usage · {} · {} · {} rows · g models · ^S back ",
         view.usage_grain,
         view.selection_label(),
         view.usage_rows.len()
@@ -756,7 +756,7 @@ fn draw_help(frame: &mut Frame, area: Rect, _view: &mut MonitoringView) {
         ("c", "toggle auto-clean: finished chats go one minute after their last chunk"),
         ("r", "rename by hand"),
         ("R", "ask a local model for a name"),
-        ("S", "the usage dashboard"),
+        ("^S", "the usage dashboard"),
         ("in dashboard: <-/>", "change the period grain"),
         ("Tab", "arrows to the model column; space picks a model"),
         ("g", "show / hide the model column there"),
