@@ -55,8 +55,9 @@ llamacpp/los/
         mod.rs        the shared process scan (ps/lsof, unprivileged)
         claudecode.rs tail ~/.claude session files + project JSONL transcripts
         codex.rs      tail ~/.codex rollout JSONL transcripts
-      naming.rs       AI chat naming over an OpenAI-compatible endpoint
-                      (default: los's own :7080, model auto)
+      namer.rs        AI chat naming (auto sweep + the R key) over an
+                      OpenAI-compatible endpoint (default: los's own :7080,
+                      model auto-small, only while it is loaded)
     domain/           the pure data model, ported from sniff_llms verbatim
                       where possible: NO ratatui, NO terminal, NO daemon types
       chat.rs         Chat (name, model, backend, server, thread, turns)
@@ -157,7 +158,8 @@ Only chat-shaped requests are captured (`/v1/chat/completions`,
 Ported from sniff_llms `app/ingest.rs` + `app/threading.rs`:
 
 - one `Chat` per conversation: name, model, backend, server, thread id,
-  parent, turns; segments are Thinking / Answer / Tool / Encrypted;
+  parent, turns, the client IP that sent it, and the backend it was
+  forwarded to; segments are Thinking / Answer / Tool / Encrypted;
 - continuation detection: thread-id header, tool-call echo, history prefix —
   unchanged rules;
 - bounded: at most `MAX_CHATS` chats (2000, sniff's flow cap) and a per-chat
@@ -203,12 +205,21 @@ ngrep connection mapping:
 - parsed replies become `Chat`s in the same store, tagged with the agent
   backend, so search, tabs, and the dashboard cover them like any other.
 
-### Naming (the R key)
+### Naming (automatic, and the R key)
 
-Ported from sniff_llms `namer.rs` unchanged: a read-only request to an
-OpenAI-compatible endpoint; default `http://127.0.0.1:7080`, model `auto` —
-los's own request path. Env overrides: `LOS_NAMER_URL` / `LOS_NAMER`
-(sniff's `SNIFF_NAMER*` names are retired).
+Chats are named by the light tier's model (`auto-small` = gemma-4-E2B) so the
+tab strip shows what each session is about instead of a response id. A sweep
+thread runs every two seconds: it names each unnamed chat at most once, and
+never overwrites a name set by hand with `r`. Naming only happens while the
+light model is resident -- a tier never cold-loads, so when it is not loaded
+the sweep waits for a later pass. Each prompt asks for a 1-5 word name in the
+message's own language, distinct from the other tabs' names (which it is
+given), and carries only the first user message cut to a 6k-token budget.
+Subagent tabs make no model call: they reuse their parent's name with a `#n`
+count prefix. The `R` key (and the `name` op) run the same prompt and model on
+one chat. The request goes to an OpenAI-compatible endpoint; default
+`http://127.0.0.1:7080`, model `auto-small` -- los's own request path. Env
+overrides: `LOS_NAMER_URL` / `LOS_NAMER`.
 
 ## The control API (the view's only door)
 

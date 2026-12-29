@@ -6,26 +6,36 @@
 // the answer parsing are the same. Daemon-side: std + serde_json + los's http.
 //
 // The endpoint and model come from `LOS_NAMER_URL` (default los's own request
-// path, http://127.0.0.1:7080) and `LOS_NAMER` (default `auto`, the router's
-// "pick a loaded model" name), read at every call so an edit applies at once.
+// path, http://127.0.0.1:7080) and `LOS_NAMER` (default `auto-small`, the
+// light tier = gemma-4-E2B), read at every call so an edit applies at once.
 
 use std::env;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::addons::monitoring::domain::{chat::Chat, json::str_field};
+use crate::addons::monitoring::domain::{
+    chat::Chat,
+    json::{request_messages, str_field},
+};
 use crate::http;
 
-/// How much of the conversation's two ends the namer gets to read.
-const NAME_HEAD_CHARS: usize = 100;
-const NAME_TAIL_CHARS: usize = 1000;
+/// The whole naming prompt stays under this token budget: the light model's
+/// per-slot context is 8192, so 6k of input plus the answer still fits.
+const NAME_TOKEN_BUDGET: usize = 6000;
+/// Token estimate used across the code: about 4 characters per token.
+const CHARS_PER_TOKEN: usize = 4;
+/// Most other-tab names listed for distinctness, so the list cannot eat the
+/// whole budget when many tabs are open.
+const MAX_OTHERS: usize = 40;
 
 /// The endpoint asked when `LOS_NAMER_URL` is not set: los's own request path,
 /// which resolves `auto` to a model it holds loaded.
 const DEFAULT_URL: &str = "http://127.0.0.1:7080";
-/// The model asked when `LOS_NAMER` is not set.
-const DEFAULT_MODEL: &str = "auto";
+/// The model asked when `LOS_NAMER` is not set: the light tier (gemma-4-E2B).
+/// A tier never cold-loads, so naming only happens while the light model is
+/// resident; otherwise the router answers tier_empty and the caller skips.
+const DEFAULT_MODEL: &str = "auto-small";
 /// Tokens the answer may use. A thinking model spends part of the budget on
 /// reasoning before it writes the name, so this is well above 2-6 words.
 const MAX_TOKENS: u64 = 256;
@@ -33,22 +43,64 @@ const MAX_TOKENS: u64 = 256;
 /// answer may take a while (a router that holds no model loads one first).
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The prompt: the first user message's head, then the conversation's tail.
-pub(crate) fn name_prompt(c: &Chat) -> String {
-    let first_user = c
+/// The prompt: an instruction (1-5 words, distinct from the other tabs), the
+/// other tabs' names, then the first user message cut to the token budget.
+pub(crate) fn name_prompt(c: &Chat, others: &[String]) -> String {
+    let input = first_user_text(c);
+    let fixed = format!(
+        "You name coding-session tabs. Reply with ONLY a short name: 1 to 5 \
+words, no quotes, no punctuation at the end, in the same language as the \
+message. It must be distinct from these existing tab names:\n{}\n\n\
+The session's first user message:\n",
+        others_block(others)
+    );
+    let room = (NAME_TOKEN_BUDGET * CHARS_PER_TOKEN).saturating_sub(fixed.chars().count());
+    format!("{fixed}{}", first_chars(&input, room))
+}
+
+/// The first user message's text, whether the content is a plain string or an
+/// array of `{type:text}` parts (pi and other clients send the array shape).
+fn first_user_text(c: &Chat) -> String {
+    let Some(messages) = c
         .turns
         .first()
         .and_then(|t| t.request.as_ref())
-        .and_then(|r| r.get("messages"))
-        .and_then(Value::as_array)
-        .and_then(|msgs| msgs.iter().find(|m| str_field(m, "role") == Some("user")))
-        .and_then(|m| str_field(m, "content"))
-        .map(|s| first_chars(s, NAME_HEAD_CHARS))
-        .unwrap_or_default();
-    let tail = last_chars(&c.last().answer, NAME_TAIL_CHARS);
-    format!(
-        "Name this chat conversation in 2-6 words. Reply with ONLY the name, no quotes, no trailing punctuation.\n\nFirst user message (first {NAME_HEAD_CHARS} chars):\n{first_user}\n\nEnd of conversation (last {NAME_TAIL_CHARS} chars):\n{tail}"
-    )
+        .and_then(request_messages)
+    else {
+        return String::new();
+    };
+    messages
+        .iter()
+        .find(|m| str_field(m, "role") == Some("user"))
+        .and_then(|m| m.get("content"))
+        .map(content_text)
+        .unwrap_or_default()
+}
+
+/// A message's content as text: a string, or the joined `text` of an array.
+fn content_text(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// The other tabs' names as a bullet list, capped so it cannot eat the budget.
+fn others_block(others: &[String]) -> String {
+    if others.is_empty() {
+        return "(none yet)".to_string();
+    }
+    others
+        .iter()
+        .take(MAX_OTHERS)
+        .map(|n| format!("- {}", first_chars(n, 40)))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The endpoint and the model the namer asks, read at every call.
@@ -109,13 +161,6 @@ fn first_chars(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
-/// The last `n` characters of `s` (a char count, not bytes).
-fn last_chars(s: &str, n: usize) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    let start = chars.len().saturating_sub(n);
-    chars[start..].iter().collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,25 +181,42 @@ mod tests {
     }
 
     #[test]
-    fn the_prompt_carries_the_first_user_head_and_the_tail() {
-        let c = chat_with("the first user message", "the end of the conversation");
-        let p = name_prompt(&c);
+    fn the_prompt_asks_one_to_five_words_and_lists_other_tabs() {
+        let c = chat_with("the first user message", "tail");
+        let p = name_prompt(&c, &["existing tab".to_string(), "other".to_string()]);
+        assert!(p.contains("1 to 5 words"), "{p}");
+        assert!(p.contains("existing tab"), "{p}");
         assert!(p.contains("the first user message"), "{p}");
-        assert!(p.contains("the end of the conversation"), "{p}");
-        assert!(p.contains("2-6 words"), "{p}");
     }
 
     #[test]
-    fn the_prompt_trims_long_ends() {
-        let long_user = "u".repeat(500);
-        let long_tail = "t".repeat(5000);
-        let c = chat_with(&long_user, &long_tail);
-        let p = name_prompt(&c);
-        // The head is capped at NAME_HEAD_CHARS, the tail at NAME_TAIL_CHARS.
-        assert!(p.contains(&"u".repeat(NAME_HEAD_CHARS)), "head capped: {p}");
-        assert!(!p.contains(&"u".repeat(NAME_HEAD_CHARS + 1)), "head capped");
-        assert!(p.contains(&"t".repeat(NAME_TAIL_CHARS)), "tail kept");
-        assert!(!p.contains(&"t".repeat(NAME_TAIL_CHARS + 1)), "tail capped");
+    fn the_prompt_reads_array_content() {
+        let request = json!({"messages": [
+            {"role": "user", "content": [{"type": "text", "text": "array content here"}]}
+        ]});
+        let mut c = Chat::new(
+            "t1".into(),
+            Some(request),
+            "m".into(),
+            "los".into(),
+            None,
+            None,
+        );
+        c.turns.push(Turn::new("t2".into(), None));
+        let p = name_prompt(&c, &[]);
+        assert!(p.contains("array content here"), "{p}");
+    }
+
+    #[test]
+    fn the_prompt_stays_under_the_token_budget() {
+        let long = "u".repeat(100_000);
+        let c = chat_with(&long, "t");
+        let p = name_prompt(&c, &["x".repeat(200)]);
+        assert!(
+            p.chars().count() <= NAME_TOKEN_BUDGET * CHARS_PER_TOKEN,
+            "over budget: {}",
+            p.chars().count()
+        );
     }
 
     #[test]
@@ -184,6 +246,5 @@ mod tests {
     #[test]
     fn char_slices_count_chars_not_bytes() {
         assert_eq!(first_chars("héllo", 3), "hél");
-        assert_eq!(last_chars("héllo", 2), "lo");
     }
 }
