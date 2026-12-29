@@ -1060,7 +1060,8 @@ pub fn addons(_args: &[String]) -> i32 {
 
 /// `los monitoring [status|snapshot|usage]`: a quick look at what the
 /// monitoring addon has captured, for the shell. The full interactive view is
-/// the TUI's ^M. `snapshot` lists the chats, `usage` the per-day token table,
+/// the TUI's monitoring view (^M chats, ^S stats). `snapshot` lists the
+/// chats, `usage` the per-day token table,
 /// `status` the addon's state.
 pub fn monitoring(args: &[String]) -> i32 {
     let what = args.first().map(|s| s.as_str()).unwrap_or("snapshot");

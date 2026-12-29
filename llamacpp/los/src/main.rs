@@ -107,7 +107,7 @@ usage: los [command]
                    TUI's ^P palette opens the same toggles)
   monitoring [status|snapshot|usage]
                    the monitoring addon's captured chats and token usage;
-                   the full interactive view is the TUI's ^M
+                   the full interactive view is the TUI's monitoring view (^M chats, ^S stats)
   huggingface [search <query>|details <repo>|download <repo>|job|cancel]
                    the huggingface addon: search GGUF repos, show the
                    recommended context, download the picked quant into the

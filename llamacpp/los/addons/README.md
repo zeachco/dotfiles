@@ -189,8 +189,9 @@ all.
 
 The `monitoring` addon is the ported `sniff_llms`: every chat that passes
 through los's request path (:7080), its full content and tool calls, search,
-and a usage dashboard — one fullscreen view inside the TUI, opened with **^M**
-(the ^P palette lists it too). Design record: `specs/monitoring.md`.
+and a usage dashboard — one fullscreen view inside the TUI: **^M** opens it on
+the chat list, **^S** straight on the stats dashboard (the ^P palette lists it
+too). Design record: `specs/monitoring.md`.
 
 - It compiles unconditionally (`--features monitoring` in setup.sh and los.sh):
   no hardware dependency, no external crates beyond the core set.

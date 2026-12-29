@@ -25,13 +25,14 @@ use crate::fmt::{self, gib};
 use crate::overrides::Overrides;
 use crate::{api, config, daemon, gpu, herdr, overrides, router, tts};
 
-// The monitoring view (^M) lives behind the `monitoring` feature: the view
-// type, its draw, and its key handler. The Kitty keyboard protocol flags
-// disambiguate Ctrl-M from Enter (specs/monitoring.md); herdr supports them,
-// and the palette's "monitoring" entry opens the view either way.
+// The monitoring view lives behind the `monitoring` feature: the view type,
+// its draw, and its key handler. ^M opens it on the chat list, ^S opens it on
+// the stats dashboard. The Kitty keyboard protocol flags disambiguate Ctrl-M
+// from Enter (specs/monitoring.md); herdr supports them, and the palette's
+// "monitoring" entry opens the view either way.
 #[cfg(feature = "monitoring")]
 use crate::addons::monitoring::view::{
-    MonitoringView, draw as draw_monitoring, handle_key as key_monitoring,
+    Mode, MonitoringView, draw as draw_monitoring, handle_key as key_monitoring,
     handle_mouse as mouse_monitoring,
 };
 #[cfg(feature = "monitoring")]
@@ -264,8 +265,9 @@ enum Cmd {
     VoiceMute,
     VoiceClear,
     Quit,
-    /// The monitoring view (^M). Listed in `command_entries`, not in
-    /// COMMANDS: its key shorthand depends on the terminal (see there).
+    /// The monitoring view (^M chats, ^S stats). Listed in
+    /// `command_entries`, not in COMMANDS: its key shorthand depends on the
+    /// terminal (see there).
     #[cfg(feature = "monitoring")]
     Monitoring,
 }
@@ -377,7 +379,7 @@ struct App {
     /// generating; while quiet it shows the held figure dimmed, so the number
     /// does not blink in and out between bursts. None until the first burst.
     speed_hold: Option<(f64, Instant)>,
-    /// The monitoring view (^M): None while closed, Some while open. The field
+    /// The monitoring view (^S/^M): None while closed, Some while open. The field
     /// exists only with the `monitoring` feature.
     #[cfg(feature = "monitoring")]
     monitoring: Option<MonitoringView>,
@@ -954,7 +956,9 @@ impl App {
     /// key shorthand depends on the terminal: ^M arrives as a distinct key
     /// only when the terminal answers the keyboard-protocol query (see
     /// `keyboard_flags_active`), so on a terminal that does not, the entry
-    /// says "no key" instead of promising a ^M that types an enter.
+    /// says "no key" instead of promising a ^M that types an enter. (^S opens
+    /// the stats dashboard and needs no flags; the palette opens the chat
+    /// list, so it promises ^M.)
     fn command_entries(&self) -> Vec<(Cmd, String, &'static str)> {
         let mut out: Vec<(Cmd, String, &'static str)> = COMMANDS
             .iter()
@@ -1018,11 +1022,23 @@ impl App {
         true
     }
 
-    /// Open the monitoring view (^M, or the palette's "monitoring" entry): a
-    /// fresh view, fetched on the next loop. Behind the `monitoring` feature.
+    /// Open the monitoring view on the chat list (^M, or the palette's
+    /// "monitoring" entry): a fresh view, fetched on the next loop. Behind the
+    /// `monitoring` feature.
     #[cfg(feature = "monitoring")]
     fn open_monitoring(&mut self) {
         self.monitoring = Some(MonitoringView::new());
+    }
+
+    /// Open the monitoring view on the stats dashboard (^S): a fresh view,
+    /// already on the Usage mode, so the dashboard's rows fetch on the next
+    /// loop. Behind the `monitoring` feature.
+    #[cfg(feature = "monitoring")]
+    fn open_monitoring_stats(&mut self) {
+        let mut view = MonitoringView::new();
+        view.mode = Mode::Usage;
+        view.usage_stale = true;
+        self.monitoring = Some(view);
     }
 
     // ---- the palette's commands: one method per command, so the palette
@@ -3703,10 +3719,10 @@ fn push_keyboard_enhancement(app: &mut App) {
     // A terminal that speaks the protocol answers the query with
     // `CSI ? <flags> u`. One that does not answer at all -- herdr, measured on
     // this box -- gets the benefit of the doubt: the push already went out, so
-    // on a terminal that takes it, ^M works, and on one that ignores it the
-    // entry promises a key that types an enter. Showing "^M" is the honest
-    // default: the alternative is a palette that never offers the key on any
-    // terminal that stays quiet.
+    // on a terminal that takes it, ^M works, and on one that ignores it ^M
+    // arrives as an enter. Showing "^M" is the honest default: the
+    // alternative is a palette that never offers the key on any terminal that
+    // stays quiet.
     app.keyboard_flags = keyboard_reply_within(Duration::from_millis(300)) || quiet_tty();
 }
 
@@ -3944,7 +3960,7 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
             continue;
         }
 
-        // The monitoring view (^M) is modal: while it is open it owns every
+        // The monitoring view (^S/^M) is modal: while it is open it owns every
         // key (its own map), and Esc at its root closes it back to the los main
         // view -- it never quits los. Its data is refreshed in fetch().
         #[cfg(feature = "monitoring")]
@@ -3966,6 +3982,8 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                 KeyCode::Char('p') => app.open_palette(),
                 #[cfg(feature = "monitoring")]
                 KeyCode::Char('m') => app.open_monitoring(),
+                #[cfg(feature = "monitoring")]
+                KeyCode::Char('s') => app.open_monitoring_stats(),
                 _ => {}
             }
             continue;
@@ -4827,6 +4845,18 @@ mod tests {
             .unwrap();
         assert_eq!(key, "", "no key is promised when Ctrl-M is Enter");
         assert!(label.starts_with('\u{1f9ea}'), "{label}");
+    }
+
+    #[cfg(feature = "monitoring")]
+    #[test]
+    fn ctrl_s_opens_the_monitoring_view_on_the_stats_dashboard() {
+        // ^S is the direct key for the stats dashboard: the view opens already
+        // on Usage, with the rows flagged stale so the first fetch fills them.
+        let mut app = App::new();
+        app.open_monitoring_stats();
+        let view = app.monitoring.expect("the view opened");
+        assert_eq!(view.mode, Mode::Usage, "it opens on the dashboard");
+        assert!(view.usage_stale, "the rows fetch on the next loop");
     }
 
     #[cfg(feature = "monitoring")]

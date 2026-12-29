@@ -10,7 +10,7 @@
 //
 // This module is the view's data and state. The drawing lives in `draw`, the
 // keys in `input`; both are mounted by src/tui.rs behind the `monitoring`
-// feature, opened with ^M.
+// feature, opened with ^M (chats) or ^S (stats dashboard).
 //
 // The view types mirror the control API's JSON. Fields and helpers the drawn
 // panes do not read yet carry `allow(dead_code)` (staged, the wire.rs rule);
