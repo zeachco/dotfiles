@@ -12,7 +12,7 @@
 // All threads are bounded by design, so `stop` never hangs the daemon — the
 // addon rule.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -30,7 +30,6 @@ pub mod usage;
 
 use super::domain::{chat::Chat, transcript, turn::SegKind};
 use crate::api;
-use crate::config;
 use agents::{claudecode, codex};
 use namer::{name_prompt, namer_config, run_namer};
 use store::{ChatMeta, Store};
@@ -49,13 +48,6 @@ const AGENT_SCAN_SECS: u64 = 1;
 /// auto-clean precise without costing anything.
 const CLEAN_SWEEP_SECS: u64 = 1;
 
-/// How often the auto-naming sweep looks for unnamed chats.
-const NAMING_SWEEP_SECS: u64 = 2;
-
-/// Most chats the sweep names with the model per sweep: a burst of new chats
-/// spreads over successive sweeps instead of flooding the router at once.
-const NAMING_CAP: usize = 3;
-
 /// The monitoring addon: owns the chat store and the usage accumulator, and
 /// feeds them from the capture queue.
 pub struct MonitoringAddon {
@@ -68,9 +60,6 @@ pub struct MonitoringAddon {
     /// the snapshot; the addon only keeps the slice the band draws, so the
     /// view never polls the router itself (the addon rule).
     band: Arc<Mutex<Band>>,
-    /// Chat ids the auto-naming sweep has already handled: a chat is named at
-    /// most once, and a manual rename makes it named so the sweep skips it.
-    auto_named: Arc<Mutex<HashSet<String>>>,
 }
 
 /// How many throughput samples the sparkline keeps.
@@ -103,7 +92,6 @@ impl MonitoringAddon {
             running: Arc::new(AtomicBool::new(false)),
             threads: Mutex::new(Vec::new()),
             band: Arc::new(Mutex::new(Band::default())),
-            auto_named: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -266,90 +254,6 @@ impl MonitoringAddon {
         });
         json!({"ok": true, "id": id, "naming": reply_model,
                "status": format!("ai-naming {id} with {reply_model}")})
-    }
-
-    /// Is the light tier's model resident right now? Naming never cold-loads
-    /// it, so the sweep waits until the band shows one of its members loaded.
-    fn light_model_loaded(band: &Mutex<Band>) -> bool {
-        let members: Vec<String> = config::tiers()
-            .into_iter()
-            .find(|(alias, _)| alias == "auto-small")
-            .map(|(_, members)| members)
-            .unwrap_or_default();
-        let band = band.lock().unwrap_or_else(|e| e.into_inner());
-        band.rows
-            .iter()
-            .any(|r| members.contains(&r.id) && r.state == "loaded")
-    }
-
-    /// One auto-naming sweep: name unnamed chats with the light model, and give
-    /// subagent tabs their parent's name with a `#n` prefix (no model call).
-    fn naming_sweep(
-        store: &Arc<Mutex<Store>>,
-        band: &Mutex<Band>,
-        named: &Mutex<HashSet<String>>,
-    ) {
-        if !Self::light_model_loaded(band) {
-            return;
-        }
-        let mut store_guard = store.lock().unwrap_or_else(|e| e.into_inner());
-        let mut named = named.lock().unwrap_or_else(|e| e.into_inner());
-        let mut sub_renames: Vec<(String, String)> = Vec::new();
-        let mut jobs: Vec<(String, String)> = Vec::new();
-        for chat in store_guard.chats() {
-            if chat.name.is_some() || named.contains(chat.id()) {
-                continue;
-            }
-            if let Some(parent_id) = chat.parent.as_deref() {
-                // A subagent tab reuses its parent's name with a count prefix.
-                let siblings: Vec<&Chat> = store_guard
-                    .chats()
-                    .iter()
-                    .filter(|c| c.parent.as_deref() == Some(parent_id))
-                    .collect();
-                let ordinal = siblings
-                    .iter()
-                    .position(|c| c.id() == chat.id())
-                    .map(|p| p + 1)
-                    .unwrap_or(1);
-                if let Some(pname) = store_guard.chat(parent_id).and_then(|p| p.name.as_deref()) {
-                    sub_renames.push((chat.id().to_string(), format!("{pname} #{ordinal}")));
-                    named.insert(chat.id().to_string());
-                }
-                continue;
-            }
-            if jobs.len() >= NAMING_CAP {
-                continue;
-            }
-            let others: Vec<String> = store_guard
-                .metas()
-                .iter()
-                .filter(|m| m.id != chat.id())
-                .filter_map(|m| m.name.clone())
-                .collect();
-            let prompt = name_prompt(chat, &others);
-            jobs.push((chat.id().to_string(), prompt));
-            named.insert(chat.id().to_string());
-        }
-        for (id, name) in sub_renames {
-            store_guard.rename(&id, &name);
-        }
-        let (url, model) = namer_config();
-        for (id, prompt) in jobs {
-            let store = store.clone();
-            let url = url.clone();
-            let model = model.clone();
-            std::thread::spawn(move || match run_namer(&url, &model, &prompt) {
-                Ok(name) => {
-                    let mut store = store.lock().unwrap_or_else(|e| e.into_inner());
-                    store.rename(&id, &name);
-                }
-                Err(e) => {
-                    let mut store = store.lock().unwrap_or_else(|e| e.into_inner());
-                    store.note_status(format!("ai-name failed: {e}"));
-                }
-            });
-        }
     }
 
     fn snapshot_chats(store: &Store) -> Vec<Value> {
@@ -533,28 +437,10 @@ impl HardwareAddon for MonitoringAddon {
             }
         });
 
-        let sweeper_store = self.store.clone();
-        let sweeper_band = self.band.clone();
-        let sweeper_named = self.auto_named.clone();
-        let sweeper_running = self.running.clone();
-        let sweeper = std::thread::spawn(move || {
-            while sweeper_running.load(Ordering::Relaxed) {
-                for _ in 0..NAMING_SWEEP_SECS {
-                    if !sweeper_running.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_secs(1));
-                }
-                if !sweeper_running.load(Ordering::Relaxed) {
-                    break;
-                }
-                Self::naming_sweep(&sweeper_store, &sweeper_band, &sweeper_named);
-            }
-        });
         self.threads
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .extend([consumer, persister, agents, cleaner, sweeper]);
+            .extend([consumer, persister, agents, cleaner]);
         Ok(())
     }
 

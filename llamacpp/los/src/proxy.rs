@@ -1224,8 +1224,12 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
     // The capture tee: built only when the monitoring addon is subscribed
     // (specs/monitoring.md). The response paths append into it; the record is
     // published after the answer is written, so the hot path never waits on
-    // the monitor. With no subscriber this is one atomic load.
-    let mut tee = if capture::should_capture(&req.method, &req.path) {
+    // the monitor. With no subscriber this is one atomic load. The namer marks
+    // its own requests (X-Los-Namer): they are internal housekeeping, not a
+    // session, so the monitor does not capture them.
+    let mut tee = if capture::should_capture(&req.method, &req.path)
+        && req.header("x-los-namer").is_none()
+    {
         Some(capture::Tee::new())
     } else {
         None

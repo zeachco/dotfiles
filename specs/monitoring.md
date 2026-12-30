@@ -208,21 +208,23 @@ ngrep connection mapping:
 - parsed replies become `Chat`s in the same store, tagged with the agent
   backend, so search, tabs, and the dashboard cover them like any other.
 
-### Naming (automatic, and the R key)
+### Naming (the R key)
 
-Chats are named by the light tier's model (`auto-small` = gemma-4-E2B) so the
-tab strip shows what each session is about instead of a response id. A sweep
-thread runs every two seconds: it names each unnamed chat at most once, and
-never overwrites a name set by hand with `r`. Naming only happens while the
-light model is resident -- a tier never cold-loads, so when it is not loaded
-the sweep waits for a later pass. Each prompt asks for a 1-5 word name in the
-message's own language, distinct from the other tabs' names (which it is
-given), and carries only the first user message cut to a 6k-token budget.
-Subagent tabs make no model call: they reuse their parent's name with a `#n`
-count prefix. The `R` key (and the `name` op) run the same prompt and model on
-one chat. The request goes to an OpenAI-compatible endpoint; default
-`http://127.0.0.1:7080`, model `auto-small` -- los's own request path. Env
-overrides: `LOS_NAMER_URL` / `LOS_NAMER`.
+The `R` key (and the `name` op) names one chat with the light tier's model
+(`auto-small` = gemma-4-E2B). There is no automatic sweep: a chat keeps its
+response id until the user presses `R` on it, or sets a name by hand with
+`r`. The prompt asks for a 1-5 word name in the message's own language,
+distinct from the other tabs' names (which it is given), and carries only the
+first user message cut to a 6k-token budget. The request asks the model to
+answer without thinking (`chat_template_kwargs: enable_thinking=false`): a
+reasoning model left to think spends the whole token budget on reasoning and
+returns no name. Naming needs the light model to
+be resident -- a tier never cold-loads -- so when it is not loaded the call
+fails and the status line reports it. The request goes to an
+OpenAI-compatible endpoint; default `http://127.0.0.1:7080`, model
+`auto-small` -- los's own request path, marked with `X-Los-Namer` so the
+proxy does not capture the call as a chat of its own. Env overrides:
+`LOS_NAMER_URL` / `LOS_NAMER`.
 
 ## The control API (the view's only door)
 

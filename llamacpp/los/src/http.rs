@@ -48,6 +48,19 @@ pub fn request(
     body: Option<&str>,
     timeout: Duration,
 ) -> std::io::Result<Response> {
+    request_with_headers(method, url, body, timeout, &[])
+}
+
+/// Like [`request`], but sends extra headers. Callers use it to mark their own
+/// request so the proxy treats it differently: the namer marks its calls with
+/// `X-Los-Namer` so the monitor does not capture them as chats.
+pub fn request_with_headers(
+    method: &str,
+    url: &str,
+    body: Option<&str>,
+    timeout: Duration,
+    extra_headers: &[(&str, &str)],
+) -> std::io::Result<Response> {
     let (host, port, path) = parse_url(url).ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("bad url: {url}"))
     })?;
@@ -66,9 +79,12 @@ pub fn request(
 
     let body = body.unwrap_or("");
     let mut req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
+        "{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAccept: application/json\r\nContent-Type: application/json\r\n"
     );
+    for (k, v) in extra_headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str(&format!("Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()));
     req.push_str(body);
     stream.write_all(req.as_bytes())?;
     stream.flush()?;

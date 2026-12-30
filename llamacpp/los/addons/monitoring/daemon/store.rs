@@ -440,11 +440,6 @@ impl Store {
         self.chats.iter().find(|c| c.id() == id)
     }
 
-    /// Immutable view of the chat list (the auto-naming sweep reads it).
-    pub(crate) fn chats(&self) -> &[Chat] {
-        &self.chats
-    }
-
     pub(crate) fn index_of(&self, id: &str) -> Option<usize> {
         self.chats.iter().position(|c| c.id() == id)
     }

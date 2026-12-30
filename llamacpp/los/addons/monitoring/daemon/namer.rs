@@ -36,8 +36,9 @@ const DEFAULT_URL: &str = "http://127.0.0.1:7080";
 /// A tier never cold-loads, so naming only happens while the light model is
 /// resident; otherwise the router answers tier_empty and the caller skips.
 const DEFAULT_MODEL: &str = "auto-small";
-/// Tokens the answer may use. A thinking model spends part of the budget on
-/// reasoning before it writes the name, so this is well above 2-6 words.
+/// Tokens the answer may use. The request asks a reasoning model to answer
+/// without thinking (see run_namer), so the name arrives in a handful of
+/// tokens; the rest is headroom for a model that thinks anyway.
 const MAX_TOKENS: u64 = 256;
 /// One timeout for the whole call: connecting to loopback is quick, but the
 /// answer may take a while (a router that holds no model loads one first).
@@ -143,11 +144,26 @@ pub(crate) fn run_namer(url: &str, model: &str, prompt: &str) -> Result<String, 
         "messages": [{ "role": "user", "content": prompt }],
         "max_tokens": MAX_TOKENS,
         "temperature": 0,
+        // Ask a reasoning model (gemma-4-E2B, Qwen3, R1 distills) to answer
+        // directly. Left to think it spends the whole token budget on
+        // reasoning_content and returns an empty content, so the name never
+        // arrives. Templates that do not use the flag ignore it, so this is
+        // safe for every endpoint.
+        "chat_template_kwargs": { "enable_thinking": false },
     })
     .to_string();
     let url = completions_url(url);
-    let resp =
-        http::request("POST", &url, Some(&body), TIMEOUT).map_err(|e| format!("{url}: {e}"))?;
+    // The marker keeps the proxy from capturing this request as a chat: the
+    // call is internal housekeeping, not a session, and without the marker
+    // every naming request would add an unnamed auto-small tab to the view.
+    let resp = http::request_with_headers(
+        "POST",
+        &url,
+        Some(&body),
+        TIMEOUT,
+        &[("X-Los-Namer", "1")],
+    )
+    .map_err(|e| format!("{url}: {e}"))?;
     if !resp.ok() {
         return Err(format!("{url}: HTTP {}", resp.status));
     }
