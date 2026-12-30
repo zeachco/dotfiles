@@ -138,22 +138,9 @@ _set bb "cargo build --release --no-default-features"
 alias lll="los"
 alias wa="work-agent"
 alias secrets="pp"
-# Run pi forever on one repo, improving and committing on its own (bin/ai-loop).
-# TUI: progress line, chat log, and a note input to steer the next run
-# (@<hash> tags a past commit; 2+ queued notes become specs/todo/ plans).
-# Usage: ai-loop [repo_dir] [directive]
-ai-loop() {
-  "$DOT_DIR/bin/ai-loop" "$@"
-}
-# The QA sibling of ai-loop: a zero-knowledge QA agent forever on one project
-# (bin/qa-loop). It opens the app with the browse MCP, walks every flow as a
-# first-time user, files every concern as a GitHub issue (label qa), then fixes
-# one open issue per pass. How to run the app is recorded in the project skill
-# .agents/skills/run-app/, so later iterations start faster. Needs gh, a remote
-# and gh auth. Usage: qa-loop [repo_dir] [url] [directive]
-qa-loop() {
-  "$DOT_DIR/bin/qa-loop" "$@"
-}
+# ai-loop / qa-loop live in the harnesses now: /ai-loop and /qa-loop run them
+# inside pi (loop extension) or opencode (loop plugin); the standalone TUIs
+# bin/ai-loop and bin/qa-loop still exist for direct use.
 
 # fuzzy-search all systemd services; Enter follows the logs of the selected one (Ctrl+C quits)
 deamons() {
