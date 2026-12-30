@@ -215,10 +215,14 @@ The `R` key (and the `name` op) names one chat with the light tier's model
 response id until the user presses `R` on it, or sets a name by hand with
 `r`. The prompt asks for a 1-5 word name in the message's own language,
 distinct from the other tabs' names (which it is given), and carries only the
-first user message cut to a 6k-token budget. The request asks the model to
-answer without thinking (`chat_template_kwargs: enable_thinking=false`): a
-reasoning model left to think spends the whole token budget on reasoning and
-returns no name. Naming needs the light model to
+first user message cut to a 3k-token budget. The budget is half the slot
+context's safe share: the 4-chars-per-token estimate undercounts dense
+content (code runs ~2 chars/token), and at the old 6k the prompt could exceed
+the light model's 8192-token slot context, which the router refuses with a
+400. The request asks the model to answer without thinking
+(`chat_template_kwargs: enable_thinking=false`): a reasoning model left to
+think spends the whole token budget on reasoning and returns no name. Naming
+needs the light model to
 be resident -- a tier never cold-loads -- so when it is not loaded the call
 fails and the status line reports it. The request goes to an
 OpenAI-compatible endpoint; default `http://127.0.0.1:7080`, model

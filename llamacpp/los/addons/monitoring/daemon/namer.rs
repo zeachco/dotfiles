@@ -20,9 +20,12 @@ use crate::addons::monitoring::domain::{
 };
 use crate::http;
 
-/// The whole naming prompt stays under this token budget: the light model's
-/// per-slot context is 8192, so 6k of input plus the answer still fits.
-const NAME_TOKEN_BUDGET: usize = 6000;
+/// The whole naming prompt stays under this token budget. The light model's
+/// per-slot context is 8192 (gemma-4-E2B); the 4-chars-per-token estimate
+/// below undercounts dense content (code runs ~2 chars/token), so 3k tokens
+/// of budget is 12k chars, which is ~6k tokens even at that density -- the
+/// answer (256) still fits under the slot context.
+const NAME_TOKEN_BUDGET: usize = 3000;
 /// Token estimate used across the code: about 4 characters per token.
 const CHARS_PER_TOKEN: usize = 4;
 /// Most other-tab names listed for distinctness, so the list cannot eat the
