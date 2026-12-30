@@ -4,9 +4,8 @@
  * bin/micd transcribes the microphone and copies only the lines addressed to the
  * agent (a wake phrase like "hey jarvis", plus a short follow-on and reply window) to the
  * wake file. This extension watches that file and sends each new utterance to the agent
- * as a user message. The agent answers with the say tool (which runs bin/ai-say), which
- * mutes the microphone while it speaks (say.ts), so its own voice does not come back as
- * a new message.
+ * as a user message. It speaks a one-sentence ack through bin/ai-say and mutes the
+ * microphone while it does, so its own voice does not come back as a new message.
  *
  *   /voice on      start following the wake file (new lines only)
  *   /voice off     stop

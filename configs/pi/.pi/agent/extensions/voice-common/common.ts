@@ -1,7 +1,7 @@
 /**
- * voice-common — the shared half of pi's voice extensions (voice.ts, say.ts).
+ * voice-common — the shared helpers of pi's voice extension (voice.ts).
  *
- * One home for the pieces both extensions use, so a behavior fix lands once:
+ * One home for the pieces the extension uses, so a behavior fix lands once:
  * the private runtime directory, the runtime file paths (the same names
  * bin/micd and bin/ai-say use), the mic mute around playback, and the
  * speech-end stamp that opens micd's reply window.
@@ -9,7 +9,7 @@
  * This directory is NOT a pi extension: pi discovers extensions one level
  * deep and only loads a subdirectory that holds an index.ts or a package.json
  * manifest. A plain helper module here stays invisible to discovery and is
- * importable from the two extensions above.
+ * importable from the extension above.
  *
  * The runtime-dir rule is bin/micd's _runtime_dir(): $XDG_RUNTIME_DIR when
  * the session sets it, otherwise a 0700 directory under $XDG_CACHE_HOME
@@ -151,7 +151,7 @@ export function kokoroPlayable(): boolean {
 /**
  * The environment for a bin/ai-say call: KOKORO_ALLOW_LOAD only where the Kokoro
  * path can actually play, so ai-say's own gate decides and the system TTS stays
- * reachable. Shared by say.ts (the reply) and voice.ts (the spoken ack).
+ * reachable. Used by voice.ts for its spoken ack.
  */
 export function aiSayEnv(): NodeJS.ProcessEnv {
 	return { ...process.env, KOKORO_ALLOW_LOAD: kokoroPlayable() ? "1" : "0" };
