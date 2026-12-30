@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# pre-commit -- the fast slice of tests/gate.sh: lint the staged files only.
+#
+# The gate is the deep check (every file in the repo, plus the test suites);
+# this hook is the quick one a commit can afford. Same pickers, same bar as
+# the gate -- shellcheck -S warning, ruff, cargo fmt and clippy on the los
+# crate -- applied to what is staged, so a finding here is the finding CI
+# would raise. The test suites are CI's job, not this hook's: they take
+# minutes, a commit takes seconds.
+#
+# Install (setup.sh does this on every box):
+#   git config core.hooksPath hooks
+# Bypass one commit with: git commit --no-verify
+#
+# A missing checker fails closed, the rule the gate holds: no shellcheck, no
+# clean shell commit. cargo is the one exception -- the gate skips the rust
+# sweep when cargo is absent, so a cargo that cannot run gets the same skip
+# here, with a note.
+
+set -u
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+staged="$(git diff --cached --name-only --diff-filter=ACMR)"
+[ -n "$staged" ] || exit 0
+
+fails=0
+shell_files=()
+zsh_files=()
+py_files=()
+json_files=()
+toml_files=()
+rust_touched=0
+
+# One classification pass, with the gate's pickers: shell by *.sh or a
+# bash/sh/zsh shebang, python by *.py or a python shebang; symlinks and absent
+# files are skipped (the skills dirs are symlinks into other packages). The
+# zsh set is the gate's list: the files the login shell sources.
+while IFS= read -r f; do
+  { [ -f "$f" ] && [ ! -L "$f" ]; } || continue
+  case "$f" in
+    *.sh) shell_files+=("$f") ;;
+    *) head -c 80 "$f" | grep -qE '^#!.*/(ba|z)?sh' && shell_files+=("$f") ;;
+  esac
+  case "$f" in
+    variants/*/profile.sh | variants/shared/_*.sh | utils.sh) zsh_files+=("$f") ;;
+  esac
+  case "$f" in
+    *.py) py_files+=("$f") ;;
+    *) head -c 80 "$f" | grep -qE '^#!.*python' && py_files+=("$f") ;;
+  esac
+  case "$f" in
+    llamacpp/los/*.rs | llamacpp/los/Cargo.toml | llamacpp/los/Cargo.lock) rust_touched=1 ;;
+    *.json) json_files+=("$f") ;;
+    *.toml) toml_files+=("$f") ;;
+  esac
+done <<<"$staged"
+
+# --- shell: bash -n plus the gate's shellcheck bar --------------------------
+if [ "${#shell_files[@]}" -gt 0 ]; then
+  command -v shellcheck >/dev/null 2>&1 || {
+    echo "PRECOMMIT FAIL: shellcheck not found"
+    fails=$((fails + 1))
+  }
+  for f in "${shell_files[@]}"; do
+    bash -n "$f" 2>/dev/null || { echo "SH FAIL: $f"; fails=$((fails + 1)); }
+    shellcheck -S warning "$f" >/dev/null 2>&1 || {
+      echo "SHELLCHECK FAIL: $f"
+      shellcheck -S warning -f gcc "$f" 2>&1 | head -n 10
+      fails=$((fails + 1))
+    }
+  done
+fi
+
+# --- zsh: the sourced profiles, parsed by a zsh, not a bash -----------------
+if [ "${#zsh_files[@]}" -gt 0 ]; then
+  command -v zsh >/dev/null 2>&1 || {
+    echo "PRECOMMIT FAIL: zsh not found"
+    fails=$((fails + 1))
+  }
+  for f in "${zsh_files[@]}"; do
+    zsh -n "$f" 2>/dev/null || { echo "ZSH FAIL: $f"; fails=$((fails + 1)); }
+  done
+fi
+
+# --- python: ruff, the gate's lint bar (it parses, so syntax fails too) -----
+if [ "${#py_files[@]}" -gt 0 ]; then
+  command -v ruff >/dev/null 2>&1 || {
+    echo "PRECOMMIT FAIL: ruff not found"
+    fails=$((fails + 1))
+  }
+  ruff check "${py_files[@]}" >/dev/null 2>&1 || {
+    echo "RUFF FAIL:"
+    ruff check "${py_files[@]}" 2>&1 | head -n 20
+    fails=$((fails + 1))
+  }
+fi
+
+# --- json / toml: the stowed configs, parsed the way the gate parses them ---
+if [ "${#json_files[@]}" -gt 0 ]; then
+  for f in "${json_files[@]}"; do
+    python3 -c 'import json, sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$f" 2>/dev/null ||
+      { echo "JSON FAIL: $f"; fails=$((fails + 1)); }
+  done
+fi
+if [ "${#toml_files[@]}" -gt 0 ]; then
+  for f in "${toml_files[@]}"; do
+    python3 -c 'import tomllib, sys; tomllib.load(open(sys.argv[1], "rb"))' "$f" 2>/dev/null ||
+      { echo "TOML FAIL: $f"; fails=$((fails + 1)); }
+  done
+fi
+
+# --- rust: fmt and clippy on the los crate, the gate's exact commands -------
+# Only when a rust file of the crate is staged; the sweep needs cargo, and the
+# gate skips it (with a note) on a box without one.
+if [ "$rust_touched" = 1 ]; then
+  if command -v cargo >/dev/null 2>&1 && cargo --version >/dev/null 2>&1; then
+    cargo fmt --check --manifest-path llamacpp/los/Cargo.toml >/dev/null 2>&1 || {
+      echo "FMT FAIL: llamacpp/los"
+      cargo fmt --check --manifest-path llamacpp/los/Cargo.toml 2>&1 | head -n 20
+      fails=$((fails + 1))
+    }
+    cargo clippy --quiet --manifest-path llamacpp/los/Cargo.toml --all-targets \
+      --features framework-rgb --features echo --features monitoring -- -D warnings >/dev/null 2>&1 || {
+      echo "CLIPPY FAIL: llamacpp/los"
+      cargo clippy --manifest-path llamacpp/los/Cargo.toml --all-targets \
+        --features framework-rgb --features echo --features monitoring -- -D warnings 2>&1 | head -n 20
+      fails=$((fails + 1))
+    }
+  else
+    echo "SKIP: cargo not usable -- rust findings wait for the CI gate"
+  fi
+fi
+
+if [ "$fails" -gt 0 ]; then
+  echo
+  echo "pre-commit: $fails finding(s) -- fix them, or commit with --no-verify"
+  exit 1
+fi
+exit 0

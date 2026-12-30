@@ -39,7 +39,7 @@ Re-run with `dotfiles_update` to apply changes and remove deprecated configs.
 
 - **Shell**: zsh/bash profile, aliases, functions (`ipp`, `ipl`, …), source hook into your rc file
 - **Editor and terminal**: neovim, alacritty, tmux (Omarchy keybindings on Linux and macOS), nerd fonts, fzf
-- **Git**: identity, rebase-first config, aliases that echo the real command
+- **Git**: identity, rebase-first config, aliases that echo the real command, a pre-commit hook that lints the staged files (`hooks/pre-commit`, the fast slice of the CI gate)
 - **Languages**: [mise](https://mise.jdx.dev/) and [devbox](https://www.jetify.com/devbox) for node, python, rust, go, …
 - **AI agents**: shared skills and configs for Claude Code, Codex, opencode, pi, and herdr
 - **Local LLMs**: llama.cpp model serving (launchd on macOS, systemd on Arch) — see `llamacpp/`

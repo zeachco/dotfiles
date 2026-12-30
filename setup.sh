@@ -9,6 +9,11 @@ echo "Will install using $SHELL ($0)"
 # so this keeps them present on a fresh box and after an update.
 git -C "$DOT_DIR" submodule update --init --recursive
 
+# The pre-commit hook lives in the repo (hooks/pre-commit: the fast slice of
+# tests/gate.sh over the staged files). Point git at the versioned hooks dir so
+# every clone lints before the commit lands; --no-verify stays the escape.
+git -C "$DOT_DIR" config core.hooksPath hooks
+
 # run the correct setup file
 # Detection lives in one place for the whole repo: dotfiles_variant (utils.sh)
 # prints the variant name (osx | nixos | archlinux | rpi3 | termux), or nothing
