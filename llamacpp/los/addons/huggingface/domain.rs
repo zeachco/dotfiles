@@ -456,7 +456,12 @@ pub fn tilde_path(path: &Path, home: &Path) -> String {
 /// The models.ini section for a downloaded model, from HuggingFace's GGUF
 /// metadata: the recommended context as `c`. Empty when the repo carries no
 /// context length (an empty section adds nothing).
-pub fn section_text(repo: &str, id: &str, architecture: Option<&str>, context_length: Option<u64>) -> String {
+pub fn section_text(
+    repo: &str,
+    id: &str,
+    architecture: Option<&str>,
+    context_length: Option<u64>,
+) -> String {
     let Some(ctx) = context_length.filter(|c| *c > 0) else {
         return String::new();
     };
@@ -562,10 +567,7 @@ pub fn prov_row(base: &str, repo: &str, remote: &str, sha256: &str, size: u64) -
 /// Upsert provenance rows into a `.provenance` text: a new row replaces the
 /// old row for the same basename, the way `record_provenance` does.
 pub fn upsert_provenance(content: &str, rows: &[String]) -> String {
-    let names: Vec<&str> = rows
-        .iter()
-        .filter_map(|r| r.split('\t').next())
-        .collect();
+    let names: Vec<&str> = rows.iter().filter_map(|r| r.split('\t').next()).collect();
     let mut out = String::new();
     for line in content.lines() {
         if line.trim().is_empty() {
@@ -667,7 +669,10 @@ mod tests {
             quant_of("Qwen3.8-27B-UD-IQ4_XS.gguf").as_deref(),
             Some("UD-IQ4_XS")
         );
-        assert_eq!(quant_of("gemma-4-E2B-it-Q4_K_M.gguf").as_deref(), Some("Q4_K_M"));
+        assert_eq!(
+            quant_of("gemma-4-E2B-it-Q4_K_M.gguf").as_deref(),
+            Some("Q4_K_M")
+        );
         assert_eq!(quant_of("model-Q4_K_S.gguf").as_deref(), Some("Q4_K_S"));
         assert_eq!(quant_of("no-quant-here.gguf"), None);
     }
@@ -748,10 +753,7 @@ mod tests {
         // A single file next to a projector needs a subdirectory.
         let d2 = details(
             "unsloth/gemma-4-E2B-it-GGUF",
-            &[
-                ("gemma-4-E2B-it-Q4_K_M.gguf", 100),
-                ("mmproj-F16.gguf", 9),
-            ],
+            &[("gemma-4-E2B-it-Q4_K_M.gguf", 100), ("mmproj-F16.gguf", 9)],
             Some(131072),
         );
         let s2 = select(&d2, &models, &home).unwrap();
@@ -762,11 +764,7 @@ mod tests {
 
     #[test]
     fn a_repo_with_no_known_quant_still_selects_the_file() {
-        let d = details(
-            "someone/Tiny-GGUF-GGUF",
-            &[("Tiny-odd.gguf", 50)],
-            None,
-        );
+        let d = details("someone/Tiny-GGUF-GGUF", &[("Tiny-odd.gguf", 50)], None);
         let s = select(&d, &PathBuf::from("/m"), &PathBuf::from("/h")).unwrap();
         assert_eq!(s.quant, "", "the unknown group: {:?}", s.quant);
         assert_eq!(s.id, "Tiny-odd");
@@ -804,7 +802,11 @@ mod tests {
             "https://huggingface.co/api/models/ggml-org/Qwen4-35B-A3B-GGUF?blobs=true"
         );
         assert_eq!(
-            file_url(HF_ENDPOINT, "unsloth/Qwen3.8-27B-GGUF", "UD-Q4_K_M/a b.gguf"),
+            file_url(
+                HF_ENDPOINT,
+                "unsloth/Qwen3.8-27B-GGUF",
+                "UD-Q4_K_M/a b.gguf"
+            ),
             "https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/main/UD-Q4_K_M/a%20b.gguf"
         );
     }

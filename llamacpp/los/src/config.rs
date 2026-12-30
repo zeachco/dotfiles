@@ -311,7 +311,11 @@ fn hostname() -> Option<String> {
         let mut buf = [0 as libc::c_char; 256];
         let res = unsafe { libc::gethostname(buf.as_mut_ptr(), buf.len() as libc::size_t) };
         if res == 0 {
-            let bytes: Vec<u8> = buf.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
+            let bytes: Vec<u8> = buf
+                .iter()
+                .take_while(|&&c| c != 0)
+                .map(|&c| c as u8)
+                .collect();
             let s = String::from_utf8_lossy(&bytes).trim().to_string();
             if !s.is_empty() {
                 return Some(s);
@@ -712,10 +716,24 @@ mod tests {
         let section = "; los preset: model-a\n[model-a]\nc = 262144\nnp = 4\n";
         assert!(write_preset_section_in(&path, "model-a", section).unwrap());
         let after = std::fs::read_to_string(&path).unwrap();
-        assert!(after.contains("[*]\nc = 65536\n\n; los preset: model-a\n[model-a]\nc = 262144\nnp = 4\n"), "{after}");
-        assert!(!after.contains("old tuning notes"), "the old comment run goes: {after}");
-        assert!(after.contains("; comments for b\n[model-b]\nc = 2\n"), "the next section and its comment stay: {after}");
-        assert!(!after.contains("c = 1\n"), "the old keys are replaced: {after}");
+        assert!(
+            after.contains(
+                "[*]\nc = 65536\n\n; los preset: model-a\n[model-a]\nc = 262144\nnp = 4\n"
+            ),
+            "{after}"
+        );
+        assert!(
+            !after.contains("old tuning notes"),
+            "the old comment run goes: {after}"
+        );
+        assert!(
+            after.contains("; comments for b\n[model-b]\nc = 2\n"),
+            "the next section and its comment stay: {after}"
+        );
+        assert!(
+            !after.contains("c = 1\n"),
+            "the old keys are replaced: {after}"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -728,9 +746,15 @@ mod tests {
         let section = "; los preset: new\n[new]\nc = 4096\n";
         assert!(!write_preset_section_in(&path, "new", section).unwrap());
         let after = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(after, "[*]\nc = 65536\n\n; los preset: new\n[new]\nc = 4096\n");
+        assert_eq!(
+            after,
+            "[*]\nc = 65536\n\n; los preset: new\n[new]\nc = 4096\n"
+        );
         // A second write replaces instead of duplicating.
-        assert!(write_preset_section_in(&path, "new", "; los preset: new v2\n[new]\nc = 8192\n").unwrap());
+        assert!(
+            write_preset_section_in(&path, "new", "; los preset: new v2\n[new]\nc = 8192\n")
+                .unwrap()
+        );
         let after = std::fs::read_to_string(&path).unwrap();
         assert_eq!(after.matches("[new]").count(), 1, "{after}");
         assert!(after.contains("c = 8192"));

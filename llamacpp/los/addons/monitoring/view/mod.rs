@@ -56,6 +56,7 @@ pub struct ViewMeta {
     pub client_ip: Option<String>,
     /// The backend the requests were forwarded to, when captured.
     #[serde(default)]
+    #[allow(dead_code)] // staged: unwired (module header)
     pub redirect: Option<String>,
     /// The transcript file on disk, when the chat came from an agent tailer
     /// (claude-code / codex); the `o` key opens it.

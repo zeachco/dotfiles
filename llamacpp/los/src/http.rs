@@ -84,7 +84,10 @@ pub fn request_with_headers(
     for (k, v) in extra_headers {
         req.push_str(&format!("{k}: {v}\r\n"));
     }
-    req.push_str(&format!("Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()));
+    req.push_str(&format!(
+        "Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    ));
     req.push_str(body);
     stream.write_all(req.as_bytes())?;
     stream.flush()?;

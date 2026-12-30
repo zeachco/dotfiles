@@ -1,3 +1,4 @@
+# shellcheck shell=sh
 # build-lib.sh -- the shared "build, minus the addons that do not compile"
 # logic. Sourced by setup.sh (bash) and los.sh (/bin/sh); keep this POSIX:
 # los.sh runs under a minimal shell, and `local` is the one extension both
@@ -116,6 +117,7 @@ _los_drop() {
 }
 
 _los_build_rec() {
+    # shellcheck disable=SC3043  # `local` is the one extension both bash-in-sh-mode and dash support
     local feats="$1" f saved rest
     if los_try_build "$(_los_join "$feats")"; then
         LOS_BUILD_FEATURES="$feats"
@@ -130,6 +132,7 @@ _los_build_rec() {
     for f in $feats; do
         rest="$(_los_drop "$feats" "$f")"
         if los_try_build "$(_los_join "$rest")"; then
+            # shellcheck disable=SC2034  # library output: setup.sh reads it
             LOS_BUILD_FEATURES="$rest"
             LOS_BUILD_DROPPED="${LOS_BUILD_DROPPED:+$LOS_BUILD_DROPPED }$f"
             return 0

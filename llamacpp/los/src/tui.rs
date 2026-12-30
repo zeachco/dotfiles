@@ -57,6 +57,8 @@ use crate::model_presets::{self, PresetOption};
 static GRN: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Green));
 static YEL: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Yellow));
 static RED: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Red));
+// Only the huggingface badges read it.
+#[cfg(feature = "huggingface")]
 static CYA: LazyLock<Style> = LazyLock::new(|| Style::default().fg(Color::Cyan));
 static DIM: LazyLock<Style> = LazyLock::new(|| Style::default().add_modifier(Modifier::DIM));
 static BOLD: LazyLock<Style> = LazyLock::new(|| Style::default().add_modifier(Modifier::BOLD));
@@ -134,7 +136,9 @@ enum Msg {
     },
     /// The download job start reply.
     #[cfg(feature = "huggingface")]
-    HfStarted { result: Result<hf::Job, String> },
+    HfStarted {
+        result: Result<hf::Job, String>,
+    },
     /// One download job poll.
     #[cfg(feature = "huggingface")]
     HfJob {
@@ -236,11 +240,7 @@ struct HfDownloadConfirm {
 #[cfg(feature = "huggingface")]
 impl HfDownloadConfirm {
     fn new(plan: hf::Selection) -> HfDownloadConfirm {
-        let sel = plan
-            .presets
-            .iter()
-            .position(|o| o.recommended)
-            .unwrap_or(0);
+        let sel = plan.presets.iter().position(|o| o.recommended).unwrap_or(0);
         HfDownloadConfirm { plan, sel }
     }
 
@@ -658,11 +658,7 @@ impl App {
             return;
         }
         // One search per query, after the typing pause.
-        if self.daemon_up
-            && self.hf.query != q
-            && self.hf.pending.is_none()
-            && self.hf.settled()
-        {
+        if self.daemon_up && self.hf.query != q && self.hf.pending.is_none() && self.hf.settled() {
             self.hf.query = q.clone();
             self.hf.hits.clear();
             self.hf.error = None;
@@ -978,11 +974,7 @@ impl App {
             .collect();
         #[cfg(feature = "monitoring")]
         {
-            let key = if self.keyboard_flags {
-                "^M"
-            } else {
-                ""
-            };
+            let key = if self.keyboard_flags { "^M" } else { "" };
             let label = format!("{ADDON_GLYPH} monitoring: captured chats and usage");
             out.insert(ADDON_SLOT, (Cmd::Monitoring, label, key));
         }
@@ -1455,7 +1447,9 @@ impl App {
             }
             for op in &unloads {
                 if !run_op(op, &tx, &socket, &url, via_daemon) {
-                    let _ = tx.send(Msg::BatchDone("batch stopped -- see the failure above".into()));
+                    let _ = tx.send(Msg::BatchDone(
+                        "batch stopped -- see the failure above".into(),
+                    ));
                     return;
                 }
             }
@@ -1758,15 +1752,11 @@ impl App {
             Action::ServeFrom => {
                 let servers = self.servers_for(&menu.id);
                 if servers.is_empty() {
-                    self.status =
-                        format!("no server lists {} -- add a remote or load it", menu.id);
+                    self.status = format!("no server lists {} -- add a remote or load it", menu.id);
                     return;
                 }
                 let current = self.serve_of(&menu.id);
-                let sel = servers
-                    .iter()
-                    .position(|(n, _)| *n == current)
-                    .unwrap_or(0);
+                let sel = servers.iter().position(|(n, _)| *n == current).unwrap_or(0);
                 self.confirm = Some(Confirm::ServeFrom(Box::new(ServeFromConfirm {
                     id: menu.id,
                     servers,
@@ -2093,6 +2083,8 @@ fn slowest_fastest(sessions: &[daemon::SessionSpeed]) -> Option<((String, f64), 
 /// list), else the steady state. The router's own "loading" state (a load
 /// started outside the control API -- the replay, a manual POST) has no op to
 /// time, so it shows the plain "loading…".
+// app: only the huggingface badge reads it.
+#[cfg_attr(not(feature = "huggingface"), allow(unused_variables))]
 fn badge_of(app: &App, r: &Row, ops: &[daemon::OpInfo], now: u64) -> (String, Style) {
     #[cfg(feature = "huggingface")]
     if let Some(hit) = &r.remote {
@@ -2140,10 +2132,6 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &mut App) {
         return;
     };
     let mut spans: Vec<Span> = Vec::new();
-    // Row 0's visible length, for the right-aligned tok/s widget's collision
-    // guard below. Every span pushed here is built from a plain string (no
-    // emoji on this row), so the char count is the display width.
-    let left_len: usize;
     // GPU free of total GTT: green > 16 GiB, yellow > 8, red below.
     if let (Some(used), Some(total)) = (snap.gpu.gtt_used, snap.gpu.gtt_total) {
         // Saturating: a sysfs read where used > total (a shrinking GTT window,
@@ -2202,7 +2190,10 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &mut App) {
             style,
         ));
     }
-    left_len = spans.iter().map(|s| s.content.chars().count()).sum();
+    // Row 0's visible length, for the right-aligned tok/s widget's collision
+    // guard below. Every span pushed here is built from a plain string (no
+    // emoji on this row), so the char count is the display width.
+    let left_len: usize = spans.iter().map(|s| s.content.chars().count()).sum();
     // The generation speed, from the daemon's metrics sample, with its
     // sparkline: the last samples of the total, scaled to the window's peak.
     // Hidden when the router runs without --metrics.
@@ -2220,17 +2211,18 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &mut App) {
         .filter(|(_, t)| now.duration_since(*t).as_secs() < SPEED_FADE_SECS);
     // (figure, style): green and with the sparkline while generating, dim
     // and figure-only while the hold fades out.
-    let speed_right: Option<(String, Style)> = live.map(|v| {
-        let mut s = format!("{v:.1} tok/s");
-        let hist = &snap.tok_s_history;
-        let tail = &hist[hist.len().saturating_sub(SPARK_W)..];
-        if !tail.is_empty() {
-            s.push(' ');
-            s.push_str(&sparkline(tail));
-        }
-        (s, *GRN)
-    })
-    .or_else(|| faded.map(|(v, _)| (format!("{v:.1} tok/s"), *DIM)));
+    let speed_right: Option<(String, Style)> = live
+        .map(|v| {
+            let mut s = format!("{v:.1} tok/s");
+            let hist = &snap.tok_s_history;
+            let tail = &hist[hist.len().saturating_sub(SPARK_W)..];
+            if !tail.is_empty() {
+                s.push(' ');
+                s.push_str(&sparkline(tail));
+            }
+            (s, *GRN)
+        })
+        .or_else(|| faded.map(|(v, _)| (format!("{v:.1} tok/s"), *DIM)));
     let loaded: Vec<&str> = snap
         .models
         .iter()
@@ -2286,10 +2278,7 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &mut App) {
         let width = s.chars().count() as u16;
         if area.width >= left_len as u16 + 2 + width {
             let pad = " ".repeat(area.width.saturating_sub(width) as usize);
-            let line = Line::from(vec![
-                Span::raw(pad),
-                Span::styled(s, style),
-            ]);
+            let line = Line::from(vec![Span::raw(pad), Span::styled(s, style)]);
             frame.render_widget(
                 Paragraph::new(line),
                 Rect {
@@ -2576,9 +2565,7 @@ fn draw_preview(frame: &mut Frame, area: Rect, app: &App) {
     let rows = app.rows();
     let text = match rows.get(app.visible_index()) {
         #[cfg(feature = "huggingface")]
-        Some(row) if row.remote.is_some() => {
-            preview_hf(app, row.remote.as_ref().unwrap())
-        }
+        Some(row) if row.remote.is_some() => preview_hf(app, row.remote.as_ref().unwrap()),
         Some(row) if row.is_tts => preview_tts(app),
         Some(row) if row.peer.is_some() => preview_peer(app, row),
         Some(row) => preview_model(app, row.model.as_ref().unwrap()),
@@ -2673,9 +2660,8 @@ fn hf_confirm_lines(c: &HfDownloadConfirm) -> (String, &'static str, Vec<String>
         }
         lines.push(String::new());
         lines.push("Writes the [id] section with that context to models.ini,".to_string());
-        lines.push(
-            "records provenance, adds the fetch recipe, and reloads the router.".to_string(),
-        );
+        lines
+            .push("records provenance, adds the fetch recipe, and reloads the router.".to_string());
         return (
             format!(" download {} ", plan.id),
             " enter download · esc keep ",
@@ -2831,8 +2817,7 @@ fn local_gguf_head(args: &[String]) -> Option<Vec<u8>> {
 /// and the box's memory budget from the snapshot's GPU probe (or the live
 /// host RAM on a box without GTT).
 fn local_preset_confirm(model: &router::Model, gpu: &gpu::Gpu) -> LocalPresetConfirm {
-    let desktop_reserve =
-        (config::headroom_gib().max(0.0) * (1u64 << 30) as f64) as u64;
+    let desktop_reserve = (config::headroom_gib().max(0.0) * (1u64 << 30) as f64) as u64;
     let res = match (gpu.gtt_total, gpu::free_gtt(gpu)) {
         (Some(total), Some(free)) => model_presets::Resources {
             total,
@@ -3842,7 +3827,9 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> i32 {
                 // The palette is drawn on top of everything: while it is
                 // open it owns the mouse too (the palette itself is
                 // key-driven, so the events just drop).
-                if !app.show_palette && let Some(view) = app.monitoring.as_mut() {
+                if !app.show_palette
+                    && let Some(view) = app.monitoring.as_mut()
+                {
                     mouse_monitoring(view, mouse);
                 }
                 continue;
@@ -4176,7 +4163,10 @@ impl App {
             let cleared = ov.serve_from.remove(&c.id).is_some();
             self.overrides = ov;
             self.status = if cleared {
-                format!("{}: pin cleared -- {} serves it by default", c.id, c.current)
+                format!(
+                    "{}: pin cleared -- {} serves it by default",
+                    c.id, c.current
+                )
             } else {
                 format!("{}: {} already serves it, no pin", c.id, c.current)
             };
@@ -4282,7 +4272,11 @@ mod tests {
     }
 
     /// A remote's polled state for the TUI tests: one row per (id, state).
-    fn remote_state(name: &str, status: &str, models: Vec<(&str, &str)>) -> crate::remotes::RemoteState {
+    fn remote_state(
+        name: &str,
+        status: &str,
+        models: Vec<(&str, &str)>,
+    ) -> crate::remotes::RemoteState {
         crate::remotes::RemoteState {
             name: name.into(),
             url: format!("http://{name}:7080"),
@@ -4348,7 +4342,11 @@ mod tests {
         let rows = app.rows();
         let shared: Vec<_> = rows.iter().filter(|r| r.id == "shared").collect();
         assert_eq!(shared.len(), 1);
-        assert_eq!(shared[0].peer.as_deref(), Some("helix"), "the up remote wins");
+        assert_eq!(
+            shared[0].peer.as_deref(),
+            Some("helix"),
+            "the up remote wins"
+        );
         assert_eq!(shared[0].state, "loaded");
     }
 
@@ -4365,7 +4363,9 @@ mod tests {
         // No pin and not local: the first up remote that lists it.
         assert_eq!(app.serve_of("remote-only"), "strix");
         // A pin moves it off local.
-        app.overrides.serve_from.insert("local".into(), "strix".into());
+        app.overrides
+            .serve_from
+            .insert("local".into(), "strix".into());
         assert_eq!(app.serve_of("local"), "strix");
         // servers_for lists the local box first (marked), then the up remotes.
         let servers = app.servers_for("local");
@@ -4621,9 +4621,7 @@ mod tests {
     #[cfg(feature = "huggingface")]
     #[test]
     fn the_hf_download_popup_offers_the_preset_options_and_starts_on_the_recommended() {
-        use crate::model_presets::{
-            self, ModelClass, ModelProfile, Overhead, Preset, Resources,
-        };
+        use crate::model_presets::{self, ModelClass, ModelProfile, Overhead, Preset, Resources};
         let meta = model_presets::GgufMeta {
             arch: "qwen4exp".into(),
             block_count: 40,
@@ -4656,7 +4654,11 @@ mod tests {
             ..Default::default()
         };
         let confirm = HfDownloadConfirm::new(plan);
-        assert_eq!(confirm.kind(), Some("parallel"), "starts on the recommended option");
+        assert_eq!(
+            confirm.kind(),
+            Some("parallel"),
+            "starts on the recommended option"
+        );
         let (title, hint, lines) = hf_confirm_lines(&confirm);
         assert!(title.contains("download Qwen4-35B-A3B-Q4_K_M"));
         assert!(hint.contains("up/down preset"));
@@ -4664,7 +4666,10 @@ mod tests {
         assert!(text.contains("single fast slot"), "{text}");
         assert!(text.contains("parallel slots (6)"), "{text}");
         assert!(text.contains("share the box"), "{text}");
-        assert!(text.contains("▶ parallel slots"), "the cursor marks the selected option: {text}");
+        assert!(
+            text.contains("▶ parallel slots"),
+            "the cursor marks the selected option: {text}"
+        );
         assert!(text.contains("per slot:"), "{text}");
         assert!(text.contains("fits the memory free now"), "{text}");
 
@@ -4685,7 +4690,11 @@ mod tests {
         assert_eq!(fallback.kind(), None);
         let (_, hint, lines) = hf_confirm_lines(&fallback);
         assert_eq!(hint, " enter download · esc keep ");
-        assert!(lines.join("\n").contains("Recommended context: 8192 tokens"));
+        assert!(
+            lines
+                .join("\n")
+                .contains("Recommended context: 8192 tokens")
+        );
         let _ = Preset::base();
     }
 
@@ -4699,10 +4708,17 @@ mod tests {
             ..Default::default()
         };
         let c = local_preset_confirm(&model, &gpu);
-        assert!(c.options.len() >= 2, "advised options even without a read header");
+        assert!(
+            c.options.len() >= 2,
+            "advised options even without a read header"
+        );
         assert!(c.options.iter().any(|o| o.recommended));
         assert_eq!(c.comments.len(), c.options.len());
-        assert!(c.comments[c.sel].contains("los preset: qwen4-local"), "{}", c.comments[c.sel]);
+        assert!(
+            c.comments[c.sel].contains("los preset: qwen4-local"),
+            "{}",
+            c.comments[c.sel]
+        );
         let (title, hint, lines) = preset_confirm_lines(&c);
         assert!(title.contains("preset qwen4-local"));
         assert!(hint.contains("up/down preset"));
@@ -4711,13 +4727,21 @@ mod tests {
             text.contains("single fast slot") && text.contains("parallel slots"),
             "{text}"
         );
-        assert!(text.contains("▶"), "the cursor marks the selected option: {text}");
+        assert!(
+            text.contains("▶"),
+            "the cursor marks the selected option: {text}"
+        );
         // The selected preset's section carries the chosen numbers and the
         // comment records the profile it was computed from.
-        let section = c.options[c.sel].preset.section_text(&c.id, &c.comments[c.sel]);
+        let section = c.options[c.sel]
+            .preset
+            .section_text(&c.id, &c.comments[c.sel]);
         assert!(section.contains("[qwen4-local]"), "{section}");
         assert!(section.contains("np = "), "{section}");
-        assert!(section.starts_with("; los preset: qwen4-local"), "{section}");
+        assert!(
+            section.starts_with("; los preset: qwen4-local"),
+            "{section}"
+        );
     }
 
     #[test]
@@ -4743,10 +4767,7 @@ mod tests {
             phase: "loading".into(),
             started: 100,
         }];
-        assert_eq!(
-            badge_of(&app, &row("m", "loaded"), &other, 130).0,
-            "loaded"
-        );
+        assert_eq!(badge_of(&app, &row("m", "loaded"), &other, 130).0, "loaded");
     }
 
     #[test]
@@ -4849,12 +4870,24 @@ mod tests {
             .iter()
             .find(|(c, _, _)| *c == Cmd::Monitoring)
             .expect("the palette lists the monitoring view");
-        assert!(label.starts_with('\u{1f9ea}'), "the test tube prefixes it: {label}");
+        assert!(
+            label.starts_with('\u{1f9ea}'),
+            "the test tube prefixes it: {label}"
+        );
         assert!(label.contains("monitoring"), "it names the view: {label}");
         assert_eq!(*key, "^M", "the key it promises is the key that works");
-        let at = entries.iter().position(|(c, _, _)| *c == Cmd::Monitoring).unwrap();
-        let plugins_at = entries.iter().position(|(c, _, _)| *c == Cmd::Plugins).unwrap();
-        assert!(at < plugins_at, "above the plugins row, not under it: {at} < {plugins_at}");
+        let at = entries
+            .iter()
+            .position(|(c, _, _)| *c == Cmd::Monitoring)
+            .unwrap();
+        let plugins_at = entries
+            .iter()
+            .position(|(c, _, _)| *c == Cmd::Plugins)
+            .unwrap();
+        assert!(
+            at < plugins_at,
+            "above the plugins row, not under it: {at} < {plugins_at}"
+        );
     }
     #[cfg(feature = "monitoring")]
     #[test]

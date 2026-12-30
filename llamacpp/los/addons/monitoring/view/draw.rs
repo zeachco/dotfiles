@@ -274,7 +274,13 @@ fn draw_tabs(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
         let label = m.name.as_deref().unwrap_or(&m.id);
         let icon = origin_icon(m.client_ip.as_deref());
         let dot = if m.running { "●" } else { " " };
-        let cell = format!(" {} {} {} {}", icon, trunc(label, TAB_W as usize - 6), dot, " ");
+        let cell = format!(
+            " {} {} {} {}",
+            icon,
+            trunc(label, TAB_W as usize - 6),
+            dot,
+            " "
+        );
         let style = if pos == view.selected {
             SEL
         } else {
@@ -300,11 +306,7 @@ fn origin_icon(client_ip: Option<&str>) -> &'static str {
     let Some(ip) = client_ip.and_then(|s| s.parse::<std::net::IpAddr>().ok()) else {
         return " ";
     };
-    if is_local_addr(ip) {
-        "⌂"
-    } else {
-        "◦"
-    }
+    if is_local_addr(ip) { "⌂" } else { "◦" }
 }
 
 /// Whether an address belongs to the local network: loopback (v4 or v6), an
@@ -314,10 +316,7 @@ fn is_local_addr(ip: std::net::IpAddr) -> bool {
     use std::net::IpAddr;
     match ip {
         IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.octets()[0] == 100 // CGNAT 100.64/10, the Tailscale range
+            v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.octets()[0] == 100 // CGNAT 100.64/10, the Tailscale range
         }
         IpAddr::V6(v6) => v6.is_loopback() || v6.is_unicast_link_local() || v6.is_unique_local(),
     }
@@ -798,7 +797,10 @@ fn draw_help(frame: &mut Frame, area: Rect, _view: &mut MonitoringView) {
         ("g / u", "group under a marked parent / ungroup"),
         ("d", "dump the chat to ~/chat-id-<id>.log"),
         ("o", "open the transcript file in an editor"),
-        ("c", "toggle auto-clean: finished chats go one minute after their last chunk"),
+        (
+            "c",
+            "toggle auto-clean: finished chats go one minute after their last chunk",
+        ),
         ("r", "rename by hand"),
         ("R", "ask a local model for a name"),
         ("^S", "the usage dashboard"),

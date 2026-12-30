@@ -245,11 +245,7 @@ pub fn files_summary(plan: &Selection) -> String {
     let mut s = match main {
         0 => "no model file".to_string(),
         1 => "1 file".to_string(),
-        n if plan
-            .files
-            .iter()
-            .any(|f| super::domain::is_shard(&f.path)) =>
-        {
+        n if plan.files.iter().any(|f| super::domain::is_shard(&f.path)) => {
             format!("{n} shards")
         }
         n => format!("{n} files"),
@@ -267,8 +263,8 @@ pub fn file_name(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::domain::FileEntry;
+    use super::*;
 
     #[test]
     fn counts_and_percentages_stay_tight() {
@@ -294,7 +290,10 @@ mod tests {
 
     #[test]
     fn the_context_line_splits_by_the_preset_parallel_count() {
-        assert_eq!(ctx_line(1048576, Some(4)), "1048576 tokens (262144 per slot at np=4)");
+        assert_eq!(
+            ctx_line(1048576, Some(4)),
+            "1048576 tokens (262144 per slot at np=4)"
+        );
         assert_eq!(ctx_line(131072, None), "131072 tokens");
         assert_eq!(ctx_line(131072, Some(1)), "131072 tokens");
     }
@@ -311,11 +310,18 @@ mod tests {
             ..Selection::default()
         };
         assert_eq!(
-            files_summary(&plan(vec![f("m-Q4_K_M-00001-of-00002.gguf"), f("m-Q4_K_M-00002-of-00002.gguf"), f("mmproj-F16.gguf")])),
+            files_summary(&plan(vec![
+                f("m-Q4_K_M-00001-of-00002.gguf"),
+                f("m-Q4_K_M-00002-of-00002.gguf"),
+                f("mmproj-F16.gguf")
+            ])),
             "2 shards + projector"
         );
         assert_eq!(files_summary(&plan(vec![f("m-q4.gguf")])), "1 file");
-        assert_eq!(files_summary(&plan(vec![f("a.gguf"), f("b.gguf")])), "2 files");
+        assert_eq!(
+            files_summary(&plan(vec![f("a.gguf"), f("b.gguf")])),
+            "2 files"
+        );
     }
 
     #[test]
@@ -328,13 +334,18 @@ mod tests {
             ..Job::default()
         };
         let line = job_done_line(&done);
-        assert!(line.contains("downloaded Qwen4-Q4_K_M") && line.contains("1.0 GiB"), "{line}");
+        assert!(
+            line.contains("downloaded Qwen4-Q4_K_M") && line.contains("1.0 GiB"),
+            "{line}"
+        );
         let failed = Job {
             repo: "r/x".into(),
             phase: "failed".into(),
             error: Some("404".into()),
             ..Job::default()
         };
-        assert!(job_done_line(&failed).contains("FAILED") && job_done_line(&failed).contains("404"));
+        assert!(
+            job_done_line(&failed).contains("FAILED") && job_done_line(&failed).contains("404")
+        );
     }
 }

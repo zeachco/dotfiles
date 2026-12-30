@@ -70,7 +70,10 @@ if [ -d "$SRC/src" ]; then
                 if [ -f "$SRC/build-lib.sh" ]; then
                     # shellcheck source=/dev/null
                     . "$SRC/build-lib.sh"
+                    # build-lib.sh reads both (los_try_build runs them).
+                    # shellcheck disable=SC2034
                     CARGO_BIN="$CARGO"
+                    # shellcheck disable=SC2034
                     LOS_MANIFEST="$SRC/Cargo.toml"
                     if los_build_degrading "$(los_default_features)" >&2; then
                         [ -n "$LOS_BUILD_DROPPED" ] &&

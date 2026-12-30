@@ -63,6 +63,7 @@ echo -e "\033[0;34mcheck \033[0mlos daemon..."
 # Which features are attempted lives in build-lib.sh (los_default_features).
 # shellcheck source=build-lib.sh
 . "$SCRIPT_DIR/build-lib.sh"
+# shellcheck disable=SC2034  # build-lib.sh reads it (los_try_build runs it)
 LOS_MANIFEST="$SCRIPT_DIR/Cargo.toml"
 los_build_degrading "$(los_default_features)" || {
   echo -e "\033[0;31mlos: build failed even without addons\033[0m"

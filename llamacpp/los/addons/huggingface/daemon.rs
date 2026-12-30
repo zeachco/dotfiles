@@ -140,12 +140,7 @@ impl HuggingFaceAddon {
         }
         // Join the previous job's thread (it already settled: the active
         // check above passed), so two downloads never overlap.
-        if let Some(t) = self
-            .thread
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
+        if let Some(t) = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = t.join();
         }
         let state = self.state.clone();
@@ -180,12 +175,7 @@ impl HardwareAddon for HuggingFaceAddon {
 
     fn stop(&self) -> Result<(), String> {
         self.cancel.store(true, Ordering::Relaxed);
-        if let Some(t) = self
-            .thread
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
+        if let Some(t) = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = t.join();
         }
         Ok(())
@@ -302,18 +292,20 @@ fn prepare(repo: &str, kind: Option<PresetKind>) -> Result<Prepared, String> {
     let res = Resources::live();
     let overhead = Overhead::default();
     if let Some(head) = first_main_file(&plan)
-        && let Ok(bytes) = curl_range(
-            &domain::file_url(&endpoint(), repo, &head.path),
-            HEAD_RANGE,
-        )
+        && let Ok(bytes) = curl_range(&domain::file_url(&endpoint(), repo, &head.path), HEAD_RANGE)
     {
         let meta = model_presets::gguf::parse_gguf(&bytes);
         if !meta.arch.is_empty() {
             let class = model_presets::models::classify(&meta.arch, plan.total_bytes, res.total);
             let defaults =
                 model_presets::models::defaults_for(&meta.arch, &plan.id, class, res.total);
-            let profile =
-                ModelProfile::build(&plan.id, plan.total_bytes, plan.context_length, &meta, class);
+            let profile = ModelProfile::build(
+                &plan.id,
+                plan.total_bytes,
+                plan.context_length,
+                &meta,
+                class,
+            );
             plan.presets = model_presets::advise(&profile, &defaults, &res, &overhead);
             if let Some(chosen) = model_presets::pick(&plan.presets, kind).cloned() {
                 let comment = model_presets::comment(&profile, &chosen, &overhead);
@@ -353,10 +345,7 @@ fn curl_range(url: &str, range: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!(
-            "huggingface range request failed: {}",
-            err.trim()
-        ));
+        return Err(format!("huggingface range request failed: {}", err.trim()));
     }
     Ok(out.stdout)
 }
@@ -594,10 +583,12 @@ fn register(plan: &Selection, section: &str, replace: bool) -> Vec<String> {
             let path = config::preset_ini();
             std::fs::read_to_string(&path)
                 .map_err(|e| e.to_string())
-                .and_then(|old| match domain::ini_add_section(&old, &plan.id, section) {
-                    Some(new) => write_atomic(&path, &new),
-                    None => Ok(()),
-                })
+                .and_then(
+                    |old| match domain::ini_add_section(&old, &plan.id, section) {
+                        Some(new) => write_atomic(&path, &new),
+                        None => Ok(()),
+                    },
+                )
         };
         if let Err(e) = res {
             warnings.push(format!("preset ini: {e}"));

@@ -507,7 +507,11 @@ impl Store {
         }
         self.status = if done.len() == 1 {
             let chat = &self.chats[done[0]];
-            format!("auto-cleaned {} ({})", chat.id(), chat.finish().unwrap_or_default())
+            format!(
+                "auto-cleaned {} ({})",
+                chat.id(),
+                chat.finish().unwrap_or_default()
+            )
         } else {
             format!("auto-cleaned {} finished chats", done.len())
         };

@@ -113,7 +113,12 @@ mod tests {
     #[test]
     fn the_tweaks_are_the_normalized_ones_from_models_ini() {
         let total = 126 * gb();
-        let q4 = defaults_for("qwen4exp", "Qwen4-35B-A3B-Q4_K_M", ModelClass::Primary, total);
+        let q4 = defaults_for(
+            "qwen4exp",
+            "Qwen4-35B-A3B-Q4_K_M",
+            ModelClass::Primary,
+            total,
+        );
         assert_eq!(q4.slots, Some(6));
         assert_eq!(q4.dry_multiplier, Some(0.8));
         assert_eq!(q4.dry_allowed_length, Some(24));

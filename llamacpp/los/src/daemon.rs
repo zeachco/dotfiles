@@ -19,8 +19,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::util::log;
 use crate::remotes::{Remote, RemotePool, RemoteState};
+use crate::util::log;
 use crate::{
     addons, api, config, fmt, gpu, herdr, hoststats, http, mem, metrics, overrides, proxy, remotes,
     restore, router, state, tts,
@@ -222,8 +222,12 @@ fn poll_remotes(prev: &[RemoteState]) -> Vec<RemoteState> {
             .filter_map(|h| h.join().ok())
             .map(|(name, url, result)| {
                 let (status, models, free_gtt) = match result {
-                    remotes::PollResult::Up { models, free_gtt } => ("up".to_string(), models, free_gtt),
-                    remotes::PollResult::Unsupported => ("unsupported".to_string(), Vec::new(), None),
+                    remotes::PollResult::Up { models, free_gtt } => {
+                        ("up".to_string(), models, free_gtt)
+                    }
+                    remotes::PollResult::Unsupported => {
+                        ("unsupported".to_string(), Vec::new(), None)
+                    }
                     remotes::PollResult::Down(e) => {
                         log(&format!("remote {name} ({url}): down -- {e}"));
                         // Keep the last-known list so the TUI keeps the rows,
@@ -405,7 +409,10 @@ fn tick(d: &Arc<Daemon>) {
     let (mut snap, remote_states) = std::thread::scope(|s| {
         let g = s.spawn(move || gather(&url));
         let p = s.spawn(move || poll_remotes(&prev));
-        (g.join().expect("gather thread"), p.join().unwrap_or_default())
+        (
+            g.join().expect("gather thread"),
+            p.join().unwrap_or_default(),
+        )
     });
     // The shared pool the request path (:7080) reads: one source of truth for
     // who serves a model, so the TUI, /v1/models and the forward target agree.
@@ -903,25 +910,25 @@ fn op_load(d: &Daemon, req: &Value) -> Value {
     // A model a remote box serves: the serving box decides. Load it there --
     // the hub holds no files for it, and its slots are not the remote's, so
     // the local load gate is not taken. The remote los applies its own gate.
-    if let Some(serve) = merged_serve(d, id) {
-        if serve.peer.is_some() {
-            d.op_begin(id, "loading");
-            let result: Result<String, String> = (|| {
-                router::load(&serve.url, id, Duration::from_secs(30))?;
-                router::wait_loaded(&serve.url, id, Duration::from_secs(5))
-            })();
-            d.op_end(id);
-            return match result {
-                Ok(s) => {
-                    log(&format!("op: load {id} on {} -> {s}", serve.label()));
-                    json!({"ok": true, "state": s})
-                }
-                Err(e) => {
-                    log(&format!("op: load {id} on {} FAILED: {e}", serve.label()));
-                    api::error_reply(e)
-                }
-            };
-        }
+    if let Some(serve) = merged_serve(d, id)
+        && serve.peer.is_some()
+    {
+        d.op_begin(id, "loading");
+        let result: Result<String, String> = (|| {
+            router::load(&serve.url, id, Duration::from_secs(30))?;
+            router::wait_loaded(&serve.url, id, Duration::from_secs(5))
+        })();
+        d.op_end(id);
+        return match result {
+            Ok(s) => {
+                log(&format!("op: load {id} on {} -> {s}", serve.label()));
+                json!({"ok": true, "state": s})
+            }
+            Err(e) => {
+                log(&format!("op: load {id} on {} FAILED: {e}", serve.label()));
+                api::error_reply(e)
+            }
+        };
     }
     d.op_begin(id, "loading");
     d.gate.acquire();
@@ -949,22 +956,22 @@ fn op_unload(d: &Daemon, req: &Value) -> Value {
     let id = req.get("model").and_then(|v| v.as_str()).unwrap_or("");
     // A model a remote box serves: unload it there. The hub holds no files for
     // it; the serving box decides.
-    if let Some(serve) = merged_serve(d, id) {
-        if serve.peer.is_some() {
-            d.op_begin(id, "unloading");
-            let result = router::unload(&serve.url, id, Duration::from_secs(30));
-            d.op_end(id);
-            return match result {
-                Ok(()) => {
-                    log(&format!("op: unload {id} on {} -> ok", serve.label()));
-                    api::ok_reply()
-                }
-                Err(e) => {
-                    log(&format!("op: unload {id} on {} FAILED: {e}", serve.label()));
-                    api::error_reply(e)
-                }
-            };
-        }
+    if let Some(serve) = merged_serve(d, id)
+        && serve.peer.is_some()
+    {
+        d.op_begin(id, "unloading");
+        let result = router::unload(&serve.url, id, Duration::from_secs(30));
+        d.op_end(id);
+        return match result {
+            Ok(()) => {
+                log(&format!("op: unload {id} on {} -> ok", serve.label()));
+                api::ok_reply()
+            }
+            Err(e) => {
+                log(&format!("op: unload {id} on {} FAILED: {e}", serve.label()));
+                api::error_reply(e)
+            }
+        };
     }
     d.op_begin(id, "unloading");
     let result = router::unload(&d.url, id, Duration::from_secs(30));

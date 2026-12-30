@@ -8,8 +8,8 @@
 //
 // Run: cargo test --manifest-path llamacpp/los/Cargo.toml --test autorouter
 
-mod harness;
 mod federation;
+mod harness;
 mod limits;
 mod overflow;
 mod routing;

@@ -158,10 +158,10 @@ impl<'a> Reader<'a> {
 /// Size in bytes of a fixed-width GGUF scalar type, or None for string/array.
 fn scalar_size(ty: u32) -> Option<usize> {
     match ty {
-        0..=1 | 7 => Some(1),      // u8, i8, bool
-        2 | 3 => Some(2),          // u16, i16
-        4..=6 => Some(4),          // u32, i32, f32
-        10..=12 => Some(8),        // u64, i64, f64
+        0..=1 | 7 => Some(1), // u8, i8, bool
+        2 | 3 => Some(2),     // u16, i16
+        4..=6 => Some(4),     // u32, i32, f32
+        10..=12 => Some(8),   // u64, i64, f64
         _ => None,
     }
 }
@@ -177,10 +177,22 @@ enum Read {
 /// Read one value of type `ty`, keeping only what the advisor needs.
 fn read_value(r: &mut Reader, ty: u32) -> Read {
     match ty {
-        0 => r.u8().map(|v| Read::Val(Val::Num(v as u64))).unwrap_or(Read::Truncated),
-        2 => r.u16().map(|v| Read::Val(Val::Num(v as u64))).unwrap_or(Read::Truncated),
-        4 => r.u32().map(|v| Read::Val(Val::Num(v as u64))).unwrap_or(Read::Truncated),
-        10 => r.u64().map(|v| Read::Val(Val::Num(v))).unwrap_or(Read::Truncated),
+        0 => r
+            .u8()
+            .map(|v| Read::Val(Val::Num(v as u64)))
+            .unwrap_or(Read::Truncated),
+        2 => r
+            .u16()
+            .map(|v| Read::Val(Val::Num(v as u64)))
+            .unwrap_or(Read::Truncated),
+        4 => r
+            .u32()
+            .map(|v| Read::Val(Val::Num(v as u64)))
+            .unwrap_or(Read::Truncated),
+        10 => r
+            .u64()
+            .map(|v| Read::Val(Val::Num(v)))
+            .unwrap_or(Read::Truncated),
         1 => r
             .u8()
             .map(|v| Read::Val(Val::Num((v as i8).max(0) as u64)))
@@ -243,9 +255,7 @@ fn read_value(r: &mut Reader, ty: u32) -> Read {
                 }
                 Read::Val(Val::Bools { len, trues })
             } else if let Some(sz) = scalar_size(at) {
-                let bytes = usize::try_from(len)
-                    .ok()
-                    .and_then(|n| n.checked_mul(sz));
+                let bytes = usize::try_from(len).ok().and_then(|n| n.checked_mul(sz));
                 match bytes {
                     Some(n) if r.take(n).is_some() => Read::Skip,
                     _ => Read::Truncated,

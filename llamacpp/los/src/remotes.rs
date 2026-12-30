@@ -64,10 +64,10 @@ pub struct Remotes {
 pub fn host_of(url: &str) -> &str {
     let rest = url.strip_prefix("http://").unwrap_or(url);
     let authority = rest.split('/').next().unwrap_or(rest);
-    if let Some(inner) = authority.strip_prefix('[') {
-        if let Some(end) = inner.find(']') {
-            return &inner[..end];
-        }
+    if let Some(inner) = authority.strip_prefix('[')
+        && let Some(end) = inner.find(']')
+    {
+        return &inner[..end];
     }
     authority.split(':').next().unwrap_or(authority)
 }
@@ -278,8 +278,12 @@ pub fn resolve_pool(
     // file order. Down and unsupported remotes contribute nothing.
     let mut names: Vec<&str> = vec![local_name];
     let mut urls: Vec<&str> = vec![local_url];
-    let mut listings: Vec<Vec<(String, PeerModel)>> =
-        vec![local.iter().map(|m| (m.id.clone(), peer_model_of(m))).collect()];
+    let mut listings: Vec<Vec<(String, PeerModel)>> = vec![
+        local
+            .iter()
+            .map(|m| (m.id.clone(), peer_model_of(m)))
+            .collect(),
+    ];
     for r in &pool.remotes {
         if r.status == "up" {
             names.push(&r.name);
@@ -325,7 +329,13 @@ pub fn resolve_pool(
                 hosts
                     .iter()
                     .copied()
-                    .find(|&i| if i == 0 { pin_is_local } else { names[i] == pin })
+                    .find(|&i| {
+                        if i == 0 {
+                            pin_is_local
+                        } else {
+                            names[i] == pin
+                        }
+                    })
                     .unwrap_or(default)
             }
             None => default,
@@ -338,7 +348,11 @@ pub fn resolve_pool(
         out.push(Serve {
             id,
             state: state.state,
-            peer: if chosen == 0 { None } else { Some(names[chosen].to_string()) },
+            peer: if chosen == 0 {
+                None
+            } else {
+                Some(names[chosen].to_string())
+            },
             url: urls[chosen].to_string(),
             architecture: state.architecture,
             context_length: state.context_length,
@@ -463,8 +477,16 @@ mod tests {
 
         let dup = Remotes {
             remotes: vec![
-                Remote { url: "http://a:7080".into(), name: Some("x".into()), enabled: true },
-                Remote { url: "http://b:7080".into(), name: Some("x".into()), enabled: true },
+                Remote {
+                    url: "http://a:7080".into(),
+                    name: Some("x".into()),
+                    enabled: true,
+                },
+                Remote {
+                    url: "http://b:7080".into(),
+                    name: Some("x".into()),
+                    enabled: true,
+                },
             ],
         };
         assert!(validate(&dup, "local").is_err());

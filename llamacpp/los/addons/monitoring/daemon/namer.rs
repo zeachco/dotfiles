@@ -159,14 +159,9 @@ pub(crate) fn run_namer(url: &str, model: &str, prompt: &str) -> Result<String, 
     // The marker keeps the proxy from capturing this request as a chat: the
     // call is internal housekeeping, not a session, and without the marker
     // every naming request would add an unnamed auto-small tab to the view.
-    let resp = http::request_with_headers(
-        "POST",
-        &url,
-        Some(&body),
-        TIMEOUT,
-        &[("X-Los-Namer", "1")],
-    )
-    .map_err(|e| format!("{url}: {e}"))?;
+    let resp =
+        http::request_with_headers("POST", &url, Some(&body), TIMEOUT, &[("X-Los-Namer", "1")])
+            .map_err(|e| format!("{url}: {e}"))?;
     if !resp.ok() {
         return Err(format!("{url}: HTTP {}", resp.status));
     }

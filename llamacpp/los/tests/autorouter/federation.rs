@@ -69,7 +69,10 @@ fn a_remote_model_shows_in_models_with_its_peer() {
     // The peer field names the box that serves it; the local model has none.
     assert_eq!(remote_card["peer"], json!(PEER));
     assert_eq!(remote_card["status"]["value"], json!("loaded"));
-    let local_card = data.iter().find(|m| m["id"] == json!(MAIN)).expect("local card");
+    let local_card = data
+        .iter()
+        .find(|m| m["id"] == json!(MAIN))
+        .expect("local card");
     assert_eq!(local_card["peer"], json!(null));
 }
 
@@ -117,7 +120,11 @@ fn a_tier_member_on_a_remote_box_is_served_from_that_box() {
     let remote = Fake::start();
     remote.set_models(vec![card(REMOTE_MODEL, "loaded")]);
     // auto-fast spans the pool: its only member lives on the remote.
-    let router = hub_with_remote(&local, &remote, Some(("AUTOROUTER_TIER_FAST", REMOTE_MODEL)));
+    let router = hub_with_remote(
+        &local,
+        &remote,
+        Some(("AUTOROUTER_TIER_FAST", REMOTE_MODEL)),
+    );
     wait_for_model(router.port, REMOTE_MODEL);
 
     let resp = http_post(
@@ -183,7 +190,10 @@ fn a_chat_for_an_unloaded_remote_model_loads_it_then_forwards() {
 
 const LOCAL_MODEL: &str = "TestLocal-3B";
 /// The session headers pi's provider sends, forwarded to the serving box.
-const SESSION: &[(&str, &str)] = &[("x-session-affinity", "sess-abc"), ("x-session-id", "sid-1")];
+const SESSION: &[(&str, &str)] = &[
+    ("x-session-affinity", "sess-abc"),
+    ("x-session-id", "sid-1"),
+];
 
 fn chat_body(model: &str) -> String {
     json!({ "model": model, "messages": [{ "role": "user", "content": "hi" }] }).to_string()
@@ -225,7 +235,11 @@ fn session_headers_ride_to_the_serving_box() {
     local.set_models(vec![card(MAIN, "loaded")]);
     let remote = Fake::start();
     remote.set_models(vec![card(REMOTE_MODEL, "loaded")]);
-    let router = hub_with_remote(&local, &remote, Some(("AUTOROUTER_TIER_FAST", REMOTE_MODEL)));
+    let router = hub_with_remote(
+        &local,
+        &remote,
+        Some(("AUTOROUTER_TIER_FAST", REMOTE_MODEL)),
+    );
     wait_for_model(router.port, REMOTE_MODEL);
 
     let resp = http_post_headers(
@@ -249,7 +263,10 @@ fn session_headers_ride_to_the_serving_box() {
         header_of(&headers, "x-session-affinity").as_deref(),
         Some("sess-abc")
     );
-    assert_eq!(header_of(&headers, "x-session-id").as_deref(), Some("sid-1"));
+    assert_eq!(
+        header_of(&headers, "x-session-id").as_deref(),
+        Some("sid-1")
+    );
     // The local box was not involved.
     assert!(local.state.lock().unwrap().last_chat.is_none());
 }
@@ -301,19 +318,21 @@ fn a_session_stays_on_the_box_it_first_landed_on() {
     assert_eq!(resp.status, 200);
     let st = remote.state.lock().unwrap();
     assert_eq!(st.chat_count, 2);
-    assert_eq!(st.last_chat.clone().expect("chat")["model"], json!(REMOTE_MODEL));
+    assert_eq!(
+        st.last_chat.clone().expect("chat")["model"],
+        json!(REMOTE_MODEL)
+    );
     assert_eq!(local.state.lock().unwrap().chat_count, 0);
 
     // A request without a session key has no affinity: preference order picks
     // the local member, and the local box serves it.
-    let resp = http_post(
-        router.port,
-        "/v1/chat/completions",
-        &chat_body("auto-fast"),
-    )
-    .expect("chat");
+    let resp =
+        http_post(router.port, "/v1/chat/completions", &chat_body("auto-fast")).expect("chat");
     assert_eq!(resp.status, 200);
     let st = local.state.lock().unwrap();
     assert_eq!(st.chat_count, 1);
-    assert_eq!(st.last_chat.clone().expect("chat")["model"], json!(LOCAL_MODEL));
+    assert_eq!(
+        st.last_chat.clone().expect("chat")["model"],
+        json!(LOCAL_MODEL)
+    );
 }

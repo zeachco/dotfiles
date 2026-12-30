@@ -31,8 +31,6 @@
 
 set -uo pipefail
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-
 HF="${HF:-https://huggingface.co}"
 MODE=quick
 ROOT=""

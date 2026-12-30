@@ -73,7 +73,10 @@ impl VoiceAddon {
             return api::error_reply("voice speak: no text given");
         }
         let voice = req.get("voice").and_then(|v| v.as_str());
-        let allow_load = req.get("allow_load").and_then(|v| v.as_bool()).unwrap_or(false);
+        let allow_load = req
+            .get("allow_load")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
 
         let daemon_loaded = tts::status().map(|t| t.loaded).unwrap_or(false);
         // Either Kokoro counts as "already spent": the daemon's model, or the
@@ -106,10 +109,16 @@ impl VoiceAddon {
 
         // The system-TTS fallback: used when Kokoro is not loaded and the
         // load is not allowed, or when the Kokoro path just failed.
-        let why = if reasons.is_empty() { None } else { Some(reasons.join("; ")) };
+        let why = if reasons.is_empty() {
+            None
+        } else {
+            Some(reasons.join("; "))
+        };
         match pick_fallback(&on_path) {
             None => api::error_reply(match &why {
-                Some(r) => format!("no TTS available: kokoro failed ({r}) and no say/espeak-ng/espeak on PATH"),
+                Some(r) => format!(
+                    "no TTS available: kokoro failed ({r}) and no say/espeak-ng/espeak on PATH"
+                ),
                 None => "no TTS available: no say/espeak-ng/espeak on PATH".to_string(),
             }),
             Some(bin) => match run_fallback(bin, text) {
@@ -218,7 +227,16 @@ fn speak_request(text: &str, voice: Option<&str>, allow_load: bool) -> String {
 #[cfg(target_os = "linux")]
 fn play_pcm(pcm: &[u8]) -> Result<(), String> {
     let mut child = Command::new("pw-play")
-        .args(["--raw", "--rate", "24000", "--channels", "1", "--format", "f32", "-"])
+        .args([
+            "--raw",
+            "--rate",
+            "24000",
+            "--channels",
+            "1",
+            "--format",
+            "f32",
+            "-",
+        ])
         .stdin(Stdio::piped())
         .spawn()
         .map_err(|e| format!("spawn pw-play: {e}"))?;
@@ -352,13 +370,15 @@ mod native {
     /// queue instead of overlapping.
     pub fn speak(text: &str, voice: Option<&str>) -> Result<(), String> {
         let dir = model_dir().ok_or_else(|| "no Kokoro weights on this box".to_string())?;
-        let mut guard = slot().lock().map_err(|e| format!("kokoro model lock: {e}"))?;
+        let mut guard = slot()
+            .lock()
+            .map_err(|e| format!("kokoro model lock: {e}"))?;
         if guard.is_none() {
             let config = TtsConfig::new(ModelType::Kokoro)
                 .with_model_path(dir.display().to_string())
                 .with_voices_dir(dir.join("voices"));
-            let model = any_tts::load_model(config)
-                .map_err(|e| format!("kokoro load failed: {e}"))?;
+            let model =
+                any_tts::load_model(config).map_err(|e| format!("kokoro load failed: {e}"))?;
             *guard = Some(model);
         }
         let model = guard.as_ref().ok_or("kokoro model vanished")?;
@@ -405,8 +425,7 @@ mod native {
 
     /// The cache root from the environment: $XDG_CACHE_HOME, else ~/.cache.
     fn cache_home(get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-        let dir = get("XDG_CACHE_HOME")
-            .or_else(|| get("HOME").map(|h| format!("{h}/.cache")))?;
+        let dir = get("XDG_CACHE_HOME").or_else(|| get("HOME").map(|h| format!("{h}/.cache")))?;
         Some(PathBuf::from(dir))
     }
 
@@ -490,12 +509,7 @@ mod native {
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect();
-            move |k: &str| {
-                table
-                    .iter()
-                    .find(|(kk, _)| kk == k)
-                    .map(|(_, v)| v.clone())
-            }
+            move |k: &str| table.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.clone())
         }
 
         #[test]
@@ -619,7 +633,9 @@ mod native {
 /// `say` first (macOS), then espeak-ng, then espeak. Pure -- the PATH check
 /// is injected so the tests can drive the selection.
 fn pick_fallback(exists: &dyn Fn(&str) -> bool) -> Option<&'static str> {
-    ["say", "espeak-ng", "espeak"].into_iter().find(|n| exists(n))
+    ["say", "espeak-ng", "espeak"]
+        .into_iter()
+        .find(|n| exists(n))
 }
 
 /// Whether a command is on PATH and executable -- the real PATH check the
@@ -666,8 +682,7 @@ fn resolve_spoke_path(get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     if let Some(dir) = get("XDG_RUNTIME_DIR") {
         return Some(PathBuf::from(dir).join("audio-mode.spoke"));
     }
-    let cache = get("XDG_CACHE_HOME")
-        .or_else(|| get("HOME").map(|h| format!("{h}/.cache")))?;
+    let cache = get("XDG_CACHE_HOME").or_else(|| get("HOME").map(|h| format!("{h}/.cache")))?;
     Some(PathBuf::from(cache).join("voice").join("audio-mode.spoke"))
 }
 
@@ -686,7 +701,10 @@ fn stamp_spoke() {
             // directory may carry looser permissions); the runtime dir is
             // already private per the XDG spec, so only that branch needs it.
             #[cfg(unix)]
-            if std::env::var("XDG_RUNTIME_DIR").unwrap_or_default().is_empty() {
+            if std::env::var("XDG_RUNTIME_DIR")
+                .unwrap_or_default()
+                .is_empty()
+            {
                 let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
             }
         }
@@ -709,12 +727,7 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
-        move |k: &str| {
-            table
-                .iter()
-                .find(|(kk, _)| kk == k)
-                .map(|(_, v)| v.clone())
-        }
+        move |k: &str| table.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.clone())
     }
 
     #[test]
@@ -722,7 +735,10 @@ mod tests {
         let pcm_len = 96000;
         let h = wav_header(pcm_len);
         assert_eq!(&h[0..4], b"RIFF");
-        assert_eq!(u32::from_le_bytes(h[4..8].try_into().unwrap()), 36 + pcm_len as u32);
+        assert_eq!(
+            u32::from_le_bytes(h[4..8].try_into().unwrap()),
+            36 + pcm_len as u32
+        );
         assert_eq!(&h[8..12], b"WAVE");
         assert_eq!(&h[12..16], b"fmt ");
         assert_eq!(u32::from_le_bytes(h[16..20].try_into().unwrap()), 16);
@@ -733,7 +749,10 @@ mod tests {
         assert_eq!(u16::from_le_bytes(h[32..34].try_into().unwrap()), 4);
         assert_eq!(u16::from_le_bytes(h[34..36].try_into().unwrap()), 32);
         assert_eq!(&h[36..40], b"data");
-        assert_eq!(u32::from_le_bytes(h[40..44].try_into().unwrap()), pcm_len as u32);
+        assert_eq!(
+            u32::from_le_bytes(h[40..44].try_into().unwrap()),
+            pcm_len as u32
+        );
     }
 
     #[test]
@@ -766,10 +785,16 @@ mod tests {
             ("XDG_CACHE_HOME", "/home/u/.cache"),
             ("HOME", "/home/u"),
         ]));
-        assert_eq!(p, Some(PathBuf::from("/home/u/.cache/voice/audio-mode.spoke")));
+        assert_eq!(
+            p,
+            Some(PathBuf::from("/home/u/.cache/voice/audio-mode.spoke"))
+        );
         // Unset, no XDG_CACHE_HOME: ~/.cache.
         let p = resolve_spoke_path(&env_from(&[("HOME", "/home/u")]));
-        assert_eq!(p, Some(PathBuf::from("/home/u/.cache/voice/audio-mode.spoke")));
+        assert_eq!(
+            p,
+            Some(PathBuf::from("/home/u/.cache/voice/audio-mode.spoke"))
+        );
         // The AUDIO_MODE_SPOKE override wins over everything.
         let p = resolve_spoke_path(&env_from(&[
             ("AUDIO_MODE_SPOKE", "/tmp/spoke"),

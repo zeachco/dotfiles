@@ -198,8 +198,7 @@ fn handle_conn(sock: &mut TcpStream, state: &Arc<Mutex<FakeState>>) {
                         })
                     })
                     .collect();
-                let out =
-                    json!({ "name": "peer", "up": true, "models": models, "free_gtt": null });
+                let out = json!({ "name": "peer", "up": true, "models": models, "free_gtt": null });
                 return write_json(sock, 200, &out);
             }
             ("GET", "/health") => return write_json(sock, 200, &json!({ "status": "ok" })),
@@ -214,16 +213,15 @@ fn handle_conn(sock: &mut TcpStream, state: &Arc<Mutex<FakeState>>) {
                     .unwrap_or("")
                     .to_string();
                 st.loads.push(parsed);
-                if st.load_residents {
-                    if let Some(c) = st
+                if st.load_residents
+                    && let Some(c) = st
                         .models
                         .iter_mut()
                         .find(|c| c["id"].as_str() == Some(model.as_str()))
-                    {
-                        c["status"]["value"] = json!("loaded");
-                        c["status"]["args"] =
-                            json!(["--port", "9123", "--parallel", "4", "--ctx-size", "65536"]);
-                    }
+                {
+                    c["status"]["value"] = json!("loaded");
+                    c["status"]["args"] =
+                        json!(["--port", "9123", "--parallel", "4", "--ctx-size", "65536"]);
                 }
                 return write_json(sock, 200, &json!({ "status": "ok" }));
             }
@@ -696,7 +694,10 @@ fn request(
     for (k, v) in extra {
         head.push_str(&format!("{k}: {v}\r\n"));
     }
-    head.push_str(&format!("Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()));
+    head.push_str(&format!(
+        "Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    ));
     stream.write_all(head.as_bytes())?;
     stream.flush()?;
     let mut raw = Vec::new();

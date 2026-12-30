@@ -79,7 +79,9 @@ fn models_serves_the_auto_card_mirroring_the_target_plus_tier_cards() {
         .position(|m| m.get("peer").is_some())
         .expect("a concrete card");
     assert!(
-        data[..first_concrete].iter().all(|m| m.get("peer").is_none()),
+        data[..first_concrete]
+            .iter()
+            .all(|m| m.get("peer").is_none()),
         "the alias cards precede the concrete ones"
     );
     // The merged pool's concrete cards: every pooled id, local and remote,
@@ -91,7 +93,10 @@ fn models_serves_the_auto_card_mirroring_the_target_plus_tier_cards() {
             .iter()
             .find(|m| m["id"] == id)
             .unwrap_or_else(|| panic!("{id} card"));
-        assert!(card["peer"].is_null(), "{id} is local (no remote configured)");
+        assert!(
+            card["peer"].is_null(),
+            "{id} is local (no remote configured)"
+        );
         assert!(card["status"].is_object(), "{id} card has a status object");
         assert!(
             card["architecture"].is_object(),

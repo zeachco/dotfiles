@@ -27,8 +27,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::util::log;
 use crate::remotes::{self, RemotePool};
+use crate::util::log;
 use crate::{capture, config, gpu, http, overrides, router, util};
 
 /// How long the router's model list is reused (the node autorouter's
@@ -203,8 +203,7 @@ impl Proxy {
     /// box that does not list the id, the local box wins.
     fn merged_pool(&self, models: &[router::Model]) -> Vec<remotes::Serve> {
         let pool = self.pool.lock().unwrap().clone();
-        let pins: HashMap<String, String> =
-            overrides::read().serve_from.into_iter().collect();
+        let pins: HashMap<String, String> = overrides::read().serve_from.into_iter().collect();
         remotes::resolve_pool(models, &self.upstream, &config::local_name(), &pool, &pins)
     }
 
@@ -542,7 +541,13 @@ fn load_remote_wait(serve: &remotes::Serve) -> Result<(), String> {
 /// The state of `id` on a remote box, read fresh from its /v1/peers. None when
 /// the box does not answer: the caller treats it as "not yet routable".
 fn remote_state(url: &str, id: &str) -> Option<String> {
-    let resp = http::request("GET", &format!("{url}/v1/peers"), None, Duration::from_secs(5)).ok()?;
+    let resp = http::request(
+        "GET",
+        &format!("{url}/v1/peers"),
+        None,
+        Duration::from_secs(5),
+    )
+    .ok()?;
     let v: Value = serde_json::from_str(&resp.body).ok()?;
     v["models"]
         .as_array()?
@@ -560,9 +565,10 @@ fn remote_state(url: &str, id: &str) -> Option<String> {
 /// alias cards, so a harness pointing its base URL at :7080 sees one list,
 /// local and remote together.
 fn concrete_card(serve: &remotes::Serve) -> Value {
-    let architecture = serve.architecture.clone().unwrap_or_else(|| {
-        json!({"input_modalities": ["text"], "output_modalities": ["text"]})
-    });
+    let architecture = serve
+        .architecture
+        .clone()
+        .unwrap_or_else(|| json!({"input_modalities": ["text"], "output_modalities": ["text"]}));
     json!({
         "id": serve.id.clone(),
         "name": serve.id.clone(),
@@ -1227,13 +1233,12 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
     // the monitor. With no subscriber this is one atomic load. The namer marks
     // its own requests (X-Los-Namer): they are internal housekeeping, not a
     // session, so the monitor does not capture them.
-    let mut tee = if capture::should_capture(&req.method, &req.path)
-        && req.header("x-los-namer").is_none()
-    {
-        Some(capture::Tee::new())
-    } else {
-        None
-    };
+    let mut tee =
+        if capture::should_capture(&req.method, &req.path) && req.header("x-los-namer").is_none() {
+            Some(capture::Tee::new())
+        } else {
+            None
+        };
     let parsed: Value = match serde_json::from_slice(&req.body) {
         Ok(v) => v,
         Err(_) => {
@@ -1352,7 +1357,7 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
                     // path (the local router auto-loads), and tiers never load.
                     if serve.peer.is_some()
                         && !router::is_routable(&serve.state)
-                        && let Err(msg) = load_remote_wait(&serve)
+                        && let Err(msg) = load_remote_wait(serve)
                     {
                         write_json(stream, 503, &error_body(&msg, None)).map_err(io_fail)?;
                         return Err(Failed {
@@ -1365,7 +1370,13 @@ fn chat(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, 
                     } else {
                         serve.url.clone()
                     };
-                    (req.body.clone(), None, serve.label(), Some(serve.label()), base)
+                    (
+                        req.body.clone(),
+                        None,
+                        serve.label(),
+                        Some(serve.label()),
+                        base,
+                    )
                 }
                 None => {
                     let msg = format!(

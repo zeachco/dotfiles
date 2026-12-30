@@ -113,7 +113,10 @@ impl Preset {
             if line.is_empty() {
                 continue;
             }
-            let line = line.strip_prefix(';').map(|s| s.trim_start()).unwrap_or(line);
+            let line = line
+                .strip_prefix(';')
+                .map(|s| s.trim_start())
+                .unwrap_or(line);
             out.push_str("; ");
             out.push_str(line);
             out.push('\n');
@@ -301,7 +304,13 @@ impl ModelProfile {
     /// Build the profile from a GGUF header reader (or from an empty meta:
     /// then only the HF context length is known and the KV is estimated from
     /// the weights).
-    pub fn build(id: &str, weights: u64, native_ctx_hint: Option<u64>, meta: &GgufMeta, class: ModelClass) -> ModelProfile {
+    pub fn build(
+        id: &str,
+        weights: u64,
+        native_ctx_hint: Option<u64>,
+        meta: &GgufMeta,
+        class: ModelClass,
+    ) -> ModelProfile {
         let native_ctx = meta.context_length.or(native_ctx_hint).unwrap_or(8192);
         let kv_elems = meta.kv_elems_per_token();
         ModelProfile {
@@ -491,7 +500,13 @@ pub fn estimate(profile: &ModelProfile, preset: &Preset, overhead: &Overhead) ->
 /// the fixed costs come out first (weights, base, state), what is left buys
 /// KV tokens at the pool's per-token cost including the compute percentage.
 /// Capped at the native context and rounded down to a 4096 multiple.
-fn fit_context(profile: &ModelProfile, defaults: &Preset, overhead: &Overhead, budget: u64, slots: u32) -> u64 {
+fn fit_context(
+    profile: &ModelProfile,
+    defaults: &Preset,
+    overhead: &Overhead,
+    budget: u64,
+    slots: u32,
+) -> u64 {
     let cache = overhead.cache_of(defaults);
     let kv_per_token = profile.kv_bytes_per_token(cache) as f64;
     if kv_per_token <= 0.0 {
@@ -539,42 +554,51 @@ pub fn advise(
     let floor = 4096u64.min(profile.native_ctx).max(1);
 
     let mut out: Vec<PresetOption> = Vec::new();
-    let mut push_option = |kind: PresetKind, slots: u32, context: u64, title: String, note: String| {
-        let mut preset = defaults.clone();
-        preset.slots = Some(slots);
-        preset.kv_unified = Some(true);
-        preset.kv_unified_per_slot = None;
-        preset.context = Some(context);
-        if kind == PresetKind::Parallel {
-            let cap = ((context / slots.max(1) as u64) / 4096 * 4096).max(floor);
-            preset.kv_unified_per_slot = Some(cap);
-            preset.context = Some(cap * slots.max(1) as u64);
-        }
-        let (est_bytes, kv_bytes) = estimate(profile, &preset, overhead);
-        let context = preset.context.unwrap_or(context);
-        let per_slot = preset.per_slot();
-        let fits_total = !known || est_bytes <= usable_total;
-        let fits_free = !known || est_bytes <= usable_free;
-        let needs_unload = if fits_free { 0 } else { est_bytes.saturating_sub(usable_free) };
-        let short_bytes = if fits_total { 0 } else { est_bytes.saturating_sub(usable_total) };
-        let recommended = kind == profile.class.preferred();
-        out.push(PresetOption {
-            kind,
-            title,
-            note,
-            preset,
-            context,
-            slots,
-            per_slot,
-            kv_bytes,
-            est_bytes,
-            fits_total,
-            fits_free,
-            needs_unload,
-            short_bytes,
-            recommended,
-        });
-    };
+    let mut push_option =
+        |kind: PresetKind, slots: u32, context: u64, title: String, note: String| {
+            let mut preset = defaults.clone();
+            preset.slots = Some(slots);
+            preset.kv_unified = Some(true);
+            preset.kv_unified_per_slot = None;
+            preset.context = Some(context);
+            if kind == PresetKind::Parallel {
+                let cap = ((context / slots.max(1) as u64) / 4096 * 4096).max(floor);
+                preset.kv_unified_per_slot = Some(cap);
+                preset.context = Some(cap * slots.max(1) as u64);
+            }
+            let (est_bytes, kv_bytes) = estimate(profile, &preset, overhead);
+            let context = preset.context.unwrap_or(context);
+            let per_slot = preset.per_slot();
+            let fits_total = !known || est_bytes <= usable_total;
+            let fits_free = !known || est_bytes <= usable_free;
+            let needs_unload = if fits_free {
+                0
+            } else {
+                est_bytes.saturating_sub(usable_free)
+            };
+            let short_bytes = if fits_total {
+                0
+            } else {
+                est_bytes.saturating_sub(usable_total)
+            };
+            let recommended = kind == profile.class.preferred();
+            out.push(PresetOption {
+                kind,
+                title,
+                note,
+                preset,
+                context,
+                slots,
+                per_slot,
+                kv_bytes,
+                est_bytes,
+                fits_total,
+                fits_free,
+                needs_unload,
+                short_bytes,
+                recommended,
+            });
+        };
 
     let native = profile.native_ctx;
     let capped = |c: u64| -> String {
@@ -620,7 +644,8 @@ pub fn advise(
     // models. A solo model runs alone, so the option would be noise.
     if profile.class != ModelClass::Solo {
         let share_slots = 2u32.min(want_slots.max(1));
-        let share_ctx = fit_context(profile, defaults, overhead, usable_free, share_slots).max(floor);
+        let share_ctx =
+            fit_context(profile, defaults, overhead, usable_free, share_slots).max(floor);
         let (est, _) = {
             let mut p = defaults.clone();
             p.slots = Some(share_slots);
@@ -641,7 +666,10 @@ pub fn advise(
                 capped(share_ctx)
             )
         } else {
-            format!("{share_slots} slots up to {share_ctx} tokens{}; the memory budget is unknown on this box.", capped(share_ctx))
+            format!(
+                "{share_slots} slots up to {share_ctx} tokens{}; the memory budget is unknown on this box.",
+                capped(share_ctx)
+            )
         };
         push_option(
             PresetKind::Share,
@@ -730,8 +758,16 @@ mod tests {
         // 10 attention layers * 2 KV heads * (256 + 256) = 10240 elems/token.
         let p = qwen4_profile();
         assert_eq!(p.kv_elems_per_token, 10240);
-        assert_eq!(p.kv_bytes_per_token(CacheType::F16), 20480, "20 KiB/token at f16");
-        assert_eq!(p.kv_bytes_per_token(CacheType::Q8_0), 10880, "~10.6 KiB/token at q8_0");
+        assert_eq!(
+            p.kv_bytes_per_token(CacheType::F16),
+            20480,
+            "20 KiB/token at f16"
+        );
+        assert_eq!(
+            p.kv_bytes_per_token(CacheType::Q8_0),
+            10880,
+            "~10.6 KiB/token at q8_0"
+        );
     }
 
     #[test]
@@ -744,7 +780,10 @@ mod tests {
         // Overridable: a model or user can switch to f16.
         let mut p = base;
         p.cache_type_k = Some("f16".into());
-        assert_eq!(CacheType::from_name(p.cache_type_k.as_deref()), CacheType::F16);
+        assert_eq!(
+            CacheType::from_name(p.cache_type_k.as_deref()),
+            CacheType::F16
+        );
     }
 
     #[test]
@@ -804,7 +843,10 @@ mod tests {
         };
         let options = advise(&profile, &defaults, &res, &Overhead::default());
         let kinds: Vec<PresetKind> = options.iter().map(|o| o.kind).collect();
-        assert_eq!(kinds, [PresetKind::Single, PresetKind::Parallel, PresetKind::Share]);
+        assert_eq!(
+            kinds,
+            [PresetKind::Single, PresetKind::Parallel, PresetKind::Share]
+        );
 
         // Primary recommends the parallel option.
         let rec = options.iter().find(|o| o.recommended).unwrap();
@@ -839,7 +881,10 @@ mod tests {
             desktop_reserve: 16 * gb(),
         };
         let options = advise(&profile, &defaults, &res, &Overhead::default());
-        let share = options.iter().find(|o| o.kind == PresetKind::Share).unwrap();
+        let share = options
+            .iter()
+            .find(|o| o.kind == PresetKind::Share)
+            .unwrap();
         assert!(!share.fits_free);
         assert!(share.needs_unload > 0, "must name how much to unload");
         assert!(options.iter().any(|o| o.fits_total));
@@ -856,7 +901,13 @@ mod tests {
             value_length: Some(256),
             ..GgufMeta::default()
         };
-        let profile = ModelProfile::build("DeepSeek-V4", 91 * gb(), None, &meta, models::classify("deepseek4", 91 * gb(), 126 * gb()));
+        let profile = ModelProfile::build(
+            "DeepSeek-V4",
+            91 * gb(),
+            None,
+            &meta,
+            models::classify("deepseek4", 91 * gb(), 126 * gb()),
+        );
         assert_eq!(profile.class, ModelClass::Solo);
         let defaults = models::defaults_for("deepseek4", &profile.id, profile.class, 126 * gb());
         let res = Resources {
@@ -879,7 +930,10 @@ mod tests {
             desktop_reserve: 8 * gb(),
         };
         let options = advise(&profile, &defaults, &res, &Overhead::default());
-        assert!(options.iter().all(|o| !o.fits_total), "31 GiB weights cannot fit 24 GiB usable");
+        assert!(
+            options.iter().all(|o| !o.fits_total),
+            "31 GiB weights cannot fit 24 GiB usable"
+        );
         assert!(options[0].short_bytes > 0);
     }
 
@@ -893,9 +947,15 @@ mod tests {
             desktop_reserve: 16 * gb(),
         };
         let options = advise(&profile, &defaults, &res, &Overhead::default());
-        assert_eq!(pick(&options, Some(PresetKind::Single)).unwrap().kind, PresetKind::Single);
+        assert_eq!(
+            pick(&options, Some(PresetKind::Single)).unwrap().kind,
+            PresetKind::Single
+        );
         assert_eq!(pick(&options, None).unwrap().kind, PresetKind::Parallel);
-        assert_eq!(pick(&options, Some(PresetKind::Share)).unwrap().kind, PresetKind::Share);
+        assert_eq!(
+            pick(&options, Some(PresetKind::Share)).unwrap().kind,
+            PresetKind::Share
+        );
     }
 
     #[test]
@@ -921,16 +981,27 @@ mod tests {
         assert!(text.contains("kv-unified-per-slot = 65536\n"));
         assert!(text.contains("dry-multiplier = 0.8\n"));
         assert!(text.contains("sleep-idle-seconds = 1800\n"));
-        assert!(!text.contains("cache-ram"), "unset keys are omitted (they inherit [*])");
+        assert!(
+            !text.contains("cache-ram"),
+            "unset keys are omitted (they inherit [*])"
+        );
         // Two runs on the same input write the same text.
-        assert_eq!(text, preset.section_text("my-model", "los preset: my-model\nline two"));
+        assert_eq!(
+            text,
+            preset.section_text("my-model", "los preset: my-model\nline two")
+        );
     }
 
     #[test]
     fn unknown_resources_still_produce_options_without_fake_fit_claims() {
         let profile = qwen4_profile();
         let defaults = models::defaults_for("qwen4exp", &profile.id, profile.class, 0);
-        let options = advise(&profile, &defaults, &Resources::default(), &Overhead::default());
+        let options = advise(
+            &profile,
+            &defaults,
+            &Resources::default(),
+            &Overhead::default(),
+        );
         assert!(!options.is_empty());
         assert!(options.iter().all(|o| o.fits_total && o.fits_free));
     }

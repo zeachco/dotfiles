@@ -920,7 +920,10 @@ pub fn tts_cmd(args: &[String]) -> i32 {
 pub fn voice_cmd(args: &[String]) -> i32 {
     match args.first().map(|s| s.as_str()) {
         Some("status") => {
-            match call(json!({"op": "voice", "action": "status"}), Duration::from_secs(5)) {
+            match call(
+                json!({"op": "voice", "action": "status"}),
+                Duration::from_secs(5),
+            ) {
                 Ok(v) if api::is_ok(&v) => {
                     let state = match v.get("tts") {
                         None | Some(Value::Null) => "no daemon".to_string(),
@@ -992,7 +995,10 @@ pub fn voice_cmd(args: &[String]) -> i32 {
             0
         }
         _ => {
-            eprintln!("los voice: unknown action {}", args.first().map(|s| s.as_str()).unwrap_or(""));
+            eprintln!(
+                "los voice: unknown action {}",
+                args.first().map(|s| s.as_str()).unwrap_or("")
+            );
             eprintln!("usage: los voice [status|speak TEXT]");
             1
         }
@@ -1423,7 +1429,9 @@ pub fn remotes(_args: &[String]) -> i32 {
     let states: Vec<remotes::RemoteState> =
         snap.as_ref().map(|s| s.remotes.clone()).unwrap_or_default();
     if snap.is_none() {
-        println!("(the daemon did not answer: showing the configured list; `los remote test <name>` checks a peer live)");
+        println!(
+            "(the daemon did not answer: showing the configured list; `los remote test <name>` checks a peer live)"
+        );
     }
     println!("this box: {local}");
     for r in &cfg.remotes {
@@ -1451,7 +1459,11 @@ pub fn remotes(_args: &[String]) -> i32 {
                 }
             }
             None => {
-                let note = if r.enabled { "not polled yet" } else { "disabled" };
+                let note = if r.enabled {
+                    "not polled yet"
+                } else {
+                    "disabled"
+                };
                 println!("  {note}");
             }
         }
@@ -1541,11 +1553,7 @@ fn remote_test(args: &[String]) -> i32 {
         return 1;
     };
     // A configured name resolves through the file; anything else is a URL.
-    let url = match remotes::read()
-        .remotes
-        .iter()
-        .find(|r| r.name() == *target)
-    {
+    let url = match remotes::read().remotes.iter().find(|r| r.name() == *target) {
         Some(r) => r.url.clone(),
         None => target.clone(),
     };
@@ -1561,9 +1569,7 @@ fn remote_test(args: &[String]) -> i32 {
             0
         }
         remotes::PollResult::Unsupported => {
-            println!(
-                "{target} answered, but has no /v1/peers: its los is too old to federate"
-            );
+            println!("{target} answered, but has no /v1/peers: its los is too old to federate");
             1
         }
         remotes::PollResult::Down(e) => {
@@ -1585,7 +1591,9 @@ pub fn serve_from(args: &[String]) -> i32 {
     match args {
         [] => {
             if ov.serve_from.is_empty() {
-                println!("no serve-from pins (this box serves each model it lists, else the first peer that does)");
+                println!(
+                    "no serve-from pins (this box serves each model it lists, else the first peer that does)"
+                );
             } else {
                 for (model, server) in &ov.serve_from {
                     println!("{model} -> {server}");
@@ -1616,11 +1624,7 @@ pub fn serve_from(args: &[String]) -> i32 {
         }
         [model, server] => {
             let local = config::local_name();
-            let peers: Vec<String> = remotes::read()
-                .remotes
-                .iter()
-                .map(|r| r.name())
-                .collect();
+            let peers: Vec<String> = remotes::read().remotes.iter().map(|r| r.name()).collect();
             let ok = server == "local" || server == &local || peers.iter().any(|p| p == server);
             if !ok {
                 eprintln!("los serve-from: '{server}' is not this box or a configured peer");
