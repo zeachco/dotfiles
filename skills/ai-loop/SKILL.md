@@ -11,9 +11,9 @@ description: >
 # ai-loop
 
 `ai-loop` runs pi in a loop on one repository and improves it, pass after
-pass, in a curses TUI. Each pass gets a carte-blanche improvement prompt plus
-the open issue queue. At the commit cap it opens a draft PR and stops. The
-script is `~/dotfiles/bin/ai-loop`; its `--help` is the full manual.
+pass. Each pass gets a carte-blanche improvement prompt plus the open issue
+queue. At the commit cap it opens a draft PR and stops. Run it with `/ai-loop`
+in a pi session (the loop extension) or an opencode session (the loop plugin).
 
 ## When to reach for it
 
@@ -24,29 +24,32 @@ script is `~/dotfiles/bin/ai-loop`; its `--help` is the full manual.
 
 ## Launch
 
-```sh
-ai-loop [--model <ref>] [repo_dir] [directive]
+Open a pi or opencode session on the repo you want to improve, then run:
+
+```
+/ai-loop [--model <ref>] [repo_dir] [directive]
 ```
 
 Arguments are told apart by shape: an existing directory is the repo, any
 other text is the directive. The directive is a short instruction placed ahead
 of the base prompt on every pass, to steer the outcome. `repo_dir` defaults to
-the current one. `--model <ref>` (or `AI_LOOP_MODEL`) pins the model for every
-pass. Inside pi or opencode, `/ai-loop` runs this same loop in the harness
-(pi loop extension, opencode loop plugin: same engine, prompts and log file)
-and takes the same arguments.
+the project directory. `--model <ref>` pins the model for every pass; without
+it each pass uses the worker's own default.
 
 ## Steer a running loop
 
-In the TUI, type a note and press Enter at any time, also while pi runs:
+These commands work while a loop runs, also mid-pass:
 
-- One queued note goes into the next pass as `<USER>...note...</USER>`.
-- Two or more queued notes become plan files in `specs/todo/`, committed as
-  one spec commit. The loop also documents that folder in the repo's
-  AGENTS.md so the agent treats them as approved work.
-- `@<hash>` in a note tags a past commit and resolves to `@<short> (subject)`.
-- `/model <ref>` switches the model for the next pass. `/model` alone shows
-  the current one. A switch never interrupts the running pass.
+- `/loop-note <text>` queues a note for the next pass. One note goes into the
+  next pass as `<USER>...note...</USER>`. Two or more notes become plan files
+  in `specs/todo/`, committed as one spec commit; the loop documents that
+  folder in the repo's AGENTS.md so the agent treats them as approved work.
+  `@<hash>` in a note tags a past commit and resolves to `@<short> (subject)`.
+- `/loop-status` shows the run, the commits, the queued notes, and the log
+  path. The agent reads the same state with the `loop_status` tool.
+- `/loop-pause`, `/loop-resume`, and `/loop-stop` pause, resume, and stop.
+- In pi, `/model <ref>` switches the model for the next pass and never
+  interrupts the running one.
 
 ## What one pass does
 
@@ -56,7 +59,7 @@ In the TUI, type a note and press Enter at any time, also while pi runs:
 2. Build the prompt: issue queue, queued notes, directive, base prompt. Every
    `AI_LOOP_REFACTOR_EVERY_COMMITS` commits it runs a refactor pass instead
    (`/skill:zeachco-refactor-simplify`).
-3. Run pi (cap `AI_LOOP_TIMEOUT`, default 55 minutes), then pause
+3. Run the worker (cap `AI_LOOP_TIMEOUT`, default 55 minutes), then pause
    `AI_LOOP_PAUSE` seconds and start over.
 
 The issue queue is the open issues with status Todo on the repository board,
@@ -67,31 +70,29 @@ loop. No remote, no `gh`, or no auth means no issue list.
 ## Finalize at the cap
 
 At `AI_LOOP_MAX_COMMITS` new commits (default 100) it creates a temp branch,
-pushes it, opens a draft PR against the starting branch, has pi rewrite the
-description as a changelog, runs `/skill:zeachco-code-review` on the PR, and
-returns to the starting branch. A remote and `gh` are required for the PR;
+pushes it, opens a draft PR against the starting branch, has the worker rewrite
+the description as a changelog, runs `/skill:zeachco-code-review` on the PR,
+and returns to the starting branch. A remote and `gh` are required for the PR;
 without them it skips the PR and exits.
 
 ## Knobs
 
 | env | default | meaning |
 | --- | --- | --- |
-| `AI_LOOP_TIMEOUT` | 3300 | seconds per pi run |
-| `AI_LOOP_PAUSE` | 3 | seconds between runs |
+| `AI_LOOP_TIMEOUT` | 3300 | seconds per pass |
+| `AI_LOOP_PAUSE` | 3 | seconds between passes |
 | `AI_LOOP_REFACTOR_EVERY_COMMITS` | 20 | refactor pass every N commits |
 | `AI_LOOP_MAX_COMMITS` | 100 | stop after N new commits |
-| `AI_LOOP_MODEL` | none | model reference for every pass |
-| `AI_LOOP_PLAIN` | 0 | 1 = no TUI, log to stdout only |
+| `LOOP_WORKER` | pi | the child that runs each pass (`pi` or `opencode`) |
 
 ## Logs and stopping
 
 Every log line is appended to
 `${XDG_STATE_HOME:-~/.local/state}/ai-loop/<repo-path-with-underscores>.log`.
-Without a TTY (piped output, cron) the loop falls back to plain logging on
-stdout and that file; notes and the TUI are off. Stop with Ctrl+C or SIGTERM.
-The pi run gets its own process group, so the whole group is killed.
+Stop with `/loop-stop`; the running pass gets its own process group, so the
+whole group is killed.
 
 ## Related
 
-`qa-loop` is the QA sibling: same loop mechanics and TUI, a QA persona, an app
-URL, and a hard GitHub gate. See the `qa-loop` skill.
+`qa-loop` is the QA sibling: same loop mechanics, a QA persona, an app URL,
+and a hard GitHub gate. See the `qa-loop` skill.

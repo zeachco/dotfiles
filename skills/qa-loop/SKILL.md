@@ -10,11 +10,10 @@ description: >
 
 # qa-loop
 
-`qa-loop` runs a QA agent in a loop on one project, in the same TUI as ai-loop.
-It imports `~/dotfiles/bin/ai-loop`, so the loop mechanics, the note steering,
-the tree check, the timeout and the finalize PR are the same code. On top of
-that it runs a QA persona. The script is `~/dotfiles/bin/qa-loop`; its `--help`
-is the full manual.
+`qa-loop` runs a QA agent in a loop on one project. It shares the loop
+mechanics, the note steering, the tree check, the timeout and the finalize PR
+with ai-loop, and adds a QA persona. Run it with `/qa-loop` in a pi session
+(the loop extension) or an opencode session (the loop plugin).
 
 ## When to reach for it
 
@@ -30,20 +29,20 @@ remote, and gh auth. A project without GitHub is not a qa-loop project.
 
 ## Launch
 
-```sh
-qa-loop [--model <ref>] [repo_dir] [url] [directive]
+Open a pi or opencode session on the project, then run:
+
+```
+/qa-loop [--model <ref>] [repo_dir] [url] [directive]
 ```
 
 Arguments are told apart by shape: a directory is the repo, an http(s) URL is
 the app under test, any other text is the directive (several texts are joined).
 The URL is optional. With a URL, every pass is told to open it. Without one,
-the first pass finds out how to run the app (README, package.json, Makefile,
-docker-compose), starts it, and records what it learned in the project skill
-`.agents/skills/run-app/SKILL.md`. Pi discovers that skill on every later pass,
-so later iterations start faster. The loop commits that skill file for you.
-Inside pi or opencode, `/qa-loop` runs this same loop in the harness
-(pi loop extension, opencode loop plugin: same engine, prompts and log file)
-and takes the same arguments.
+the first pass finds out how to run the app (README, package.json,
+Makefile, docker-compose), starts it, and records what it learned in the
+project skill `.agents/skills/run-app/SKILL.md`. Pi discovers that skill on
+every later pass, so later iterations start faster. The loop commits that
+skill file for you.
 
 ## What one pass does
 
@@ -77,19 +76,18 @@ Change code only to fix a listed open issue. Steps 2 to 4 do not touch code.
 
 | env | default | meaning |
 | --- | --- | --- |
-| `QA_LOOP_TIMEOUT` / `AI_LOOP_TIMEOUT` | 3300 | seconds per session |
-| `QA_LOOP_PAUSE` / `AI_LOOP_PAUSE` | 3 | seconds between runs |
+| `QA_LOOP_TIMEOUT` / `AI_LOOP_TIMEOUT` | 3300 | seconds per pass |
+| `QA_LOOP_PAUSE` / `AI_LOOP_PAUSE` | 3 | seconds between passes |
 | `QA_LOOP_MAX_COMMITS` / `AI_LOOP_MAX_COMMITS` | 100 | stop after N commits |
-| `QA_LOOP_MODEL` / `AI_LOOP_MODEL` | none | model reference for every pass |
-| `QA_LOOP_PLAIN` / `AI_LOOP_PLAIN` | 0 | 1 = no TUI, log to stdout only |
+| `LOOP_WORKER` | opencode | the child that runs each pass (`pi` or `opencode`) |
 
 ## Logs and stopping
 
 Every log line is appended to
 `${XDG_STATE_HOME:-~/.local/state}/qa-loop/<repo-path-with-underscores>.log`.
-Same TUI, note steering, and stop (Ctrl+C / SIGTERM) as ai-loop.
+Same note steering and stop (`/loop-stop`) as ai-loop.
 
 ## Related
 
-`ai-loop` is the improvement sibling: same loop mechanics and TUI, a
-carte-blanche improvement persona, and no GitHub gate. See the `ai-loop` skill.
+`ai-loop` is the improvement sibling: same loop mechanics, a carte-blanche
+improvement persona, and no GitHub gate. See the `ai-loop` skill.
