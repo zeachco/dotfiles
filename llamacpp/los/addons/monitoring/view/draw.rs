@@ -132,9 +132,16 @@ fn draw_chats(frame: &mut Frame, area: Rect, view: &mut MonitoringView) {
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(30), Constraint::Percentage(70)])
         .split(rows[3]);
+    // The stats card is 6 rows (4 content lines + borders), or 7 when it also
+    // shows the chat's full title.
+    let card_h = if view.detail.as_ref().is_some_and(|c| c.name.is_some()) {
+        7
+    } else {
+        6
+    };
     let chat_parts = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(6), Constraint::Min(3)])
+        .constraints([Constraint::Length(card_h), Constraint::Min(3)])
         .split(cols[1]);
     // The transcript pane's inner height, for the page step: PgUp/PgDn always
     // move one screenful (the los main list records its height the same way).
