@@ -17,8 +17,9 @@ My dev projects are in ~/dev my OS configs and computer setup is in ~/dotfiles
 # Git commit author
 
 Before creating any authorized new Git commit, load the global `model-commit-author`
-skill. It sets the commit author name to the model, variant, and cost or time used. Applies to OpenCode only; other agents follow their own
-guides unless the user expressly asks for this elsewhere.
+skill. It sets the author name: `Local AI` for work on the local llama.cpp proxy, the
+model and cost or time for cloud models. Applies to OpenCode only; other agents follow
+their own guides unless the user expressly asks for this elsewhere.
 
 # Railway CLI crashes (known, do not re-investigate)
 
