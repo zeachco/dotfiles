@@ -1,43 +1,14 @@
 #!/usr/bin/env bash
 # Clone llama.cpp; platform setup handles builds/services. Models come from los.
 # Run with bash explicitly, including when the user's login shell is zsh.
-
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-. "$SCRIPT_DIR/_hw-gate.sh"
-
-llama_memory_sizes() {
-  local file
-  if is_apple_silicon; then
-    _hw_sysctl hw.memsize
-  elif [[ "$(uname -s)" == Linux ]]; then
-    # Count system RAM only on known unified-memory hardware, not CPU-only hosts.
-    if is_ryzen_ai_max; then
-      awk '/^MemTotal:/ { printf "%.0f\n", $2 * 1024 }' /proc/meminfo
-    fi
-    if command -v nvidia-smi >/dev/null 2>&1; then
-      nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null |
-        awk '$1 ~ /^[0-9]+$/ { printf "%.0f\n", $1 * 1048576 }'
-    fi
-    # AMDGPU reports VRAM in bytes. GTT is pageable host RAM, not extra VRAM.
-    # https://www.kernel.org/doc/html/latest/gpu/amdgpu/driver-misc.html
-    for file in /sys/class/drm/card*/device/mem_info_vram_total; do
-      [[ -r "$file" ]] && cat "$file"
-    done
-  fi
-  return 0
-}
+#
+# No memory gate: any box clones, so small models (classifiers and the like) run
+# on modest hardware. los warns about model size instead -- its huggingface addon
+# fits each model against the live memory budget, and the TUI shows a
+# fits/does-NOT-fit verdict.
 
 clone_llama_cpp() {
   local target="$HOME/dev/llama.cpp"
-  # Decimal 16 GB accommodates memory reserved by GPU drivers on 16 GiB cards.
-  # Require one qualifying device/pool; do not sum unrelated GPUs or CPU RAM.
-  if ! llama_memory_sizes | awk '
-    /^[0-9]+$/ && $1 >= 16000000000 { enough = 1 }
-    END { exit !enough }
-  '; then
-    echo "llama.cpp: skipping clone/downloads (no detected VRAM/unified memory pool >= 16 GB)"
-    return 0
-  fi
 
   if [[ -e "$target" || -L "$target" ]]; then
     echo "llama.cpp: found $target; skipping clone"
