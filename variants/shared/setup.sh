@@ -25,7 +25,15 @@ install fastfetch
 install_pkg ripgrep # binary is rg; install_pkg queries the PM, so the
 # already-installed case is a silent skip instead of a re-run of apt/pacman
 install fd                    # fast find
-install gh                    # github-cli
+# GitHub CLI. The package is `github-cli` on Arch -- there is no `gh` package
+# there, so `pacman -S gh` fails on a fresh box. apt, brew, Termux and NixOS all
+# call it `gh`. `install` keys off the binary name (gh) for the "already there?"
+# check, same two-arg shape as the glab block below.
+if command -v pacman &>/dev/null; then
+  install gh github-cli
+else
+  install gh
+fi
 # Termux packages the GitLab CLI as glab-cli; the binary it ships is still
 # `glab`, so `needs glab` skips it once the package is installed.
 if [[ -n "${TERMUX_VERSION:-}" ]]; then
