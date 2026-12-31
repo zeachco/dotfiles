@@ -116,8 +116,9 @@ pub struct ViewSegment {
 pub struct ViewChat {
     #[serde(default)]
     pub id: String,
+    /// The chat's full title, when the client (or the namer) gave one; the
+    /// stats card shows it. The tab strip only shows an elided version.
     #[serde(default)]
-    #[allow(dead_code)] // staged: unwired (module header)
     pub name: Option<String>,
     #[serde(default)]
     pub model: String,

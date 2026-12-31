@@ -387,24 +387,33 @@ fn fmt_secs(s: u64) -> String {
 }
 
 /// The stats card above the transcript: the metadata block sniff showed —
-/// ID, model, backend, finish state, chunk count.
+/// title, ID, model, backend, finish state, chunk count.
 fn draw_stats(frame: &mut Frame, area: Rect, view: &MonitoringView) {
     let lines = match &view.detail {
         None => vec![Line::from(Span::styled(" no chat selected", DIM))],
-        Some(chat) => vec![
-            Line::from(vec![
+        Some(chat) => {
+            let mut lines = Vec::new();
+            // The chat's full title, when the client (or the namer) gave one:
+            // the tab strip only shows an elided version of it.
+            if let Some(name) = chat.name.as_deref() {
+                lines.push(Line::from(vec![
+                    Span::styled("Title:  ", DIM),
+                    Span::styled(name.to_string(), Style::default()),
+                ]));
+            }
+            lines.push(Line::from(vec![
                 Span::styled("ID:     ", DIM),
                 Span::styled(trunc(&chat.id, 60), Style::default()),
-            ]),
-            Line::from(vec![
+            ]));
+            lines.push(Line::from(vec![
                 Span::styled("Model:  ", DIM),
                 Span::styled(chat.model.clone(), Style::default()),
                 Span::styled(
                     format!("  Backend: {}", chat.backend.as_deref().unwrap_or("?")),
                     DIM,
                 ),
-            ]),
-            Line::from(vec![
+            ]));
+            lines.push(Line::from(vec![
                 Span::styled("Client: ", DIM),
                 Span::styled(
                     chat.client_ip.clone().unwrap_or_else(|| "?".into()),
@@ -414,8 +423,8 @@ fn draw_stats(frame: &mut Frame, area: Rect, view: &MonitoringView) {
                     format!("  Forward: {}", chat.redirect.as_deref().unwrap_or("?")),
                     DIM,
                 ),
-            ]),
-            Line::from(vec![
+            ]));
+            lines.push(Line::from(vec![
                 Span::styled("Finish: ", DIM),
                 Span::styled(
                     chat.finish.as_deref().unwrap_or("streaming").to_string(),
@@ -426,8 +435,9 @@ fn draw_stats(frame: &mut Frame, area: Rect, view: &MonitoringView) {
                     },
                 ),
                 Span::styled(format!("  Chunks: {}", chat.chunks), DIM),
-            ]),
-        ],
+            ]));
+            lines
+        }
     };
     frame.render_widget(
         Paragraph::new(lines).block(Block::default().borders(Borders::ALL).border_style(DIM)),
@@ -942,6 +952,18 @@ mod tests {
         assert!(s.contains("Qwen3"), "the model: {s}");
         assert!(s.contains("Chunks: 2611"), "the chunk count: {s}");
         assert!(s.contains("stop"), "the finish state: {s}");
+    }
+
+    #[test]
+    fn the_stats_card_shows_the_full_title() {
+        let mut v = fixture();
+        let s = screen(&mut v, 160, 30);
+        assert!(s.contains("Title:  first chat"), "the full title: {s}");
+        // Without a name the card shows no title line.
+        let mut v = fixture();
+        v.detail.as_mut().unwrap().name = None;
+        let s = screen(&mut v, 160, 30);
+        assert!(!s.contains("Title:"), "no title line without a name: {s}");
     }
 
     #[test]
