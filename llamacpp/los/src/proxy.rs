@@ -508,13 +508,22 @@ fn alias_card(decision: &Decision, id: &str, upstream: &str, config_value: &Valu
 fn load_remote_wait(serve: &remotes::Serve) -> Result<(), String> {
     let body = json!({"model": serve.id}).to_string();
     // A non-2xx is NOT an error: an already-loading or already-resident model
-    // still ends up loaded.
-    let _ = http::request(
+    // still ends up loaded. A 403 IS: the serving box's load gate refused the
+    // load (not resident there, not a favorite), and waiting cannot change
+    // that -- fail at once instead of polling to the deadline.
+    if let Ok(resp) = http::request(
         "POST",
         &format!("{}/models/load", serve.url),
         Some(&body),
         Duration::from_secs(10),
-    );
+    ) && resp.status == 403
+    {
+        let refused = serde_json::from_str::<Value>(&resp.body)
+            .ok()
+            .and_then(|v| v["error"]["message"].as_str().map(String::from))
+            .unwrap_or_else(|| format!("{}: load refused on {}", serve.id, serve.label()));
+        return Err(refused);
+    }
     let deadline = Instant::now() + LOAD_WAIT;
     while Instant::now() < deadline {
         std::thread::sleep(LOAD_POLL);
@@ -1775,10 +1784,13 @@ fn overflow_chat(
 
 // ---- the model load handler -------------------------------------------------------------
 
-/// POST /models/load: a concrete id is a pure pass-through to the router; a
-/// tier never loads (it names the members to load by hand); `auto` reports the
-/// resident target or loads the effective default and says so (the harness
-/// self-heal calls this).
+/// POST /models/load: a concrete id passes through to the router only when the
+/// model is already held (loaded, sleeping, or loading -- the load is a
+/// no-op then) or is starred in los; any other load is refused, so a client
+/// cannot pull weights in on its own (the "a server loads qwen3.8" case).
+/// A tier never loads (it names the members to load by hand); `auto` reports
+/// the resident target or loads the effective default and says so (the
+/// harness self-heal calls this).
 fn model_load(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<String, Failed> {
     let parsed: Value = serde_json::from_slice(&req.body).unwrap_or_else(|_| json!({}));
     let id = parsed
@@ -1787,6 +1799,25 @@ fn model_load(stream: &mut TcpStream, proxy: &Proxy, req: &Request) -> Result<St
         .unwrap_or("auto")
         .to_string();
     if id != "auto" && !config::tiers().iter().any(|(a, _)| *a == id) {
+        // The load gate: an id the router knows but does not hold may load
+        // only when it is a los favorite. An id no box lists passes through,
+        // and the router answers its 404 as before.
+        let pool = proxy.merged_pool(&proxy.models(false));
+        if let Some(serve) = pool.iter().find(|s| s.id == id)
+            && !router::is_routable(&serve.state)
+            && serve.state != "loading"
+            && !overrides::read().favorites.iter().any(|f| f == &id)
+        {
+            let msg = format!(
+                "load refused: '{id}' is not loaded and not a los favorite; \
+                 load it by hand (los load {id}) or star it in los"
+            );
+            write_json(stream, 403, &error_body(&msg, Some("load_refused"))).map_err(io_fail)?;
+            return Err(Failed {
+                status: 403,
+                note: format!("load refused {id}"),
+            });
+        }
         let mut up = forward(proxy, req, "/models/load", &req.body)?;
         let status = up.status;
         raw_response(stream, &mut up, None, None).map_err(io_fail)?;

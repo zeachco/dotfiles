@@ -244,3 +244,87 @@ fn health_reports_the_upstream_as_healthy() {
     assert_eq!(body["upstream_healthy"], true);
     assert_eq!(body["upstream"], format!("http://127.0.0.1:{}", fake.port));
 }
+
+// ---- POST /models/load: the load gate -----------------------------------------------
+//
+// A client asking for a load may not pull weights in: only a model the box
+// already holds (loaded, sleeping, or loading) or one starred in los may
+// load. Everything else is refused with 403 load_refused, and the user loads
+// by hand (los load <id>) or stars the model in the TUI.
+
+#[test]
+fn a_load_for_an_unloaded_model_that_is_not_a_favorite_is_refused() {
+    let (fake, router) = setup();
+    let r = http_post(
+        router.port,
+        "/models/load",
+        &json!({ "model": FAST }).to_string(),
+    )
+    .expect("load");
+    assert_eq!(r.status, 403);
+    assert_eq!(r.json()["error"]["code"], "load_refused");
+    assert!(
+        r.json()["error"]["message"]
+            .as_str()
+            .expect("message")
+            .contains("not loaded and not a los favorite")
+    );
+    // Nothing reached the router: no weights pulled in.
+    assert!(fake.state.lock().unwrap().loads.is_empty());
+}
+
+#[test]
+fn a_load_for_a_favorite_model_passes_through() {
+    let (fake, router) = setup();
+    // Star FAST in the los overrides file; the daemon reads it per request,
+    // so the star lands on the very next one.
+    std::fs::write(
+        router.overrides_file(),
+        json!({ "favorites": [FAST] }).to_string(),
+    )
+    .expect("write overrides");
+    let r = http_post(
+        router.port,
+        "/models/load",
+        &json!({ "model": FAST }).to_string(),
+    )
+    .expect("load");
+    assert_eq!(r.status, 200);
+    let loads = fake.state.lock().unwrap().loads.clone();
+    assert_eq!(loads.len(), 1);
+    assert_eq!(loads[0]["model"], FAST);
+}
+
+#[test]
+fn a_load_for_a_resident_model_passes_through() {
+    let (fake, router) = setup();
+    // MAIN is loaded in setup(): the router answers such a load as a no-op,
+    // so the gate lets it through without a star.
+    let r = http_post(
+        router.port,
+        "/models/load",
+        &json!({ "model": MAIN }).to_string(),
+    )
+    .expect("load");
+    assert_eq!(r.status, 200);
+    let loads = fake.state.lock().unwrap().loads.clone();
+    assert_eq!(loads.len(), 1);
+    assert_eq!(loads[0]["model"], MAIN);
+}
+
+#[test]
+fn a_load_for_an_unknown_model_still_reaches_the_router() {
+    let (fake, router) = setup();
+    // The gate only binds ids the pool knows; an unknown id passes through
+    // and the box answers it as before (the real router's 404; the fake
+    // answers ok).
+    let _r = http_post(
+        router.port,
+        "/models/load",
+        &json!({ "model": "no-such-model" }).to_string(),
+    )
+    .expect("load");
+    let loads = fake.state.lock().unwrap().loads.clone();
+    assert_eq!(loads.len(), 1);
+    assert_eq!(loads[0]["model"], "no-such-model");
+}

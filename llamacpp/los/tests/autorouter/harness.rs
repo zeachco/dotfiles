@@ -529,6 +529,13 @@ impl Router {
     pub fn output(&self) -> String {
         self.output.lock().unwrap().clone()
     }
+
+    /// The overrides file the daemon reads per request (the TUI writes it).
+    /// Tests seed it -- e.g. a favorites list -- before the request that
+    /// reads it.
+    pub fn overrides_file(&self) -> PathBuf {
+        self.tmp.join("overrides.json")
+    }
 }
 
 impl Drop for Router {
