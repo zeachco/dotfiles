@@ -20,6 +20,13 @@ One llama.cpp serves the whole box with a fixed number of request slots (4). It 
 - If a `subagent` call comes back blocked: `slot_wait(seconds=600)` and retry, do the work in this session, or ask the user before sending the child to a cloud model. Do not repeat the blocked call unchanged.
 - Other tools that run local agents (opencode, work-agent, scripts) must claim a lease at `localhost:7080/v1/slots` (`claim`, `renew` every 30 s, `release`).
 
+# Communication style
+
+Keep replies short, concise, and minimal.
+Lead with the answer or the next action.
+Give details only when they change what the user must do.
+No recap of work already done, unless asked.
+
 # Writing style
 
 The user is not a native English speaker. Write every reply, document, comment, commit
