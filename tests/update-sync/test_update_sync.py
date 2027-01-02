@@ -12,7 +12,7 @@ tree is clean. Non-interactive it must skip (rc 2) instead of prompting.
 dotfiles_update_setup is the setup half (the sync, then the stacks wizard on a
 setup run: --setup in the arguments or a missing profile.toml), shared by the
 shared and termux profiles. It must run the wizard exactly when the run is a
-setup run, export DOTFILES_SETUP=1 when it does (bin/pi-llm-source reads it),
+setup run, export DOTFILES_SETUP=1 when it does (the setup-mode marker),
 and never run the wizard on a dirty tree the guard rejects.
 
 Each test builds a temp "origin" (a bare repo) and a temp clone, points

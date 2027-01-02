@@ -71,6 +71,14 @@ fi
 # 2.5.1+cpu stops at cp312 and Arch ships only the current Python, hence mise/uv.
 # Omarchy ships mise; every other OS gets it from its package manager here.
 install mise
+# The rust toolchain: los (llamacpp/los) is a Rust daemon and every box builds it
+# below, so cargo is a setup dependency here, not a dev afterthought. Arch,
+# Homebrew and Termux ship it as `rust`; apt and NixOS as `cargo`.
+if command -v pacman &>/dev/null || command -v brew &>/dev/null || [[ -n "${TERMUX_VERSION:-}" ]]; then
+  install cargo rust
+else
+  install cargo
+fi
 KOKORO_VENV="$HOME/.local/share/kokoro-tts"
 # Kokoro is a profile.toml stack (see bin/dotfiles-stack). A box that never answered
 # the wizard and has no venv yet waits for the answer -- the torch wheels are ~200 MB
@@ -194,6 +202,107 @@ git -C "$DOT_DIR" config --remove-section filter.herdr-theme 2>/dev/null || true
 seed_file "$DOT_DIR/configs/opencode/.config/opencode/opencode.seed.json" \
   "$DOT_DIR/configs/opencode/.config/opencode/opencode.json" \
   "opencode.json (run 'llamacpp-sync' to fill in the models)"
+
+# ---- the los daemon, on every box ----------------------------------------------------
+# los serves the request path on :7080 (the `auto` alias, the tiers, the slot
+# leases) and federates with other los boxes (remotes.json, `los remote add`):
+# the clients on this box point at the daemon here, and the daemon forwards a
+# request for a remote model to the box that serves it. So every box builds it,
+# not only the local-model ones -- the hardware gate stays on the llama.cpp
+# router build (llamacpp/<variant>/setup.sh), which is the expensive part.
+# Termux keeps its own build (llamacpp/termux/setup.sh): no systemd there.
+if [[ -z "${TERMUX_VERSION:-}" ]]; then
+  bash "$DOT_DIR/llamacpp/los/setup.sh" ||
+    echo -e "${FAIL}los daemon install failed${NORM}"
+
+  # ---- one-time migration of the old pi-llm-source answer ---------------------------
+  # The local/remote/both wizard (bin/pi-llm-source) is gone: los owns the
+  # alternate servers now. A box that still carries ~/.pi/agent/llm-source.conf
+  # gets migrated here: its remote URL becomes a los federation remote, the
+  # clients re-point at the local daemon, and the conf is removed. All-or-
+  # nothing: a box whose :7080 does not answer keeps the conf and retries on the
+  # next run, rather than re-pointing clients at a daemon that is not there.
+  migrate_llm_source() {
+    local conf="$HOME/.pi/agent/llm-source.conf"
+    [[ -f "$conf" ]] || return 0
+    if ! curl -fsS --max-time 5 http://127.0.0.1:7080/v1/models >/dev/null 2>&1; then
+      echo -e "${WARN}llm${NORM} the local los daemon is not answering on :7080; keeping llm-source.conf to migrate on a later run${NORM}"
+      return 0
+    fi
+    local mode url
+    mode="$(sed -n 's/^mode=//p' "$conf" | head -n1)"
+    url="$(sed -n 's/^url=//p' "$conf" | head -n1)"
+
+    # remote/both: the old answer becomes a federation remote of the local daemon.
+    if [[ "$mode" == remote || "$mode" == both ]] && [[ -n "$url" ]]; then
+      local los="$HOME/.local/bin/los"
+      if [[ -x "$los" ]]; then
+        "$los" remote add "$url" ||
+          echo -e "${WARN}llm${NORM} los remote add $url failed; add it by hand: los remote add $url${NORM}"
+      else
+        echo -e "${WARN}llm${NORM} los is not installed; add the old remote by hand: los remote add $url${NORM}"
+      fi
+    fi
+
+    # pi: the local providers come back from the seed (existing tuning kept,
+    # baseUrl re-pointed), llamacpp-remote goes, and a startup pick on the
+    # removed provider falls back to the auto alias.
+    local pi_models="$HOME/.pi/agent/models.json"
+    local pi_seed="$DOT_DIR/configs/pi/.pi/agent/models.seed.json"
+    local pi_settings="$HOME/.pi/agent/settings.json"
+    local tmp
+    if [[ -f "$pi_models" && -f "$pi_seed" ]] && jq empty "$pi_models" 2>/dev/null; then
+      tmp="$(mktemp)"
+      if jq --slurpfile seed "$pi_seed" '
+        (.providers // {}) as $p
+        | .providers = (
+            ($p + {
+              llamacpp: (($p.llamacpp // $seed[0].providers.llamacpp) | .baseUrl = "http://127.0.0.1:7080/v1"),
+              "llamacpp-auto": (($p["llamacpp-auto"] // $seed[0].providers["llamacpp-auto"]) | .baseUrl = "http://127.0.0.1:7080/v1")
+            }) | del(."llamacpp-remote")
+          )
+      ' "$pi_models" >"$tmp"; then
+        cat "$tmp" >"$pi_models"
+        echo -e "${INFO}llm${NORM} pi: llamacpp providers -> the local los daemon"
+      fi
+      rm -f "$tmp"
+    fi
+    if [[ -f "$pi_settings" ]] && jq empty "$pi_settings" 2>/dev/null &&
+      [[ "$(jq -r '.defaultProvider // ""' "$pi_settings")" == llamacpp-remote ]]; then
+      tmp="$(mktemp)"
+      if jq '.defaultProvider = "llamacpp-auto" | .defaultModel = "auto"' "$pi_settings" >"$tmp"; then
+        cat "$tmp" >"$pi_settings"
+        echo -e "${INFO}llm${NORM} pi: default model -> llamacpp-auto/auto"
+      fi
+      rm -f "$tmp"
+    fi
+
+    # opencode: provider.llamacpp re-points at the local daemon, so the model
+    # refs (llamacpp/<id>) stay valid; a llamacpp-remote provider goes. The
+    # live file is JSONC and hand-maintained: when it does not parse, leave it
+    # and say what to edit by hand.
+    local oc="$HOME/.config/opencode/opencode.json"
+    if [[ -f "$oc" ]] && jq empty "$oc" 2>/dev/null; then
+      tmp="$(mktemp)"
+      if jq '
+        if (.provider.llamacpp.options.baseURL? // null) != null then
+          .provider.llamacpp.options.baseURL = "http://127.0.0.1:7080/v1"
+        else . end |
+        .provider |= del(."llamacpp-remote")
+      ' "$oc" >"$tmp"; then
+        cat "$tmp" >"$oc"
+        echo -e "${INFO}llm${NORM} opencode: llamacpp -> the local los daemon"
+      fi
+      rm -f "$tmp"
+    else
+      echo -e "${WARN}llm${NORM} opencode.json does not parse; set provider.llamacpp.options.baseURL to http://127.0.0.1:7080/v1 by hand${NORM}"
+    fi
+
+    rm -f "$conf"
+    echo -e "${INFO}llm${NORM} migrated the old pi-llm-source answer; llm-source.conf is gone"
+  }
+  migrate_llm_source
+fi
 
 # Claude Code reads a single settings.json too, and three of its keys are machine
 # state: "theme" (bin/theme-switch flips it with the terminal theme), "hooks"

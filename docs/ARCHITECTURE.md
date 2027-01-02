@@ -150,24 +150,29 @@ git — the same remedy as herdr's config.
 
 pi's `settings.json` is tracked (it declares the packages pi loads) except for the same
 one kind of key: `defaultProvider`/`defaultModel` are the startup `/model` pick, and it
-differs per box — the Mac's own router does not serve the model a Mac should open on, so a
-Mac defaults to the Strix Halo box through the `llamacpp-remote` provider while the LLM box
-defaults to its own `llamacpp`. `pi_set_default_model <provider> <model>` (utils.sh) writes
+differs per box — the rpi3 board and the phone default to the LLM box through the
+`llamacpp-remote` provider while a workstation defaults to its own los daemon
+(`llamacpp-auto`/`auto`). `pi_set_default_model <provider> <model>` (utils.sh) writes
 the pair, each variant's setup calls it on every run, and `filter.pi-settings` strips the
 two keys in git, so neither box shows a diff for the other's choice. A fresh clone has no
 default until its variant setup runs.
 
-**Which llama.cpp server the agents use is a per-machine choice**, not a per-variant one.
-`setup.sh` asks once, in the visible pane (also before Herdr opens the job workspaces), and
-`bin/pi-llm-source` stores the answer in `~/.pi/agent/llm-source.conf` (`mode=local|remote|both`,
-`url=…` unless local). Remote mode points pi's `llamacpp-remote` provider and opencode's
-`llamacpp` provider at the given `host:port`, fetches that box's `GET /v1/models`, keeps the
-per-model tuning already in `models.json` or `models.seed.json`, and removes the local
-`llamacpp*` providers so `/model` lists only what the box can serve. Mode `both` keeps the local providers and adds the remote box beside them (pi `llamacpp-remote`,
-opencode `llamacpp-remote`) without touching the startup model. A later
-`setup.sh` run re-applies the same file (and the pi extension `llamacpp-discover.ts` reads it
-too, so it never re-registers a local router on a remote-mode box). A box with no
-`llm-source.conf` keeps the legacy per-variant config.
+**Which llama.cpp server the agents use is baked in: every box runs the los
+daemon, and the clients point at it.** The shared profile
+(`variants/shared/setup.sh`) builds `llamacpp/los` on every box (the rust
+toolchain comes from the package manager with it), so each machine serves the
+request path on :7080 — the `auto` alias, the tiers, the slot leases — and
+federates with other los boxes (`remotes.json`, `los remote add <url>`): the
+daemon merges every box's models into one pool and forwards a request for a
+remote model to the box that serves it. The clients point at the local daemon
+(the seed's `llamacpp` and `llamacpp-auto` providers); a box with no local
+llama.cpp simply serves what its remotes serve. The old per-machine wizard
+(`bin/pi-llm-source`, `~/.pi/agent/llm-source.conf`) is gone; a box that still
+carries the conf gets migrated on the next setup run: its remote URL becomes a
+los federation remote and the clients re-point at the local daemon. The
+llama.cpp router build stays behind the hardware gate
+(`llamacpp/shared/_hw-gate.sh`) — the expensive part is only on the
+local-model boxes.
 
 ## Shell profiles
 

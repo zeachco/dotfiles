@@ -74,11 +74,10 @@ fi
 bash "$SCRIPT_DIR/install.sh" ||
   echo -e "${FAIL}llama router install failed${NORM}"
 
-# The los daemon (specs/los.md): build + install the binary and its launchd agent,
-# and retire the old node auto router agent when it finds it installed. The daemon
-# serves the `auto` alias and the request path on :7080 now.
-bash "$SCRIPT_DIR/../los/setup.sh" ||
-  echo -e "${FAIL}los daemon install failed${NORM}"
+# The los daemon (specs/los.md) is built and installed by the shared profile
+# (variants/shared/setup.sh) on every box: it serves the `auto` alias and the
+# request path on :7080 and federates with other los boxes, so it runs on the
+# client boxes too. The hardware gate stays on the llama.cpp build only.
 
 # Models are not fetched here: the router does not need any to start, and los's
 # huggingface addon downloads them on demand (TUI model filter -> HuggingFace).

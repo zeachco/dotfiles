@@ -52,14 +52,13 @@ fi
 # unreachable the client keeps its existing models, and a later llamacpp-sync fills in
 # whatever the router serves.
 #
-# setup.sh already asked which box this phone uses (bin/pi-llm-source) and applies that
-# answer after this variant. When the answer exists it wins: these defaults are only
-# the fallback for a run with no answer (no terminal, or the question was skipped).
-llm_source_conf="$HOME/.pi/agent/llm-source.conf"
+# The phone runs its own los (llamacpp/termux/setup.sh builds it), but the clients
+# stay on the LAN box: the phone serves only small models. Point the phone's los at
+# the LAN box with `los remote add` when the phone should federate instead.
 LLM_BOX_URL="http://10.0.0.215:7070/v1"
 
 pi_models="$DOT_DIR/configs/pi/.pi/agent/models.json"
-if [[ ! -f "$llm_source_conf" ]] && [[ -f "$pi_models" ]] && jq -e '.providers["llamacpp-remote"]' "$pi_models" >/dev/null 2>&1; then
+if [[ -f "$pi_models" ]] && jq -e '.providers["llamacpp-remote"]' "$pi_models" >/dev/null 2>&1; then
   if [[ "$(jq -r '.providers["llamacpp-remote"].baseUrl // empty' "$pi_models")" != "$LLM_BOX_URL" ]]; then
     tmp="$(mktemp)"
     if jq --arg url "$LLM_BOX_URL" '.providers["llamacpp-remote"].baseUrl = $url' \
@@ -71,11 +70,11 @@ if [[ ! -f "$llm_source_conf" ]] && [[ -f "$pi_models" ]] && jq -e '.providers["
   fi
 fi
 
-# opencode's provider for the same box is named `llamacpp` in its seed (the Mac's
-# remote), so the phone gets the same re-point there; its default model is already
+# opencode's llamacpp provider is seeded pointing at the local los daemon, so the
+# phone re-points it at the LAN box too; its default model is already
 # llamacpp/qwen3.8.
 opencode_json="$DOT_DIR/configs/opencode/.config/opencode/opencode.json"
-if [[ ! -f "$llm_source_conf" ]] && [[ -f "$opencode_json" ]] && jq -e '.provider["llamacpp"].options' "$opencode_json" >/dev/null 2>&1; then
+if [[ -f "$opencode_json" ]] && jq -e '.provider["llamacpp"].options' "$opencode_json" >/dev/null 2>&1; then
   if [[ "$(jq -r '.provider["llamacpp"].options.baseURL // empty' "$opencode_json")" != "$LLM_BOX_URL" ]]; then
     tmp="$(mktemp)"
     if jq --arg url "$LLM_BOX_URL" '.provider["llamacpp"].options.baseURL = $url' \
@@ -90,9 +89,7 @@ fi
 # pi opens on the box's Qwen3.8 27B. The auto alias (llamacpp-auto/auto) runs on
 # :7080, which the box binds to loopback only, so the phone cannot use it: qwen3.8 is
 # the model the :7070 router serves that the phone should open on.
-if [[ ! -f "$llm_source_conf" ]]; then
-  pi_set_default_model llamacpp-remote qwen3.8
-fi
+pi_set_default_model llamacpp-remote qwen3.8
 
 # herdr: the official release binaries are static non-PIE Linux ELF files and
 # Android refuses to execute them from app storage; building libghostty-vt on

@@ -20,7 +20,7 @@ sudo apt-get update -y
 install git
 install curl
 install wget
-install jq # pi-llm-source and the pi package installer need it
+install jq # the pi package installer and the provider re-point below need it
 install tree
 install htop
 install_pkg ripgrep # binary is rg; the Debian package is named ripgrep
@@ -90,12 +90,27 @@ if [[ "$(printf '%s\n%s\n' "$nvim_cur" "$NVIM_MIN_VER" | sort -V | head -n1)" !=
 fi
 stow_link nvim
 
-# opencode: same seed-then-stow shape as pi. The seed's llamacpp provider already
-# points at the LLM box (ai.local:7080), and the llm-source apply step in
-# setup.sh re-points both pi's and opencode's providers when the user picks remote.
+# opencode: same seed-then-stow shape as pi. The seed's llamacpp provider points
+# at the local los daemon (every other box runs one); the board does not, so it
+# re-points straight at the LLM box below.
 seed_file "$DOT_DIR/configs/opencode/.config/opencode/opencode.seed.json" \
   "$DOT_DIR/configs/opencode/.config/opencode/opencode.json" \
   "opencode.json (run 'llamacpp-sync' to fill in the models)"
+# The board has no los daemon: opencode's llamacpp provider points straight at the
+# LLM box. The repo path, like the termux variant: stow_link below links it into
+# ~/.config/opencode. Idempotent; a file that does not parse is left alone.
+oc="$DOT_DIR/configs/opencode/.config/opencode/opencode.json"
+if [[ -f "$oc" ]]; then
+  if jq empty "$oc" 2>/dev/null; then
+    tmp="$(mktemp)"
+    if jq '.provider.llamacpp.options.baseURL = "http://ai.local:7080/v1"' "$oc" >"$tmp"; then
+      cat "$tmp" >"$oc"
+    fi
+    rm -f "$tmp"
+  else
+    echo -e "${WARN}rpi3: opencode.json does not parse; set provider.llamacpp.options.baseURL to http://ai.local:7080/v1 by hand${NORM}"
+  fi
+fi
 stow_link opencode
 
 # herdr: the live config.toml is machine state (the server rewrites it, `herdr
@@ -116,15 +131,10 @@ if command -v herdr &>/dev/null; then
   "$DOT_DIR/bin/herdr-config" ensure-los-status
 fi
 
-# The board has no local router: pi opens on the LLM box's qwen3.8 through the
-# llamacpp-remote provider (the seed's model list; a live fetch picks auto).
-# Only a fallback -- when the user has answered
-# bin/pi-llm-source (setup.sh asks once, before this variant), that answer wins:
-# setup.sh applies it after every variant, the same way termux and osx do.
-llm_source_conf="$HOME/.pi/agent/llm-source.conf"
-if [[ ! -f "$llm_source_conf" ]]; then
-  pi_set_default_model llamacpp-remote qwen3.8
-fi
+# The board has no local router and no los daemon: pi opens on the LLM box's
+# qwen3.8 through the llamacpp-remote provider (the seed's model list; a live
+# fetch picks auto).
+pi_set_default_model llamacpp-remote qwen3.8
 
 echo "Raspberry Pi 3 setup complete!"
 echo "To run the pi agent on the board: install Node.js 22.19+, then"

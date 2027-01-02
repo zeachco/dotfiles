@@ -47,11 +47,10 @@ bash "$SCRIPT_DIR/update.sh" ||
 bash "$SCRIPT_DIR/install.sh" ||
   echo -e "\033[0;31mllama router install failed\033[0m"
 
-# The los daemon (specs/los.md): build + install the binary and its unit, retire
-# the resume pair it replaced, seed the measured-footprint cache. Incremental: a
-# dotfiles_update with no los source change relinks nothing.
-bash "$SCRIPT_DIR/../los/setup.sh" ||
-  echo -e "\033[0;31mlos daemon install failed\033[0m"
+# The los daemon (specs/los.md) is built and installed by the shared profile
+# (variants/shared/setup.sh) on every box, not here: it serves the request path
+# on :7080 and federates with other los boxes, so it runs on the client boxes
+# too. The hardware gate stays on the llama.cpp router build only.
 
 # Refresh pi's llamacpp provider from the live router. Only on the Strix Halo box
 # -- the CPU half of that gate is the hardware gate at the top of this file, so only

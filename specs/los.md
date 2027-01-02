@@ -50,7 +50,7 @@ llamacpp/los/
   los.sh               the entry-point wrapper, installed as ~/.local/bin/los
   los.service            systemd --user unit template (Linux)
   com.zeachco.los.plist  launchd agent template (macOS)
-  setup.sh               build + install, called by the per-OS llamacpp setup
+  setup.sh               build + install, called by the shared profile on every box
 ```
 
 Dependencies, on purpose: `serde`, `serde_json`, `ratatui` (with crossterm),
@@ -553,10 +553,11 @@ The daemon is the reporter now (there is no reporter shell):
 
 ## Install and update
 
-`llamacpp/los/setup.sh`, called by `llamacpp/archlinux/setup.sh` and
-`llamacpp/osx/setup.sh` — both behind the hardware gate and
-`stack_enabled llamacpp`, so only the two local-model boxes ever build or
-install it:
+`llamacpp/los/setup.sh`, called by `variants/shared/setup.sh` on every box
+(Termux excepted: it builds los through `llamacpp/termux/setup.sh`): every
+machine serves the request path on :7080 and federates with the others, so
+the daemon runs on the client boxes too. The hardware gate stays on the
+llama.cpp router build only:
 
 1. `cargo build --release` — incremental; a `dotfiles_update` with no source
    change relinks nothing and the install step is a no-op.

@@ -712,10 +712,6 @@ function herdr_fan_out {
   # profile.toml, and the profile job (which re-runs setup.sh
   # with the skips) must not re-ask it in its own workspace.
   stack_ask_if_missing
-  # Same rule for the llama.cpp source question: asked here, in the visible pane, and
-  # not again inside the profile job (DOTFILES_JOB stops ask-if-missing). The profile
-  # job applies the answer after it stows pi and opencode.
-  bash "$DOT_DIR/bin/pi-llm-source" ask-if-missing
   [[ "$variant" == archlinux ]] && jobs+=(sysupdate)
   [[ -n "$variant" && -f "$DOT_DIR/llamacpp/$variant/setup.sh" ]] && stack_enabled llamacpp && jobs+=(llamacpp)
   jobs+=(profile)

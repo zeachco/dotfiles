@@ -20,8 +20,9 @@
 # The model is fixed for the session: the auto router routes `auto` only on the OpenAI
 # endpoints, so Claude Code gets the concrete id and talks to the router directly.
 #
-# Router: the one pi and opencode use (~/.pi/agent/llm-source.conf, written by
-# bin/pi-llm-source), else this machine's router on 127.0.0.1:7070.
+# Router: this machine's llama.cpp router on 127.0.0.1:7070 (the fallback of step 2
+# above; CLAUDE_LLAMACPP_URL overrides). Model selection still tries the los
+# daemon's request path on :7080 first -- step 1.
 #
 # Knobs:
 #   CLAUDE_LLAMACPP_URL     router root, for example http://10.0.0.62:7070 (skips step 1)
@@ -31,21 +32,8 @@
 # Needs curl and jq (--pick also needs fzf). bash 3.2 safe (it runs on the Mac too).
 set -euo pipefail
 
-LLM_SOURCE_FILE="${LLM_SOURCE_FILE:-$HOME/.pi/agent/llm-source.conf}"
-
 router_root() {
   local url="${CLAUDE_LLAMACPP_URL:-}"
-  if [ -z "$url" ] && [ -r "$LLM_SOURCE_FILE" ] && grep -q '^mode=remote$' "$LLM_SOURCE_FILE"; then
-    url="$(sed -n 's/^url=//p' "$LLM_SOURCE_FILE" | head -n 1)"
-    # Validate: URL must be non-empty and start with http:// or https://
-    case "$url" in
-      http://*|https://*) ;;
-      *)
-        echo "claude-llamacpp: invalid url= in $LLM_SOURCE_FILE: '$url' (expected http://host:port or https://host:port)" >&2
-        exit 1
-        ;;
-    esac
-  fi
   url="${url:-http://127.0.0.1:7070}"
   url="${url%/}"
   printf '%s\n' "${url%/v1}"

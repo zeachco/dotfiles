@@ -51,7 +51,7 @@ stack_rows() {
   printf 'kokoro\tKokoro TTS (ai-say, converse)\tlocal text-to-speech: bin/ai-say speaks, bin/converse is push-to-talk\n'
   printf 'listen\tlocal speech-to-text (listen)\tbin/listen streams the mic to text (faster-whisper)\n'
   if ! is_nixos && ( is_ryzen_ai_max || is_apple_silicon ); then
-    printf 'llamacpp\tllama.cpp router (los)\tlocal LLM serving on :7070 plus the los model menu\n'
+    printf 'llamacpp\tllama.cpp router\tlocal LLM serving on :7070 (the los daemon installs on every box, stack or not)\n'
   fi
   if [[ "$v" == osx ]]; then
     printf 'tiles\tTiles window manager\tmacOS window tiling (Tiles.app)\n'
@@ -94,12 +94,13 @@ EOF
     ;;
   llamacpp)
     cat <<'EOF'
-llama.cpp -- local LLM serving. The router answers :7070; los is its menu.
+llama.cpp -- local LLM serving. The router answers :7070; the los daemon (the
+model menu, the :7080 request path) installs on every box, stack or not.
 
 Installs:
   - llama.cpp at ~/dev/llama.cpp, built for this box's GPU
   - the router service (systemd --user on Linux, launchd agent on macOS)
-  - the los menu + model sync for pi/opencode (bin/llamacpp-sync)
+  - the model sync for pi/opencode (bin/llamacpp-sync)
 
 After this picker, the wizard asks for the resource cap in percent
 (10-100, default 90). The other processes keep the remaining part:
@@ -292,7 +293,7 @@ run_wizard() {
     return 0
   fi
 
-  if printf '%s\n' "$picked" | grep -qxF '(all off)'; then
+  if grep -qxF '(all off)' <<<"$picked"; then
     picked=""
   fi
 
@@ -344,10 +345,11 @@ show_list() {
 # missing).
 set_stack() {
   local want_on="$1"; shift
-  local id on="" cur_on=""
+  local id on="" cur_on="" ids
   [[ $# -gt 0 ]] || { echo "usage: dotfiles-stack enable|disable <stack>... (see: dotfiles-stack list)"; return 2; }
+  ids="$(stack_rows | cut -f1)"
   for id in "$@"; do
-    stack_rows | cut -f1 | grep -qx "$id" || { echo "not a stack on this box: $id (see: dotfiles-stack list)"; return 2; }
+    grep -qx "$id" <<<"$ids" || { echo "not a stack on this box: $id (see: dotfiles-stack list)"; return 2; }
     [[ "$want_on" == on ]] && on="$on $id"
   done
   while IFS=$'\t' read -r id _; do

@@ -13,9 +13,9 @@
 # Gated by shared/_hw-gate.sh: on any non-Termux host this skips with a
 # message. Invoke with a literal `bash`, not "$SHELL".
 #
-# After this, `pi-llm-source local` points pi and opencode at the phone:
-# the llamacpp provider at :7070, the llamacpp-auto provider (the `auto`
-# alias) at :7080.
+# The phone's los serves its own small models on :7080; the variant setup
+# (variants/termux/setup.sh) keeps pi and opencode on the LAN box instead.
+# To federate instead, add the LAN box: los remote add http://<box>:7080.
 
 set -uo pipefail
 
@@ -82,5 +82,5 @@ echo
 echo "Next steps:"
 echo "  * load a small model:  los load <file.gguf>   (0.5B-4B at Q4 is the range)"
 echo "  * chat through auto:   curl http://127.0.0.1:7080/v1/chat/completions ..."
-echo "  * point pi/opencode:   pi-llm-source local"
+echo "  * federate with the LAN box:  los remote add http://<box>:7080"
 echo "  * keep it at boot:     add 'llamacpp-termux start' to a termux-boot service"

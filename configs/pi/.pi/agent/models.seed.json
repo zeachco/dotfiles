@@ -3,7 +3,7 @@
     "llamacpp": {
       "api": "openai-completions",
       "apiKey": "llamacpp",
-      "baseUrl": "http://ai.local:7080/v1",
+      "baseUrl": "http://127.0.0.1:7080/v1",
       "models": [
         {
           "id": "Ministral-3-3B-Instruct-2512-Q4_K_M",

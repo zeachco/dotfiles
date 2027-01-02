@@ -70,9 +70,8 @@ dotfiles_update_sync() {
 # when the run is a setup run, the stacks wizard. A run is a setup run when
 # --setup is anywhere in the arguments, or when profile.toml is missing (a
 # first run has no stacks answer yet). The wizard rewrites profile.toml; setup
-# mode then sets DOTFILES_SETUP=1, which makes the setup-mode questions ask
-# again (bin/pi-llm-source re-asks which box serves the models; an ordinary
-# ./setup.sh or dotfiles_update on a configured box does not).
+# mode then sets DOTFILES_SETUP=1, the setup-mode marker (an ordinary
+# ./setup.sh or dotfiles_update on a configured box does not set it).
 # ./setup.sh --setup does the same as dotfiles_update --setup.
 #
 # Returns the sync's status when the sync failed, 1 when the wizard failed,

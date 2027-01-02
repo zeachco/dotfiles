@@ -60,10 +60,10 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 // seeded in models.json on every platform (one seed), so elsewhere it is registered
 // empty to keep it out of /model.
 //
-// A box can also pick the remote box in setup (bin/pi-llm-source): that answer lives in
-// ~/.pi/agent/llm-source.conf, and in `remote` mode the LAN router is the only one this
-// client can reach -- the local providers are not running here and setup removed them
-// from models.json. The URL comes from the same file, so an IP works as well as mDNS.
+// Remote boxes are los federation remotes now (remotes.json, `los remote add`): the
+// local los daemon on :7080 merges their models into one pool and forwards a request
+// for a remote model to the box that serves it, so this client only ever talks to the
+// routers on this machine. There is no per-box mode file to read any more.
 const LOCAL_ROUTER = { provider: "llamacpp", baseUrl: "http://127.0.0.1:7070/v1" };
 const REMOTE_ROUTER = { provider: "llamacpp-remote", baseUrl: "http://ai.local:7080/v1" };
 /** The `auto` alias: the los daemon's request path in front of the local router
@@ -76,33 +76,18 @@ const REMOTE_ROUTER = { provider: "llamacpp-remote", baseUrl: "http://ai.local:7
  *  LAN as ai.local:7080 when AUTOROUTER_HOST=::). The Mac default
  *  model is `llamacpp-auto/auto`, so the provider must be in ROUTERS there: an empty
  *  provider makes pi open on the first `llamacpp` model, and the router then loads
- *  that model. In remote mode the provider is registered empty. */
+ *  that model. */
 const AUTO_ROUTER = { provider: "llamacpp-auto", baseUrl: "http://127.0.0.1:7080/v1" };
 
-/** The saved answer of bin/pi-llm-source: `mode=local|remote|both`, `url=…` unless local. */
-function readLlmSource(): { mode: string; url?: string } {
-	const path = join(getAgentDir(), "llm-source.conf");
-	try {
-		const text = readFileSync(path, "utf-8");
-		return {
-			mode: /^mode=(.*)$/m.exec(text)?.[1]?.trim() ?? "",
-			url: /^url=(.*)$/m.exec(text)?.[1]?.trim() || undefined,
-		};
-	} catch {
-		return { mode: "" };
-	}
-}
-
-const LLM_SOURCE = readLlmSource();
-/** Remote mode: serve only the LAN router, at the URL the user entered. */
+/**
+ * Which routers this client registers. The Mac keeps `llamacpp-remote` beside the
+ * local ones (seeded empty elsewhere) for models its own pool does not serve;
+ * every box now runs the los daemon, which federates the rest.
+ */
 const ROUTERS =
-	LLM_SOURCE.mode === "remote"
-		? [{ provider: REMOTE_ROUTER.provider, baseUrl: LLM_SOURCE.url || REMOTE_ROUTER.baseUrl }]
-		: LLM_SOURCE.mode === "both"
-			? [LOCAL_ROUTER, AUTO_ROUTER, { ...REMOTE_ROUTER, baseUrl: LLM_SOURCE.url || REMOTE_ROUTER.baseUrl }]
-			: process.platform === "darwin"
-				? [LOCAL_ROUTER, AUTO_ROUTER, REMOTE_ROUTER]
-				: [LOCAL_ROUTER, AUTO_ROUTER];
+	process.platform === "darwin"
+		? [LOCAL_ROUTER, AUTO_ROUTER, REMOTE_ROUTER]
+		: [LOCAL_ROUTER, AUTO_ROUTER];
 /** The router's own endpoints (POST /models/load, …) live beside /v1, not under it. */
 const routerRoot = (baseUrl: string) => baseUrl.replace(/\/v1\/?$/, "");
 /** `los load` targets :7070 unless told otherwise, so only that URL is bare. */
@@ -346,9 +331,10 @@ async function ensureLoaded(baseUrl: string, id: string, notify: Notify): Promis
 	if (!live || state !== "unloaded") return;
 
 	const cmd = loadCommand(baseUrl, id);
-	// A remote box owns its GPU memory: this client cannot measure it, and the router
-	// refuses a load that does not fit, so ask and let the poll report the outcome.
-	if (LLM_SOURCE.mode === "remote") {
+	// A router that is not this machine's owns its GPU memory: this client cannot
+	// measure it, and the router refuses a load that does not fit, so ask and let
+	// the poll report the outcome.
+	if (baseUrl !== LOCAL_ROUTER.baseUrl && baseUrl !== AUTO_ROUTER.baseUrl) {
 		notify(`Asking ${routerRoot(baseUrl)} to load ${id}…`, "info");
 		await requestLoad(baseUrl, id);
 		await waitForLoaded(baseUrl, id, cmd, notify);

@@ -27,8 +27,7 @@ esac
 variant="$(dotfiles_variant)"
 
 # --setup: same as `dotfiles_update --setup` without the git reset. Re-run the stacks
-# wizard (it rewrites profile.toml) and switch on setup mode, so the setup-mode
-# questions are asked again (bin/pi-llm-source re-asks which box serves the models).
+# wizard (it rewrites profile.toml) and switch on setup mode.
 # The rpi3 minimal variant has no stacks to pick, so it only switches setup mode on.
 case " $* " in
 *" --setup "*)
@@ -67,12 +66,6 @@ else
   stack_ask_if_missing
 fi
 
-# Which llama.cpp server do pi and opencode use on this box: the machine itself, or
-# another one on the LAN? Asked once, in this visible pane, and remembered in
-# ~/.pi/agent/llm-source.conf (bin/pi-llm-source). The answer is applied after the
-# variant below, so a remote pick wins over the variant's own default model.
-bash "$DOT_DIR/bin/pi-llm-source" ask-if-missing
-
 # An OS profile only runs when one exists for the detected environment; on any
 # other Linux the shared profile is the whole setup (the old debian/ubuntu
 # variants were dropped -- their tools moved to mise).
@@ -85,8 +78,8 @@ fi
 # The Framework Desktop keyboard-LED ring is an addon of the los daemon now
 # (llamacpp/los/addons/framework-rgb, issue #5): its build, the root helper
 # install and the retirement of the old framework-rgb@<user> system daemon all
-# live in llamacpp/los/setup.sh, which the llama.cpp stack runs on the
-# local-model boxes. There is no separate root daemon to install here.
+# live in llamacpp/los/setup.sh, which the shared profile runs on every box.
+# There is no separate root daemon to install here.
 
 # Omarchy is an Arch overlay with setup-only configuration (no shell profile).
 # Apply it after the Arch profile so Hyprland overrides, including the numpad
@@ -95,11 +88,6 @@ if [[ "$variant" == archlinux ]] && command -v omarchy &>/dev/null; then
   echo -e "${INFO}applying ${NORM}omarchy configuration..."
   "$SHELL" "$DOT_DIR/variants/omarchy/setup.sh"
 fi
-
-# Apply the remembered llama.cpp choice (bin/pi-llm-source): rewrite pi's and
-# opencode's provider URLs and model lists after every stow and every variant default,
-# so the answer wins. A box with no answer keeps its legacy per-variant config.
-bash "$DOT_DIR/bin/pi-llm-source" apply
 
 # Prune stale profiles/hooks only now, so aliases stay available during the update.
 clean_imports
