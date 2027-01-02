@@ -46,6 +46,8 @@ install eza                   # list tree for ls
 install lazygit
 install fzf
 install tmux
+# nvtop has no Termux package; the desktop variants keep it.
+[[ -n "${TERMUX_VERSION:-}" ]] || install nvtop  # GPU process monitor
 # ngrep has no Termux package; the desktop variants keep it.
 [[ -n "${TERMUX_VERSION:-}" ]] || install ngrep
 
